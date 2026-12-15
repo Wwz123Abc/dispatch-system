@@ -214,7 +214,7 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
           </p>
         </div>
         {(canManageMaintenance || canManageQuality) && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {canManageMaintenance && (
               <button
                 onClick={() => setShowMntModal(true)}
@@ -252,7 +252,7 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
         </div>
       )}
 
-      <div className="flex gap-2 border-b border-slate-200 text-sm">
+      <div className="flex gap-2 overflow-x-auto whitespace-nowrap no-scrollbar border-b border-slate-200 text-sm">
         <button
           onClick={() => setTab('maintenance')}
           className={`inline-flex items-center gap-1.5 px-4 py-2.5 font-medium border-b-2 -mb-px cursor-pointer ${
@@ -279,7 +279,7 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
 
       {tab === 'maintenance' && (
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
-          <table className="w-full text-xs text-left">
+          <table className="w-full min-w-[720px] text-xs text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
               <tr>
                 <th className="px-4 py-3">工单号 / 类型</th>
@@ -350,7 +350,7 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
 
       {tab === 'quality' && (
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
-          <table className="w-full text-xs text-left">
+          <table className="w-full min-w-[720px] text-xs text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
               <tr>
                 <th className="px-4 py-3">单号 / 记录类型</th>
@@ -420,7 +420,7 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
 
       {showMntModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4 text-sm">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
             <div className="flex justify-between items-center">
               <h3 className="font-semibold text-slate-900">新建维保工单</h3>
               <button onClick={() => setShowMntModal(false)} className="cursor-pointer">
@@ -437,7 +437,7 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
                   <option key={p.id} value={p.id}>{p.name}</option>
                 ))}
               </select>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <select
                   value={mntForm.maintenanceType}
                   onChange={(e) => setMntForm({ ...mntForm, maintenanceType: e.target.value })}
@@ -457,7 +457,7 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
                   ))}
                 </select>
               </div>
-              <div className="grid grid-cols-3 gap-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">维保开始 *</label>
                   <input
@@ -524,7 +524,7 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
 
       {showQualModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4 text-sm">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
             <div className="flex justify-between items-center">
               <h3 className="font-semibold text-slate-900">登记投诉 / LOP / DCN 记录</h3>
               <button onClick={() => setShowQualModal(false)} className="cursor-pointer">
@@ -532,7 +532,7 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
               </button>
             </div>
             <form onSubmit={handleCreateQual} className="space-y-3">
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <select
                   value={qualForm.projectId}
                   onChange={(e) => setQualForm({ ...qualForm, projectId: e.target.value })}
@@ -639,7 +639,7 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
       {/* 维保工单联动记报工弹窗 */}
       {mntTsTarget && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4 text-sm">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
             <div className="flex justify-between items-center">
               <h3 className="font-semibold text-slate-900">
                 维保工单联动记报工 · {mntTsTarget.order_code}
@@ -652,7 +652,7 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
               维保工程师：<strong>{mntTsTarget.engineer_name}</strong> · 关联项目：{mntTsTarget.project_name}
             </p>
             <form onSubmit={handleSubmitMntTimesheet} className="space-y-3 text-xs">
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">报工日期</label>
                   <input

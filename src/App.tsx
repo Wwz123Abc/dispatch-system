@@ -33,6 +33,7 @@ import { AdminSettingsPage } from './pages/AdminSettingsPage';
 interface NavItem {
   key: string;
   label: string;
+  shortLabel: string;
   icon: React.FC<{ className?: string }>;
   roles: UserRole[];
 }
@@ -41,64 +42,90 @@ const NAV_ITEMS: NavItem[] = [
   {
     key: 'dashboard',
     label: '工作台总览',
+    shortLabel: '工作台',
     icon: LayoutDashboard,
     roles: ['admin', 'dispatcher', 'pm', 'hr', 'engineer'],
   },
   {
     key: 'engineers',
     label: '资源档案与画像',
+    shortLabel: '档案',
     icon: Users,
     roles: ['admin', 'dispatcher', 'pm', 'hr', 'engineer'],
   },
   {
     key: 'projects',
     label: '项目与项目组',
+    shortLabel: '项目',
     icon: FolderKanban,
     roles: ['admin', 'dispatcher', 'pm', 'hr', 'engineer'],
   },
   {
     key: 'master-plan',
     label: '人力资源主计划',
+    shortLabel: '主计划',
     icon: CalendarRange,
     roles: ['admin', 'dispatcher', 'pm', 'hr'],
   },
   {
     key: 'dispatch',
     label: '周派工与借用审批',
+    shortLabel: '派工',
     icon: CalendarClock,
     roles: ['admin', 'dispatcher', 'pm'],
   },
   {
     key: 'timesheets',
     label: '工时报工与审核',
+    shortLabel: '报工',
     icon: Clock,
     roles: ['admin', 'dispatcher', 'pm', 'hr', 'engineer'],
   },
   {
     key: 'maintenance',
     label: '维保与质量归档',
+    shortLabel: '维保',
     icon: Wrench,
     roles: ['admin', 'dispatcher', 'pm', 'hr', 'engineer'],
   },
   {
     key: 'settlement',
     label: '考勤与月度结算',
+    shortLabel: '结算',
     icon: Calculator,
     roles: ['admin', 'hr', 'pm', 'engineer'],
   },
   {
     key: 'reports',
     label: '四段差异与异常',
+    shortLabel: '差异',
     icon: BarChart3,
     roles: ['admin', 'dispatcher', 'pm', 'hr'],
   },
   {
     key: 'admin',
     label: 'RBAC 与系统配置',
+    shortLabel: '配置',
     icon: Shield,
     roles: ['admin'],
   },
 ];
+
+function getMobilePrimaryNavKeys(role: UserRole): string[] {
+  switch (role) {
+    case 'engineer':
+      return ['dashboard', 'projects', 'timesheets', 'settlement'];
+    case 'pm':
+    case 'dispatcher':
+      return ['dashboard', 'projects', 'dispatch', 'timesheets'];
+    case 'hr':
+      return ['dashboard', 'timesheets', 'settlement', 'reports'];
+    case 'admin':
+      return ['dashboard', 'projects', 'timesheets', 'admin'];
+    default:
+      return ['dashboard', 'projects', 'timesheets'];
+  }
+}
 
 export default function App() {
   const [user, setUser] = useState<CurrentUser | null>(null);
@@ -115,10 +142,26 @@ export default function App() {
   const [sysInfo, setSysInfo] = useState<{ envLabel: string; demoMode: boolean; version: string }>({
     envLabel: '',
     demoMode: false,
-    version: 'v2.1.0',
+    version: 'v2.2.0',
   });
   const [pwdForm, setPwdForm] = useState({ oldPassword: '', newPassword: '' });
   const [pwdMsg, setPwdMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) {
+      document.body.style.overflow = '';
+      return;
+    }
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = '';
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [mobileMenuOpen]);
 
   useEffect(() => {
     fetch('/api/system/info')
@@ -171,8 +214,15 @@ export default function App() {
   const currentTab = allowedNavs.some((n) => n.key === activeTab)
     ? activeTab
     : allowedNavs[0]?.key || 'dashboard';
+  const currentNavItem = allowedNavs.find((n) => n.key === currentTab) || allowedNavs[0];
+  const primaryKeys = getMobilePrimaryNavKeys(user.role);
+  const mobileBottomNavs = primaryKeys
+    .map((k) => allowedNavs.find((n) => n.key === k))
+    .filter((n): n is NavItem => Boolean(n));
+  const isOverflowTabActive = !mobileBottomNavs.some((n) => n.key === currentTab);
 
   const handleLogout = () => {
+    setMobileMenuOpen(false);
     setToken(null);
     setUser(null);
   };
@@ -202,24 +252,33 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col lg:flex-row bg-slate-50 text-slate-900">
       {/* 移动端/窄屏顶部导航栏 */}
-      <header className="lg:hidden sticky top-0 z-30 bg-slate-900 text-white px-4 py-3 flex items-center justify-between border-b border-slate-800 shrink-0">
+      <header className="lg:hidden sticky top-0 z-30 bg-slate-900 text-white px-3.5 py-2.5 flex items-center justify-between gap-2 border-b border-slate-800 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
             onClick={() => setMobileMenuOpen(true)}
-            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer shrink-0"
             aria-label="打开菜单"
           >
             <Menu className="w-5 h-5" />
           </button>
-          <span className="text-sm font-semibold truncate">工程资源结算平台</span>
+          <span className="text-sm font-semibold truncate">
+            {currentNavItem?.label || '工程资源结算平台'}
+          </span>
           {sysInfo.envLabel && (
             <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/30 text-[10px] font-medium shrink-0">
               {sysInfo.envLabel}
             </span>
           )}
         </div>
-        <span className="text-xs text-slate-300 truncate max-w-[110px]">{user.displayName}</span>
+        <button
+          type="button"
+          onClick={() => setMobileMenuOpen(true)}
+          className="text-xs text-slate-300 hover:text-white truncate max-w-[115px] px-2 py-1 rounded-md bg-slate-800/80 cursor-pointer shrink-0"
+          title="查看账号与全部菜单"
+        >
+          {user.displayName}
+        </button>
       </header>
 
       {/* 移动端抽屉遮罩 */}
@@ -288,7 +347,7 @@ export default function App() {
           })}
         </nav>
 
-        <div className="p-4 border-t border-slate-800 space-y-3">
+        <div className="p-4 pb-safe border-t border-slate-800 space-y-3">
           <div className="text-xs">
             <div className="font-medium text-white truncate">{user.displayName}</div>
             <div className="text-slate-400 mt-0.5 flex items-center justify-between">
@@ -319,7 +378,7 @@ export default function App() {
       </aside>
 
       {/* 主内容区 */}
-      <main className="flex-1 min-w-0 overflow-y-auto p-6 lg:p-8">
+      <main className="flex-1 min-w-0 overflow-y-auto p-3.5 pb-24 sm:p-6 sm:pb-24 lg:p-8 lg:pb-8">
         <div className="max-w-7xl mx-auto">
           {currentTab === 'dashboard' && (
             <DashboardPage user={user} onNavigate={setActiveTab} />
@@ -338,9 +397,48 @@ export default function App() {
         </div>
       </main>
 
+      {/* 移动端底部快捷导航栏 */}
+      <nav
+        aria-label="移动端快捷导航"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 pb-safe"
+      >
+        <div className="grid grid-cols-5 h-14">
+          {mobileBottomNavs.map((item) => {
+            const Icon = item.icon;
+            const active = currentTab === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => {
+                  setActiveTab(item.key);
+                  setMobileMenuOpen(false);
+                }}
+                className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium cursor-pointer transition-colors ${
+                  active ? 'text-indigo-600' : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="truncate max-w-full px-1">{item.shortLabel}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(true)}
+            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium cursor-pointer transition-colors ${
+              isOverflowTabActive ? 'text-indigo-600' : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <Menu className="w-4 h-4 shrink-0" />
+            <span>更多</span>
+          </button>
+        </div>
+      </nav>
+
       {showPwdModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-sm p-6 space-y-4 text-sm">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-sm max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
             <div className="flex items-center justify-between">
               <h3 className="font-semibold text-slate-900">修改登录密码</h3>
               <button

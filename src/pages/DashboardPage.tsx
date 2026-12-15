@@ -64,7 +64,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
               {user.resourceType === 'CORE' ? 'Core 核心资源' : '浮动弹性资源'} · {user.jobRole}（{user.expLevel}）
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <input
               type="text"
               value={weekCode}
@@ -86,19 +86,19 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-          <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          <div className="bg-white p-3.5 sm:p-5 rounded-xl border border-slate-200 shadow-sm">
             <div className="text-xs font-medium text-slate-500">本周推荐报工额度</div>
-            <div className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+            <div className="text-xl sm:text-2xl font-bold text-slate-900 mt-1 tabular-nums">
               {q?.recommendedQuota ?? 0} h
             </div>
             <div className="text-xs text-slate-500 mt-1">
               可报上限 {q?.maxReportableHours ?? 0}h × 目标利用率 {fmtPct(q?.targetUtilization)}
             </div>
           </div>
-          <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+          <div className="bg-white p-3.5 sm:p-5 rounded-xl border border-slate-200 shadow-sm">
             <div className="text-xs font-medium text-slate-500">本周已报项目工时</div>
-            <div className="text-2xl font-bold text-indigo-600 mt-1 tabular-nums">
+            <div className="text-xl sm:text-2xl font-bold text-indigo-600 mt-1 tabular-nums">
               {q?.reportedHours ?? 0} h
             </div>
             <div className="w-full h-2 bg-slate-100 rounded-full mt-2 overflow-hidden">
@@ -108,19 +108,19 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
               />
             </div>
           </div>
-          <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+          <div className="bg-white p-3.5 sm:p-5 rounded-xl border border-slate-200 shadow-sm">
             <div className="text-xs font-medium text-slate-500">本周剩余可报额度</div>
-            <div className="text-2xl font-bold text-emerald-600 mt-1 tabular-nums">
+            <div className="text-xl sm:text-2xl font-bold text-emerald-600 mt-1 tabular-nums">
               {q?.remainingReportQuota ?? 0} h
             </div>
             <div className="text-xs text-slate-500 mt-1">
               待审核报工：{overview.myPendingTimesheets} 条
             </div>
           </div>
-          <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+          <div className="bg-white p-3.5 sm:p-5 rounded-xl border border-slate-200 shadow-sm">
             <div className="text-xs font-medium text-slate-500">当月预估盈亏 ({monthCode})</div>
             <div
-              className={`text-2xl font-bold mt-1 tabular-nums ${
+              className={`text-xl sm:text-2xl font-bold mt-1 tabular-nums ${
                 (overview.mySettlement?.monthly_profit ?? 0) >= 0
                   ? 'text-emerald-600'
                   : 'text-rose-600'
@@ -145,7 +145,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
               {overview.myOverdueDispatches.map((d: any) => (
                 <div
                   key={d.id}
-                  className="flex items-center justify-between bg-white px-3 py-2 rounded-lg border border-amber-200 text-xs"
+                  className="flex flex-wrap items-center justify-between gap-1.5 bg-white px-3 py-2 rounded-lg border border-amber-200 text-xs"
                 >
                   <span>
                     <strong className="font-mono">{d.dispatch_code}</strong> · {d.project_name}（
@@ -201,7 +201,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
             实时监控资源负荷、Core 借用合规、周派工超容量冲突与项目四段工时偏差
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs text-slate-500">派工周次</span>
           <input
             type="text"
@@ -214,7 +214,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
               {formatWeekCodeRange(weekCode)}
             </span>
           )}
-          <span className="text-xs text-slate-500 ml-2">结算月份</span>
+          <span className="text-xs text-slate-500 sm:ml-2">结算月份</span>
           <input
             type="month"
             value={monthCode}
@@ -225,13 +225,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
       </div>
 
       {/* 核心指标卡 */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="bg-white p-3.5 sm:p-5 rounded-xl border border-slate-200 shadow-sm">
           <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
             <span>工程师资源池</span>
             <Users className="w-4 h-4 text-indigo-500" />
           </div>
-          <div className="text-2xl font-bold text-slate-900 mt-1.5 tabular-nums">
+          <div className="text-xl sm:text-2xl font-bold text-slate-900 mt-1.5 tabular-nums">
             {st.engCount} 人
           </div>
           <div className="text-xs text-slate-500 mt-1">
@@ -239,12 +239,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
           </div>
         </div>
 
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <div className="bg-white p-3.5 sm:p-5 rounded-xl border border-slate-200 shadow-sm">
           <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
             <span>在研 / 交付项目</span>
             <FolderKanban className="w-4 h-4 text-sky-500" />
           </div>
-          <div className="text-2xl font-bold text-slate-900 mt-1.5 tabular-nums">
+          <div className="text-xl sm:text-2xl font-bold text-slate-900 mt-1.5 tabular-nums">
             {st.activeProjCount} 个
           </div>
           <div className="text-xs text-slate-500 mt-1">
@@ -252,12 +252,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
           </div>
         </div>
 
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <div className="bg-white p-3.5 sm:p-5 rounded-xl border border-slate-200 shadow-sm">
           <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
             <span>调度风险预警</span>
             <AlertTriangle className="w-4 h-4 text-rose-500" />
           </div>
-          <div className="text-2xl font-bold text-rose-600 mt-1.5 tabular-nums">
+          <div className="text-xl sm:text-2xl font-bold text-rose-600 mt-1.5 tabular-nums">
             {st.overDispatchCount + st.pendingBorrowCount} 项
           </div>
           <div className="text-xs text-slate-500 mt-1">
@@ -265,13 +265,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
           </div>
         </div>
 
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <div className="bg-white p-3.5 sm:p-5 rounded-xl border border-slate-200 shadow-sm">
           <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
             <span>{monthCode} 团队总盈亏</span>
             <TrendingUp className="w-4 h-4 text-emerald-500" />
           </div>
           <div
-            className={`text-2xl font-bold mt-1.5 tabular-nums ${
+            className={`text-xl sm:text-2xl font-bold mt-1.5 tabular-nums ${
               st.totalProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'
             }`}
           >
@@ -310,7 +310,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
               {overview.coreCrossAlerts.map((c: any) => (
                 <div
                   key={c.id}
-                  className="flex items-center justify-between p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs"
+                  className="flex flex-wrap items-center justify-between gap-1.5 p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs"
                 >
                   <div>
                     <span className="font-semibold text-rose-900">{c.name}</span>
@@ -347,7 +347,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
               {overview.overdueDispatches.map((d: any) => (
                 <div
                   key={d.dispatch_code}
-                  className="flex items-center justify-between p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-xs"
+                  className="flex flex-wrap items-center justify-between gap-1.5 p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-xs"
                 >
                   <div>
                     <span className="font-mono font-semibold text-amber-900">
@@ -369,8 +369,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
 
       {/* 各项目工时四段对比 & 报工完成率 */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5">
-          <div className="flex items-center justify-between mb-4">
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <h3 className="text-sm font-semibold text-slate-900">
               各项目工时四段对比（模板 / 需求 / 派工 / 报工）
             </h3>
@@ -431,8 +431,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
           </div>
         </div>
 
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5">
-          <div className="flex items-center justify-between mb-4">
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <h3 className="text-sm font-semibold text-slate-900">
               各项目报工完成率（已报工时 ÷ 派工工时）
             </h3>

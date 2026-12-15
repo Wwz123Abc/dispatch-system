@@ -40,7 +40,7 @@ export function createApp() {
     res.json({
       envLabel: process.env.ERS_ENV_LABEL || '',
       demoMode: process.env.ERS_DEMO_MODE === 'true',
-      version: 'v2.1.5',
+      version: 'v2.2.0',
     });
   });
 

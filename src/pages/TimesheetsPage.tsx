@@ -493,7 +493,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
       {!isReadOnlyHr && (
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {/* 左侧：报工表单 */}
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-4">
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 sm:p-5 space-y-4">
           <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
             <Plus className="w-4 h-4 text-indigo-600" />
             {user.role === 'engineer' ? '填写工时报工单' : '主管代报 / 填报工时'}
@@ -536,7 +536,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
           )}
 
           <form onSubmit={handleSubmitTimesheet} className="space-y-3 text-xs">
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
                 <label className="block font-medium text-slate-700 mb-1">报工周期</label>
                 <select
@@ -694,13 +694,70 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
         </div>
 
         {/* 右侧：可报工时视图 */}
-        <div className="lg:col-span-2 bg-white rounded-xl border border-slate-200 shadow-sm p-5">
+        <div className="lg:col-span-2 bg-white rounded-xl border border-slate-200 shadow-sm p-4 sm:p-5">
           <h3 className="text-sm font-semibold text-slate-900 mb-3 flex items-center gap-2">
-            <Clock className="w-4 h-4 text-sky-600" />
-            可报工时视图（派工工时 / 累计已报 / 剩余可报）
+            <Clock className="w-4 h-4 text-sky-600 shrink-0" />
+            <span>可报工时视图（派工工时 / 累计已报 / 剩余可报）</span>
           </h3>
-          <div className="overflow-x-auto border border-slate-200 rounded-lg">
-            <table className="w-full text-xs text-left">
+          {/* 移动端卡片列表：点击即可快速选中该派工单 */}
+          <div className="md:hidden space-y-2">
+            {reportable.length === 0 ? (
+              <div className="px-3 py-6 text-center text-xs text-slate-400 border border-slate-200 rounded-lg">
+                当前暂无有效派工记录
+              </div>
+            ) : (
+              reportable.map((d) => {
+                const isSelected =
+                  form.workCategory === '项目有效工时' && String(form.dispatchId) === String(d.id);
+                return (
+                  <button
+                    key={d.id}
+                    type="button"
+                    onClick={() => {
+                      setForm((prev) => ({
+                        ...prev,
+                        workCategory: '项目有效工时',
+                        dispatchId: String(d.id),
+                      }));
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className={`w-full text-left p-3 rounded-lg border transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'border-indigo-500 bg-indigo-50/50'
+                        : 'border-slate-200 bg-slate-50/40 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-semibold text-slate-800">
+                        {d.dispatch_code} · {d.week_code}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] shrink-0 ${
+                          d.dispatch_status === '超派工待协调'
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-emerald-50 text-emerald-700'
+                        }`}
+                      >
+                        {d.dispatch_status}
+                      </span>
+                    </div>
+                    <div className="text-sm font-medium text-slate-900 mt-1">{d.project_name}</div>
+                    <div className="text-xs text-slate-500 mt-0.5">{d.stage_name}</div>
+                    <div className="flex items-center justify-between text-xs mt-2 pt-2 border-t border-slate-200/70 tabular-nums">
+                      <span className="text-slate-500">
+                        派工 {d.dispatch_hours}h · 已报 {d.cumulative_reported_hours}h
+                      </span>
+                      <span className="font-semibold text-indigo-600">
+                        剩 {d.remaining_reportable_hours}h · 点选填报
+                      </span>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+          <div className="hidden md:block overflow-x-auto border border-slate-200 rounded-lg">
+            <table className="w-full min-w-[600px] text-xs text-left">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                 <tr>
                   <th className="px-3 py-2.5">派工单 / 周次</th>
@@ -791,12 +848,12 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
 
         return (
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-b border-slate-200">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-3.5 border-b border-slate-200">
           <h3 className="text-sm font-semibold text-slate-900">
             工时报工台账 ({filteredTs.length})
           </h3>
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <div className="relative">
+          <div className="flex flex-wrap items-center gap-2 text-xs w-full sm:w-auto">
+            <div className="relative w-full sm:w-48">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
                 value={tsSearch}
@@ -805,7 +862,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                   setTsPage(0);
                 }}
                 placeholder="搜单号 / 姓名 / 项目 / 内容..."
-                className="pl-7 pr-2.5 py-1 border border-slate-300 rounded-md w-48"
+                className="pl-7 pr-2.5 py-1.5 sm:py-1 border border-slate-300 rounded-md w-full"
               />
             </div>
             <select
@@ -857,8 +914,145 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
             ))}
           </div>
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs text-left">
+        {/* 移动端工时报工卡片列表 */}
+        <div className="md:hidden divide-y divide-slate-100">
+          {pagedTs.map((t) => {
+            const canApproveRow = canApproveRowFn(t);
+            const canWithdrawRow =
+              (t.status === '待审' || t.status === '驳回') &&
+              (user.role === 'admin' ||
+                (user.role === 'engineer' &&
+                  Number(t.engineer_id) === Number(user.engineerId)));
+            const hasActions =
+              (canReview &&
+                (((t.status === '待审' || t.status === '驳回') && canApproveRow) ||
+                  (t.status === '待审' && canApproveRow))) ||
+              canWithdrawRow;
+            return (
+              <div
+                key={t.id}
+                className={`p-3.5 space-y-2 text-xs ${t.status === '待审' ? 'bg-amber-50/30' : ''}`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-semibold text-sm text-slate-900">
+                        {t.engineer_name}
+                      </span>
+                      <span className="font-semibold text-sm text-indigo-700 tabular-nums">
+                        {t.hours} h
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 font-mono mt-0.5">
+                      {t.timesheet_code} · {t.work_date} ({t.week_code})
+                    </div>
+                  </div>
+                  <div className="flex flex-col items-end gap-1 shrink-0">
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                        t.status === '通过'
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : t.status === '驳回'
+                          ? 'bg-rose-100 text-rose-700'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {t.status}
+                    </span>
+                    {t.status === '待审' && (
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px]">
+                        {t.project_id ? '待项目 PM 审核' : '待调度/管理员审核'}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="bg-slate-50 rounded-lg p-2.5 space-y-1 border border-slate-100">
+                  <div className="font-medium text-slate-800">
+                    {t.project_name || '非项目工时'} ·{' '}
+                    <span className="text-slate-500 font-normal">{t.work_category}</span>
+                  </div>
+                  {!t.project_id && t.week_non_project_reserved !== undefined && (
+                    <div className="text-[11px] text-sky-700">
+                      周预留 {t.week_non_project_reserved}h · 累计 {t.week_non_project_used}h
+                      （过{t.week_non_project_approved}/待{t.week_non_project_pending}）
+                      {t.week_non_project_exceed > 0 ? (
+                        <span className="text-amber-700 font-medium">
+                          {' '}
+                          · 超额 {t.week_non_project_exceed}h
+                        </span>
+                      ) : null}
+                    </div>
+                  )}
+                  <div className="text-slate-600 leading-relaxed">{t.work_content}</div>
+                </div>
+
+                {(t.approval_trigger_reason || t.approver_name || t.reject_reason) && (
+                  <div className="space-y-0.5 text-[11px]">
+                    {t.approval_trigger_reason && (
+                      <div className="text-slate-500">{t.approval_trigger_reason}</div>
+                    )}
+                    {t.approver_name && (
+                      <div className="text-slate-400">审批：{t.approver_name}</div>
+                    )}
+                    {t.reject_reason && (
+                      <div className="text-rose-600 font-medium">驳回原因：{t.reject_reason}</div>
+                    )}
+                  </div>
+                )}
+
+                {hasActions && (
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                    {canReview && (t.status === '待审' || t.status === '驳回') && canApproveRow && (
+                      <button
+                        type="button"
+                        onClick={() => handleEditHours(t)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" /> 改工时
+                      </button>
+                    )}
+                    {canReview && (t.status === '待审' || t.status === '驳回') && canApproveRow && (
+                      <button
+                        type="button"
+                        onClick={() => handleReview(t.id, '通过')}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-medium cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" /> 通过
+                      </button>
+                    )}
+                    {canReview && t.status === '待审' && canApproveRow && (
+                      <button
+                        type="button"
+                        onClick={() => handleReview(t.id, '驳回')}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-medium cursor-pointer"
+                      >
+                        <XCircle className="w-3.5 h-3.5" /> 驳回
+                      </button>
+                    )}
+                    {canWithdrawRow && (
+                      <button
+                        type="button"
+                        onClick={() => handleWithdrawTimesheet(t)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-xs cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> 撤回
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          {pagedTs.length === 0 && (
+            <div className="px-3 py-8 text-center text-xs text-slate-400">
+              暂无匹配的报工记录
+            </div>
+          )}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
+          <table className="w-full min-w-[780px] text-xs text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
               <tr>
                 <th className="px-3 py-2.5">单号 / 日期</th>
@@ -1025,7 +1219,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
       {/* 项目内批量代报弹窗 */}
       {showBatchModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-6 space-y-4 text-sm">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <h3 className="font-semibold text-slate-900">
                 项目内批量代报（{weekCode} · 仅限本项目在组且已派工成员）
@@ -1038,7 +1232,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
               </button>
             </div>
             <form onSubmit={handleBatchSubmit} className="space-y-4">
-              <div className="grid grid-cols-2 gap-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">选择项目</label>
                   <select
@@ -1065,8 +1259,8 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                 </div>
               </div>
 
-              <div className="border border-slate-200 rounded-xl overflow-hidden">
-                <table className="w-full text-xs text-left">
+              <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                <table className="w-full min-w-[560px] text-xs text-left">
                   <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                     <tr>
                       <th className="px-3 py-2">选</th>
@@ -1158,7 +1352,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
       {/* 工程师申请周六 / 周日加班弹窗（路由所属项目 PM 审批） */}
       {showOvertimeModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg p-6 space-y-4 text-sm">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <h3 className="font-semibold text-slate-900">
                 申请周六 / 周日加班（{weekCode} · 由所选项目 PM 审批）
@@ -1171,7 +1365,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
               </button>
             </div>
             <form onSubmit={handleSubmitOvertime} className="space-y-3 text-xs">
-              <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 grid grid-cols-2 gap-3">
+              <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">周六加班工时 (h)</label>
                   <input
@@ -1203,7 +1397,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                     ))}
                   </select>
                 </div>
-                <div className="col-span-2">
+                <div className="sm:col-span-2">
                   <label className="block font-medium text-slate-700 mb-1">周六加班事由</label>
                   <input
                     value={overtimeForm.satOvertimeReason}
@@ -1245,7 +1439,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                     ))}
                   </select>
                 </div>
-                <div className="col-span-2">
+                <div className="sm:col-span-2">
                   <label className="block font-medium text-slate-700 mb-1">周日加班事由</label>
                   <input
                     value={overtimeForm.sunOvertimeReason}

@@ -397,7 +397,7 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
       </div>
 
       {/* 三联动页签切换 */}
-      <div className="flex items-center gap-2 border-b border-slate-200">
+      <div className="flex items-center gap-2 overflow-x-auto whitespace-nowrap no-scrollbar border-b border-slate-200">
         <button
           onClick={() => setTab('matrix')}
           className={`inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-medium border-b-2 cursor-pointer ${
@@ -453,7 +453,7 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
           {/* 视图 1：工程师排班负荷矩阵 */}
           {tab === 'matrix' && (
             <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
-              <table className="w-full text-xs text-left">
+              <table className="w-full min-w-[680px] text-xs text-left">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                   <tr>
                     <th className="px-3 py-3 min-w-[170px] sticky left-0 bg-slate-50 z-10">
@@ -554,7 +554,7 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
           {/* 视图 2：岗位/等级供需平衡热力表 */}
           {tab === 'balance' && (
             <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
-              <table className="w-full text-xs text-left">
+              <table className="w-full min-w-[680px] text-xs text-left">
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                   <tr>
                     <th className="px-4 py-3 min-w-[150px]">岗位 × 等级</th>
@@ -608,7 +608,7 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                   当前规划期内全部在研项目岗位需求均已匹配满足，无未分配缺口！
                 </div>
               ) : (
-                <table className="w-full text-xs text-left">
+                <table className="w-full min-w-[680px] text-xs text-left">
                   <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                     <tr>
                       <th className="px-4 py-3">周期 / 周次</th>
@@ -760,7 +760,7 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                   />
 
                   <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
-                    <table className="w-full text-xs text-left">
+                    <table className="w-full min-w-[680px] text-xs text-left">
                       <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                         <tr>
                           <th className="px-4 py-2.5">周期</th>

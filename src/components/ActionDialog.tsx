@@ -64,7 +64,7 @@ export const ActionDialog: React.FC<ActionDialogProps> = ({ config, onClose }) =
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4 text-sm">
+      <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
         <div className="flex items-start justify-between gap-3">
           <div>
             <h3 className="font-semibold text-slate-900 text-base">{config.title}</h3>

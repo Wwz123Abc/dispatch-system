@@ -301,7 +301,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                     {dossier.projects.map((p: any) => (
                       <div
                         key={p.id}
-                        className="flex items-center justify-between p-3 bg-slate-50 rounded-lg border border-slate-200 text-xs"
+                        className="flex flex-wrap items-center justify-between gap-2 p-3 bg-slate-50 rounded-lg border border-slate-200 text-xs"
                       >
                         <div>
                           <div className="font-medium text-slate-900">
@@ -328,7 +328,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                   <div className="text-xs text-slate-400">暂无月度结算记录</div>
                 ) : (
                   <div className="overflow-x-auto border border-slate-200 rounded-lg">
-                    <table className="w-full text-xs text-left">
+                    <table className="w-full min-w-[540px] text-xs text-left">
                       <thead className="bg-slate-50 border-b border-slate-200">
                         <tr>
                           <th className="px-3 py-2">月份</th>
@@ -450,7 +450,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
         </div>
 
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
-        <table className="w-full text-sm text-left">
+        <table className="w-full min-w-[820px] text-sm text-left">
           <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
             <tr>
               <th className="px-4 py-3 font-medium">编号 / 姓名</th>
@@ -583,9 +583,9 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
           </tbody>
         </table>
         {filtered.length > ENG_PAGE_SIZE && (
-          <div className="flex items-center justify-between px-4 py-3 border-t border-slate-100 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-t border-slate-100 text-xs">
             <span className="text-slate-500">共 {filtered.length} 名工程师</span>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 disabled={engSafePage === 0}
@@ -616,7 +616,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
       {showModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-xl max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+            <div className="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-slate-200">
               <h3 className="text-base font-semibold text-slate-900">
                 {editing ? `编辑工程师档案 · ${editing.name}` : '新增工程师资源档案'}
               </h3>
@@ -624,13 +624,13 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <form onSubmit={handleSave} className="p-6 space-y-4 text-sm">
+            <form onSubmit={handleSave} className="p-4 sm:p-6 space-y-4 text-sm">
               {errMsg && (
                 <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-lg text-xs">
                   {errMsg}
                 </div>
               )}
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
                     工程师编号（留空自动生成）
@@ -733,7 +733,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
               </div>
 
               {form.resourceType === 'CORE' && (
-                <div className="grid grid-cols-2 gap-4 bg-indigo-50/60 p-3 rounded-lg border border-indigo-100">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-indigo-50/60 p-3 rounded-lg border border-indigo-100">
                   <div>
                     <label className="block text-xs font-medium text-indigo-900 mb-1">
                       归属业务 / 核心客户 *
@@ -836,7 +836,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                       <span>同步新建工程师登录账号（角色固定为「工程师」）</span>
                     </label>
                     {form.createAccount && (
-                      <div className="grid grid-cols-2 gap-2.5 text-xs">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
                         <div>
                           <label className="block text-slate-600 mb-1">
                             登录用户名（留空取编号小写）
@@ -894,7 +894,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
       {/* 能力画像与终身履历抽屉 */}
       {user.role !== 'engineer' && dossier && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex justify-end">
-          <div className="bg-white w-full max-w-2xl h-full overflow-y-auto shadow-2xl p-6 space-y-6">
+          <div className="bg-white w-full max-w-2xl h-full overflow-y-auto shadow-2xl p-4 sm:p-6 space-y-6">
             <div className="flex items-center justify-between border-b border-slate-200 pb-4">
               <div>
                 <h3 className="text-lg font-semibold text-slate-900 flex items-center gap-2">
@@ -920,7 +920,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
               </button>
             </div>
 
-            <div className="grid grid-cols-4 gap-3 text-center">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
               <div className="bg-slate-50 p-3 rounded-lg border border-slate-200">
                 <div className="text-[11px] text-slate-500">累计有效工时</div>
                 <div className="text-base font-bold text-slate-900 mt-0.5">
@@ -953,7 +953,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                 {dossier.projects.map((p: any) => (
                   <div
                     key={p.id}
-                    className="flex items-center justify-between p-3 bg-slate-50 rounded-lg border border-slate-200 text-xs"
+                    className="flex flex-wrap items-center justify-between gap-2 p-3 bg-slate-50 rounded-lg border border-slate-200 text-xs"
                   >
                     <div>
                       <div className="font-medium text-slate-900">
@@ -974,7 +974,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
             <div>
               <h4 className="text-sm font-semibold text-slate-800 mb-2">月度结算记录</h4>
               <div className="overflow-x-auto border border-slate-200 rounded-lg">
-                <table className="w-full text-xs text-left">
+                <table className="w-full min-w-[540px] text-xs text-left">
                   <thead className="bg-slate-50 border-b border-slate-200">
                     <tr>
                       <th className="px-3 py-2">月份</th>
@@ -1036,8 +1036,8 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
       {/* 一键导入工程师档案弹窗 */}
       {showImportModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg">
-            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-slate-200">
               <h3 className="text-base font-semibold text-slate-900">
                 一键导入工程师资源档案（CSV）
               </h3>

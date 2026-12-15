@@ -421,7 +421,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
             派工工程师仅限该项目在组成员；超周容量标红“超派工待协调”（允许先干活后协调）
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <input
             type="text"
             value={weekCode}
@@ -471,7 +471,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
               : 'bg-emerald-50 border-emerald-200 text-emerald-800'
           }`}
         >
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {toast.type === 'ok' ? (
               <CheckCircle2 className="w-4 h-4 shrink-0" />
             ) : (
@@ -485,7 +485,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
         </div>
       )}
 
-      <div className="flex flex-wrap gap-2 border-b border-slate-200 text-sm">
+      <div className="flex gap-1.5 sm:gap-2 overflow-x-auto whitespace-nowrap no-scrollbar border-b border-slate-200 text-xs sm:text-sm">
         {[
           {
             key: 'dispatches',
@@ -566,7 +566,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
             <span className="text-slate-500">共 {filteredDisps.length} 条派工记录</span>
           </div>
           <div className="overflow-x-auto">
-          <table className="w-full text-xs text-left">
+          <table className="w-full min-w-[780px] text-xs text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
               <tr>
                 <th className="px-3 py-3">派工单 / 类型</th>
@@ -725,7 +725,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
       {/* Tab 2: 周容量与周末加班审批 */}
       {tab === 'quotas' && (
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
-          <table className="w-full text-xs text-left">
+          <table className="w-full min-w-[720px] text-xs text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
               <tr>
                 <th className="px-3 py-3">工程师 / 等级</th>
@@ -907,7 +907,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
             </div>
           )}
           <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
-          <table className="w-full text-xs text-left">
+          <table className="w-full min-w-[760px] text-xs text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
               <tr>
                 <th className="px-3 py-3">审批单号</th>
@@ -990,7 +990,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
       {/* Tab 4: 浮动工程师自主认领审批 */}
       {tab === 'claims' && (
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
-          <table className="w-full text-xs text-left">
+          <table className="w-full min-w-[680px] text-xs text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
               <tr>
                 <th className="px-3 py-3">申请工程师</th>
@@ -1044,7 +1044,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
       {showCreate && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-6xl max-h-[92vh] overflow-y-auto">
-            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+            <div className="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-slate-200">
               <div>
                 <h3 className="text-base font-semibold text-slate-900">
                   新增周派工登记（多人多行批量派工 · 自由日期选择）
@@ -1142,7 +1142,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                     该项目当前在组成员：<strong>{projectMembers.length}</strong> 人 · 已选{' '}
                     <strong>{batchRows.length}</strong> 行
                   </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={handleLoadAllMembers}
@@ -1414,7 +1414,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
       {/* 超派工协调确认弹窗 */}
       {coordTarget && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4">
             <h3 className="text-base font-semibold text-slate-900">
               跨项目派工协调 · {coordTarget.dispatch_code}
             </h3>
@@ -1513,7 +1513,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
       {/* 派工修订弹窗 */}
       {revTarget && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4 text-sm">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
             <h3 className="font-semibold text-slate-900">修订派工单 · {revTarget.dispatch_code}</h3>
             <form onSubmit={handleSubmitRevision} className="space-y-3">
               <div>
@@ -1571,14 +1571,14 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
       {/* 周容量请假与加班申请弹窗 */}
       {quotaTarget && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg p-6 space-y-4 text-sm">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
             <h3 className="font-semibold text-slate-900">
               维护周在岗请假与加班申请 · {quotaTarget.engineerName} ({weekCode})
             </h3>
             <form onSubmit={handleSaveQuota} className="space-y-3 text-xs">
               {(user.role === 'admin' || user.role === 'dispatcher') && (
                 <>
-                  <div className="grid grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
                       <label className="block font-medium text-slate-700 mb-1">在岗起始日</label>
                       <input
@@ -1638,7 +1638,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                   </div>
                 </>
               )}
-              <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 grid grid-cols-2 gap-3">
+              <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">周六加班工时 (h)</label>
                   <input
@@ -1669,7 +1669,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                     ))}
                   </select>
                 </div>
-                <div className="col-span-2">
+                <div className="sm:col-span-2">
                   <label className="block font-medium text-slate-700 mb-1">周六加班事由</label>
                   <input
                     value={quotaForm.satOvertimeReason}
@@ -1709,7 +1709,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                     ))}
                   </select>
                 </div>
-                <div className="col-span-2">
+                <div className="sm:col-span-2">
                   <label className="block font-medium text-slate-700 mb-1">周日加班事由</label>
                   <input
                     value={quotaForm.sunOvertimeReason}
@@ -1743,7 +1743,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
       {/* 发起 Core 跨业务借用申请弹窗 */}
       {showBorrowModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4 text-sm">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
             <h3 className="font-semibold text-slate-900">发起 Core 跨业务借用审批单</h3>
             <form onSubmit={handleCreateBorrow} className="space-y-3 text-xs">
               <div>
@@ -1776,7 +1776,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                   ))}
                 </select>
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">借出开始日 *</label>
                   <input

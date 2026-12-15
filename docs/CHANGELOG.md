@@ -4,6 +4,26 @@
 
 ---
 
+## v2.2.0（全站手机端响应式适配） — 2026-12-15 11:25
+
+**更新类型**：移动端适配优化（保持桌面端交互不变）
+
+1. **全局视口、安全区与防误缩放**：
+   - [index.html](index.html) 启用 `viewport-fit=cover`、`theme-color` 与移动端 WebApp 元信息。
+   - [index.css](src/index.css) 增加 `overflow-x: clip` 消除页面级横向溢出，新增小屏（`<640px`）表单控件 `16px` 字号防止 iOS Safari 聚焦自动放大，并补充 `.no-scrollbar` 与 `.pb-safe` 底部安全区工具类。
+2. **移动端导航壳层与角色化底部快捷栏**：
+   - [App.tsx](src/App.tsx) 手机端顶栏动态显示当前页面标题与账号入口；新增固定底部 5 键快捷导航栏（按 `engineer` / `pm` / `dispatcher` / `hr` / `admin` 角色定制 4 个高频入口 +「更多」抽屉入口）；抽屉开启时锁定背景滚动并支持 `Esc` 关闭，退出登录时自动收起抽屉。
+3. **登录页移动端首屏优先**：
+   - [LoginPage.tsx](src/pages/LoginPage.tsx) 手机端将登录表单置于首屏上方（`order-1 lg:order-2`），品牌视觉区顺延至下方（`order-2 lg:order-1`），打开即见账号密码输入框，桌面端保持左右分栏不变。
+4. **高频「工时报工与审核」移动卡片视图**：
+   - [TimesheetsPage.tsx](src/pages/TimesheetsPage.tsx) 在手机端（`<768px`）将「可报工时视图」与「工时报工台账」改为单列卡片：点击可报工时卡片即可一键选中派工单并滚回表单；台账卡片完整支持「改工时 / 通过 / 驳回 / 撤回」等审批与操作按钮。
+5. **全站页面、抽屉、弹窗与表格容器加固**：
+   - 统一改造 [ProjectsPage.tsx](src/pages/ProjectsPage.tsx)、[DashboardPage.tsx](src/pages/DashboardPage.tsx)、[EngineersPage.tsx](src/pages/EngineersPage.tsx)、[DispatchPage.tsx](src/pages/DispatchPage.tsx)、[SettlementPage.tsx](src/pages/SettlementPage.tsx)、[DingtalkReconcilePanel.tsx](src/components/DingtalkReconcilePanel.tsx)、[MaintenanceQualityPage.tsx](src/pages/MaintenanceQualityPage.tsx)、[MasterPlanPage.tsx](src/pages/MasterPlanPage.tsx)、[ReportsPage.tsx](src/pages/ReportsPage.tsx)、[AdminSettingsPage.tsx](src/pages/AdminSettingsPage.tsx) 与 [ActionDialog.tsx](src/components/ActionDialog.tsx)：多列网格改为 `grid-cols-1 sm:grid-cols-*` 响应式堆叠，页签条支持横向滑动，宽表格统一包入 `overflow-x-auto` 容器，弹窗统一支持 `max-h-[90vh] overflow-y-auto`。
+6. **测试与校验**：
+   - 通过 `npx tsc --noEmit`、`npm run build`、26 项全量 E2E 回归测试，以及真实浏览器 `390×844` 手机视口全流程巡检（零页面级横向溢出）。
+
+---
+
 ## v2.1.5（全套文档同步） — 2026-12-15 10:30
 
 **更新类型**：全面更新系统总览、各岗位操作手册、标准口径与演示/运维文档

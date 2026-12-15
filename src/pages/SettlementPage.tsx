@@ -214,7 +214,7 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
               : '产出价值 = 有效报工 × 个人标准单价；人力成本 = 考勤可用工时 × 个人标准单价；自动算分评级 + 主管/HR 微调确认'}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <input
             type="month"
             value={monthCode}
@@ -241,7 +241,7 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
               : 'bg-emerald-50 border-emerald-200 text-emerald-800'
           }`}
         >
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {toast.type === 'err' ? (
               <AlertCircle className="w-4 h-4 shrink-0" />
             ) : (
@@ -255,8 +255,8 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
         </div>
       )}
 
-      <div className="flex items-center justify-between border-b border-slate-200">
-        <div className="flex gap-2 text-sm">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-slate-200">
+        <div className="flex gap-1 sm:gap-2 text-xs sm:text-sm overflow-x-auto whitespace-nowrap no-scrollbar">
           <button
             onClick={() => setTab('settlements')}
             className={`px-4 py-2.5 font-medium border-b-2 -mb-px cursor-pointer ${
@@ -295,7 +295,7 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
         </div>
 
         {user.role !== 'engineer' && (
-          <div className="flex items-center gap-2 pb-1">
+          <div className="flex flex-wrap items-center gap-2 pb-2 sm:pb-1">
             {tab === 'settlements' ? (
               <button
                 onClick={() =>
@@ -349,7 +349,7 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
       </div>
 
       {tab === 'settlements' && (
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
           {user.role === 'engineer' ? (
             <div className="px-4 py-2.5 border-b border-slate-100 bg-slate-50/60">
               <span className="text-xs font-medium text-slate-700">个人月度绩效结算明细</span>
@@ -382,7 +382,8 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
               </div>
             </div>
           )}
-          <table className="w-full text-xs text-left">
+          <div className="overflow-x-auto">
+          <table className="w-full min-w-[840px] text-xs text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
               <tr>
                 <th className="px-3 py-3">工程师 / 属性</th>
@@ -458,12 +459,13 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
               ))}
             </tbody>
           </table>
+          </div>
         </div>
       )}
 
       {tab === 'attendance' && (
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
-          <table className="w-full text-xs text-left">
+          <table className="w-full min-w-[780px] text-xs text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
               <tr>
                 <th className="px-3 py-3">快照编号 / 版本</th>

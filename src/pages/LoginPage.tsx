@@ -117,15 +117,15 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   return (
     <div className="min-h-screen flex flex-col bg-[#F4F6F9] text-slate-900">
       {/* 顶部科瑞风格企业导航条 */}
-      <header className="h-16 bg-white border-b border-slate-200/90 flex items-center justify-between pl-6 sm:pl-10 pr-0 shrink-0 z-20">
-        <div className="flex items-center gap-3.5">
-          <div className="flex items-center gap-2.5">
-            <ColibriWingMark variant="color" className="w-8 h-8" />
+      <header className="h-14 sm:h-16 bg-white border-b border-slate-200/90 flex items-center justify-between pl-4 sm:pl-10 pr-0 shrink-0 z-20">
+        <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+            <ColibriWingMark variant="color" className="w-7 h-7 sm:w-8 sm:h-8" />
             <div className="leading-none">
-              <div className="text-[17px] font-bold tracking-wide text-[#005BAC]">
+              <div className="text-[15px] sm:text-[17px] font-bold tracking-wide text-[#005BAC]">
                 科瑞技术
               </div>
-              <div className="text-[9px] tracking-[0.22em] text-slate-400 uppercase mt-0.5">
+              <div className="text-[8px] sm:text-[9px] tracking-[0.22em] text-slate-400 uppercase mt-0.5">
                 COLIBRI TECHNOLOGIES
               </div>
             </div>
@@ -136,7 +136,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           </span>
         </div>
 
-        <div className="flex items-center gap-5 h-full">
+        <div className="flex items-center gap-2 sm:gap-5 h-full shrink-0">
+          {envLabel && (
+            <span className="md:hidden px-1.5 py-0.5 rounded-[2px] bg-amber-50 text-amber-700 border border-amber-300 text-[10px] font-semibold">
+              {envLabel}
+            </span>
+          )}
           <div className="hidden md:flex items-center gap-4 text-xs text-slate-500">
             {envLabel && (
               <span className="px-2 py-0.5 rounded-[2px] bg-amber-50 text-amber-700 border border-amber-300 font-semibold">
@@ -149,7 +154,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           </div>
           {/* 科瑞官网标志性右上角实心钴蓝方块 */}
           <div
-            className="w-16 h-16 bg-[#005BAC] flex flex-col items-center justify-center gap-1.5 shrink-0"
+            className="w-14 h-14 sm:w-16 sm:h-16 bg-[#005BAC] flex flex-col items-center justify-center gap-1.5 shrink-0"
             title="科瑞智能制造工程数字平台"
           >
             <span className="w-5 h-[2px] bg-white block" />
@@ -159,10 +164,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         </div>
       </header>
 
-      {/* 主体左右分栏：左侧深色紫蓝科技英雄区 + 右侧纯白工程风认证面板 */}
+      {/* 主体左右分栏：移动端登录表单优先首屏展示，桌面端保持左视觉右表单 */}
       <main className="flex-1 grid grid-cols-1 lg:grid-cols-12">
         {/* 左侧：仿科瑞首页紫-靛-钴蓝弧形流光视觉区 */}
-        <section className="lg:col-span-7 relative overflow-hidden bg-gradient-to-br from-[#5B2A86] via-[#171859] to-[#041B4E] text-white flex flex-col justify-between px-8 sm:px-14 py-12 min-h-[380px]">
+        <section className="order-2 lg:order-1 lg:col-span-7 relative overflow-hidden bg-gradient-to-br from-[#5B2A86] via-[#171859] to-[#041B4E] text-white flex flex-col justify-between px-5 py-7 sm:px-14 sm:py-12 min-h-0 lg:min-h-[380px]">
           {/* 精密弧线波纹 + 科技透视网格 SVG */}
           <svg
             className="absolute inset-0 w-full h-full pointer-events-none opacity-45"
@@ -233,15 +238,15 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           </div>
 
           {/* 中心品牌主视觉（仿科瑞首页居中标志 + 中英双语标语 + 3点圆环切换器） */}
-          <div className="relative z-10 my-auto py-8 max-w-xl">
-            <div className="flex items-center gap-3.5 mb-5">
-              <ColibriWingMark variant="white" className="w-12 h-12 shrink-0" />
-              <span className="text-3xl sm:text-4xl font-bold tracking-wider">
+          <div className="relative z-10 my-auto py-5 sm:py-8 max-w-xl">
+            <div className="flex items-center gap-3 sm:gap-3.5 mb-4 sm:mb-5">
+              <ColibriWingMark variant="white" className="w-9 h-9 sm:w-12 sm:h-12 shrink-0" />
+              <span className="text-2xl sm:text-4xl font-bold tracking-wider">
                 科瑞技术
               </span>
             </div>
 
-            <h1 className="text-3xl sm:text-4xl font-bold tracking-tight leading-snug">
+            <h1 className="text-2xl sm:text-4xl font-bold tracking-tight leading-snug">
               {activeSlide.title}
             </h1>
             <p className="mt-2 text-xs sm:text-sm font-semibold tracking-[0.22em] text-sky-200/95 uppercase">
@@ -306,7 +311,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         </section>
 
         {/* 右侧：纯白工业精密风格登录表单 */}
-        <section className="lg:col-span-5 bg-white flex flex-col justify-center px-7 sm:px-12 py-10 relative">
+        <section className="order-1 lg:order-2 lg:col-span-5 bg-white flex flex-col justify-center px-5 py-7 sm:px-12 sm:py-10 relative">
           <div className="w-full max-w-md mx-auto">
             {/* 科瑞官网标志性“淡灰大号英文水印 + 居中/左对齐标题 + 钴蓝短横线” */}
             <div className="relative mb-8">
@@ -437,7 +442,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       </main>
 
       {/* 底部深海蓝企业页脚条（呼应科瑞官网 #031836 页脚） */}
-      <footer className="bg-[#031836] text-slate-400 px-6 sm:px-10 py-3 text-[11px] flex flex-wrap items-center justify-between gap-2 shrink-0">
+      <footer className="bg-[#031836] text-slate-400 px-4 sm:px-10 py-3 text-[11px] flex flex-wrap items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 text-slate-300">
           <ColibriWingMark variant="white" className="w-4 h-4 opacity-80" />
           <span>深圳科瑞技术股份有限公司 · 工程师资源调度与工时绩效结算系统</span>

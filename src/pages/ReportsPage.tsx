@@ -96,7 +96,7 @@ export const ReportsPage: React.FC = () => {
         </div>
       </div>
 
-      <div className="flex gap-2 border-b border-slate-200 text-sm">
+      <div className="flex gap-2 overflow-x-auto whitespace-nowrap no-scrollbar border-b border-slate-200 text-sm">
         <button
           onClick={() => setTab('project')}
           className={`inline-flex items-center gap-1.5 px-4 py-2.5 font-medium border-b-2 -mb-px cursor-pointer ${
@@ -133,7 +133,7 @@ export const ReportsPage: React.FC = () => {
 
       {tab === 'project' && (
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
-          <table className="w-full text-xs text-left">
+          <table className="w-full min-w-[760px] text-xs text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
               <tr>
                 <th className="px-3 py-3">项目名称 / 系列</th>
@@ -176,7 +176,7 @@ export const ReportsPage: React.FC = () => {
 
       {tab === 'stage' && (
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
-          <table className="w-full text-xs text-left">
+          <table className="w-full min-w-[680px] text-xs text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
               <tr>
                 <th className="px-3 py-3">项目名称</th>

@@ -361,7 +361,7 @@ export const AdminSettingsPage: React.FC = () => {
         </div>
       )}
 
-      <div className="flex flex-wrap gap-2 border-b border-slate-200 text-sm">
+      <div className="flex gap-1.5 sm:gap-2 overflow-x-auto whitespace-nowrap no-scrollbar border-b border-slate-200 text-xs sm:text-sm">
         {[
           { key: 'users', label: `账号与 RBAC (${users.length})` },
           { key: 'benchmarks', label: '等级工价与利用率基准' },
@@ -442,7 +442,7 @@ export const AdminSettingsPage: React.FC = () => {
           </form>
 
           <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
-            <table className="w-full text-xs text-left">
+            <table className="w-full min-w-[680px] text-xs text-left">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                 <tr>
                   <th className="px-4 py-3">用户名</th>
@@ -505,7 +505,7 @@ export const AdminSettingsPage: React.FC = () => {
         <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4 max-w-2xl">
           <div className="space-y-2.5">
             {benchmarks.map((b, idx) => (
-              <div key={b.exp_level} className="grid grid-cols-3 gap-4 items-center text-sm">
+              <div key={b.exp_level} className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-4 items-center text-sm">
                 <span className="font-semibold text-slate-800">{b.exp_level}工程师</span>
                 <div>
                   <label className="block text-[11px] text-slate-500">基准参考工价(元/h)</label>
@@ -743,7 +743,7 @@ export const AdminSettingsPage: React.FC = () => {
           </form>
 
           <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
-            <table className="w-full text-xs text-left">
+            <table className="w-full min-w-[680px] text-xs text-left">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                 <tr>
                   <th className="px-3 py-2.5">模板类别</th>
@@ -833,7 +833,7 @@ export const AdminSettingsPage: React.FC = () => {
           </form>
 
           <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
-            <table className="w-full text-xs text-left">
+            <table className="w-full min-w-[680px] text-xs text-left">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                 <tr>
                   <th className="px-4 py-2.5">业务线名称</th>
@@ -905,7 +905,7 @@ export const AdminSettingsPage: React.FC = () => {
       {tab === 'stage-templates' && (
         <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {PROJECT_CATEGORIES.map((cat) => (
                 <button
                   key={cat}
@@ -1080,7 +1080,7 @@ export const AdminSettingsPage: React.FC = () => {
           </div>
 
           <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
-            <table className="w-full text-xs text-left">
+            <table className="w-full min-w-[680px] text-xs text-left">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                 <tr>
                   <th className="px-3 py-2.5">时间</th>
@@ -1208,7 +1208,7 @@ export const AdminSettingsPage: React.FC = () => {
           </div>
 
           <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
-            <table className="w-full text-xs text-left">
+            <table className="w-full min-w-[680px] text-xs text-left">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                 <tr>
                   <th className="px-4 py-2.5">备份文件名</th>
@@ -1269,7 +1269,7 @@ export const AdminSettingsPage: React.FC = () => {
 
       {editUserTarget && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4 text-sm">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
             <div className="flex items-center justify-between">
               <h3 className="font-semibold text-slate-900">
                 编辑账号 / 重置密码（{editUserTarget.username}）
@@ -1304,7 +1304,7 @@ export const AdminSettingsPage: React.FC = () => {
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">RBAC 角色 *</label>
                   <select

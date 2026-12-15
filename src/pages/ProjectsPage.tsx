@@ -513,7 +513,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
             立项即同步建立项目组并初始化阶段链；派工与报工仅限该项目组“在组”成员
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center bg-slate-100 p-1 rounded-lg text-xs font-medium">
             <button
               onClick={() => {
@@ -585,7 +585,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
               : 'bg-emerald-50 border-emerald-200 text-emerald-800'
           }`}
         >
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {toast.type === 'warn' || toast.type === 'err' ? (
               <AlertTriangle className="w-4 h-4 shrink-0" />
             ) : (
@@ -601,8 +601,8 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
 
       {viewMode !== 'BOARD' && (
         <div className="bg-white p-3.5 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <div className="relative w-full sm:w-64">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
                 value={projSearch}
@@ -611,7 +611,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                   setProjPage(0);
                 }}
                 placeholder="搜项目编号 / 名称 / PM / 主责工程师..."
-                className="pl-7 pr-3 py-1.5 border border-slate-300 rounded-lg w-64"
+                className="pl-7 pr-3 py-1.5 border border-slate-300 rounded-lg w-full"
               />
             </div>
             <select
@@ -765,7 +765,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                 </div>
 
                 {isEngineer ? (
-                  <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 text-xs">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2 border-t border-slate-100 text-xs">
                     <div>
                       <span className="text-slate-400 block">我的参与状态</span>
                       <span className="font-semibold text-slate-800">
@@ -795,7 +795,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                     </div>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-4 gap-2 pt-2 border-t border-slate-100 text-xs">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-100 text-xs">
                     <div>
                       <span className="text-slate-400 block">预算工时 / 偏差率</span>
                       <span className="font-semibold text-slate-800 tabular-nums">{p.budget_hours}h</span>
@@ -932,7 +932,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
       {showCreate && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+            <div className="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-slate-200">
               <h3 className="text-base font-semibold text-slate-900">
                 项目立项登记（立项即同步建立项目组）
               </h3>
@@ -940,8 +940,8 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <form onSubmit={handleCreateProject} className="p-6 space-y-4 text-sm">
-              <div className="grid grid-cols-2 gap-4">
+            <form onSubmit={handleCreateProject} className="p-4 sm:p-6 space-y-4 text-sm">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
                     项目唯一号（留空自动生成）
@@ -1261,7 +1261,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
       {/* 项目详情抽屉：项目组成员 / 阶段链流转 / 岗位需求与模板套用 */}
       {detail && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex justify-end">
-          <div className="bg-white w-full max-w-3xl h-full overflow-y-auto shadow-2xl p-6 space-y-5">
+          <div className="bg-white w-full max-w-3xl h-full overflow-y-auto shadow-2xl p-4 sm:p-6 space-y-5">
             <div className="flex items-start justify-between border-b border-slate-200 pb-4">
               <div>
                 <div className="text-xs font-mono text-slate-500">
@@ -1284,7 +1284,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
               </button>
             </div>
 
-            <div className="flex gap-2 border-b border-slate-200 text-sm">
+            <div className="flex gap-1.5 sm:gap-2 overflow-x-auto whitespace-nowrap no-scrollbar border-b border-slate-200 text-xs sm:text-sm">
               {[
                 { key: 'members', label: `项目组成员 (${detail.members.length})` },
                 { key: 'stages', label: `阶段流转管控 (${detail.stages.length})` },
@@ -1376,8 +1376,8 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                   </form>
                 )}
 
-                <div className="border border-slate-200 rounded-xl overflow-hidden">
-                  <table className="w-full text-xs text-left">
+                <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                  <table className="w-full min-w-[640px] text-xs text-left">
                     <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                       <tr>
                         <th className="px-3 py-2.5">成员</th>
@@ -1728,8 +1728,8 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                   </form>
                 )}
 
-                <div className="border border-slate-200 rounded-xl overflow-hidden">
-                  <table className="w-full text-xs text-left">
+                <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                  <table className="w-full min-w-[640px] text-xs text-left">
                     <thead className="bg-slate-50 border-b border-slate-200">
                       <tr>
                         <th className="px-3 py-2">岗位等级结构（自动生成）</th>
@@ -1758,7 +1758,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
             {/* Tab 4: 项目验收、CBB 物料与开放认领池配置 */}
             {detailTab === 'settings' && canEditProject(detail.project) && (
               <form onSubmit={handleSaveProjectSettings} className="space-y-4 text-xs">
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block font-medium text-slate-700 mb-1">项目状态</label>
                     <select
@@ -1917,7 +1917,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
       {/* 调整项目组成员角色/岗位弹窗 */}
       {editMemberTarget && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4 text-sm">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
             <h3 className="font-semibold text-slate-900">
               调整成员角色与岗位 · {editMemberTarget.engineer_name}
             </h3>
@@ -1984,7 +1984,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
       {/* 一键中止 / 关闭项目弹窗 */}
       {terminateTarget && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200">
               <h3 className="text-sm font-semibold text-rose-700">
                 一键中止 / 关闭项目：{terminateTarget.name}
@@ -2036,7 +2036,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
       {/* 重新启动项目弹窗 */}
       {restartTarget && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200">
               <h3 className="text-sm font-semibold text-emerald-700">
                 重新启动项目：{restartTarget.name}

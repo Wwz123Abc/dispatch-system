@@ -1201,7 +1201,7 @@ async function run() {
     // 13a. /api/system/info
     const sysInfoRes = await req('/api/system/info');
     assert.equal(sysInfoRes.status, 200);
-    assert.equal(sysInfoRes.data.version, 'v2.1.5');
+    assert.equal(sysInfoRes.data.version, 'v2.2.0');
     assert.equal(sysInfoRes.data.demoMode, false, '未开启 ERS_DEMO_MODE 时 demoMode 应默认为 false');
 
     // 13b. 管理员立项指定 PM 为 pm_li，pm_chen 不可修改/中止，pm_li 可管理，并支持移交 PM
@@ -3928,7 +3928,7 @@ async function run() {
 
     // (1) #01 demoMode 默认 false
     const sysInfoV211 = await req('/api/system/info');
-    assert.equal(sysInfoV211.data.version, 'v2.1.5');
+    assert.equal(sysInfoV211.data.version, 'v2.2.0');
     assert.equal(sysInfoV211.data.demoMode, false);
 
     // (2) #02 周六 8h 已批加班派工倍率 = 1.5
