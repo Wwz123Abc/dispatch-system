@@ -1,0 +1,479 @@
+import React, { useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  FolderKanban,
+  TrendingUp,
+  Users,
+  ShieldAlert,
+  ArrowRight,
+} from 'lucide-react';
+import { apiFetch, fmtMoney, fmtPct, type CurrentUser } from '../api';
+import { getCurrentMonthCode, getCurrentWeekCode, formatWeekCodeRange } from '../shared/domain';
+
+interface DashboardPageProps {
+  user: CurrentUser;
+  onNavigate: (tab: string) => void;
+}
+
+export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }) => {
+  const [weekCode, setWeekCode] = useState(getCurrentWeekCode);
+  const [monthCode, setMonthCode] = useState(getCurrentMonthCode);
+  const [overview, setOverview] = useState<any>(null);
+  const [variance, setVariance] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const loadData = async () => {
+    setLoading(true);
+    try {
+      const ov = await apiFetch(`/api/dashboard/overview?weekCode=${weekCode}&monthCode=${monthCode}`);
+      setOverview(ov);
+      if (user.role !== 'engineer') {
+        const vr = await apiFetch('/api/reports/variance');
+        setVariance(vr.projectVariance || []);
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!/^\d{4}-W\d{2}$/i.test(weekCode.trim())) return;
+    loadData();
+  }, [weekCode, monthCode]);
+
+  if (!overview) {
+    return (
+      <div className="p-8 text-center text-sm text-slate-500">正在加载工作台数据...</div>
+    );
+  }
+
+  // ==================== 工程师专属工作台 ====================
+  if (user.role === 'engineer') {
+    const q = overview.myQuota;
+    const utilPct = q && q.recommendedQuota > 0 ? Math.min(100, (q.reportedHours / q.recommendedQuota) * 100) : 0;
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="text-xl font-semibold text-slate-900">
+              我的工作台 · {user.displayName}
+            </h2>
+            <p className="text-sm text-slate-500 mt-0.5">
+              {user.resourceType === 'CORE' ? 'Core 核心资源' : '浮动弹性资源'} · {user.jobRole}（{user.expLevel}）
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={weekCode}
+              onChange={(e) => setWeekCode(e.target.value)}
+              className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white w-28 font-mono"
+              placeholder="2026-W50"
+            />
+            {formatWeekCodeRange(weekCode) && (
+              <span className="text-xs text-slate-600 bg-slate-100 px-2.5 py-1.5 rounded-lg tabular-nums whitespace-nowrap">
+                {formatWeekCodeRange(weekCode)}
+              </span>
+            )}
+            <input
+              type="month"
+              value={monthCode}
+              onChange={(e) => setMonthCode(e.target.value)}
+              className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+          <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+            <div className="text-xs font-medium text-slate-500">本周推荐报工额度</div>
+            <div className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+              {q?.recommendedQuota ?? 0} h
+            </div>
+            <div className="text-xs text-slate-500 mt-1">
+              可报上限 {q?.maxReportableHours ?? 0}h × 目标利用率 {fmtPct(q?.targetUtilization)}
+            </div>
+          </div>
+          <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+            <div className="text-xs font-medium text-slate-500">本周已报项目工时</div>
+            <div className="text-2xl font-bold text-indigo-600 mt-1 tabular-nums">
+              {q?.reportedHours ?? 0} h
+            </div>
+            <div className="w-full h-2 bg-slate-100 rounded-full mt-2 overflow-hidden">
+              <div
+                className="h-full bg-indigo-600 rounded-full transition-all"
+                style={{ width: `${utilPct}%` }}
+              />
+            </div>
+          </div>
+          <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+            <div className="text-xs font-medium text-slate-500">本周剩余可报额度</div>
+            <div className="text-2xl font-bold text-emerald-600 mt-1 tabular-nums">
+              {q?.remainingReportQuota ?? 0} h
+            </div>
+            <div className="text-xs text-slate-500 mt-1">
+              待审核报工：{overview.myPendingTimesheets} 条
+            </div>
+          </div>
+          <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+            <div className="text-xs font-medium text-slate-500">当月预估盈亏 ({monthCode})</div>
+            <div
+              className={`text-2xl font-bold mt-1 tabular-nums ${
+                (overview.mySettlement?.monthly_profit ?? 0) >= 0
+                  ? 'text-emerald-600'
+                  : 'text-rose-600'
+              }`}
+            >
+              {fmtMoney(overview.mySettlement?.monthly_profit ?? 0)}
+            </div>
+            <div className="text-xs text-slate-500 mt-1">
+              利用率 {fmtPct(overview.mySettlement?.utilization_rate)} · 建议等级{' '}
+              {overview.mySettlement?.grade || '-'}
+            </div>
+          </div>
+        </div>
+
+        {(overview.myOverdueDispatches || []).length > 0 && (
+          <div className="bg-amber-50 border border-amber-200 rounded-xl p-4">
+            <div className="flex items-center gap-2 text-amber-800 font-medium text-sm mb-2">
+              <AlertTriangle className="w-4 h-4" />
+              <span>逾期未收口派工提醒（截止日已过，请尽快收口或联系主管）</span>
+            </div>
+            <div className="space-y-1.5">
+              {overview.myOverdueDispatches.map((d: any) => (
+                <div
+                  key={d.id}
+                  className="flex items-center justify-between bg-white px-3 py-2 rounded-lg border border-amber-200 text-xs"
+                >
+                  <span>
+                    <strong className="font-mono">{d.dispatch_code}</strong> · {d.project_name}（
+                    {d.stage_name}）
+                  </span>
+                  <span className="text-amber-700">
+                    截止日：{d.due_date} · 派工 {d.dispatch_hours}h
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-wrap gap-3">
+          <button
+            onClick={() => onNavigate('timesheets')}
+            className="inline-flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-lg cursor-pointer"
+          >
+            <Clock className="w-4 h-4" />
+            <span>立即去报工</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
+          {user.resourceType === 'FLOAT' && (
+            <button
+              onClick={() => onNavigate('projects')}
+              className="inline-flex items-center gap-2 px-4 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-sm font-medium rounded-lg cursor-pointer"
+            >
+              <FolderKanban className="w-4 h-4" />
+              <span>浏览开放项目池认领任务</span>
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== 管理 / PM / 调度 / HR 工作台 ====================
+  const st = overview.stats;
+  const maxHour = Math.max(
+    100,
+    ...variance.map((v) =>
+      Math.max(v.templateHours, v.demandHours, v.dispatchHours, v.reportedHours)
+    )
+  );
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-semibold text-slate-900">运营管控总览</h2>
+          <p className="text-sm text-slate-500 mt-0.5">
+            实时监控资源负荷、Core 借用合规、周派工超容量冲突与项目四段工时偏差
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-xs text-slate-500">派工周次</span>
+          <input
+            type="text"
+            value={weekCode}
+            onChange={(e) => setWeekCode(e.target.value)}
+            className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white w-28 font-mono"
+          />
+          {formatWeekCodeRange(weekCode) && (
+            <span className="text-xs text-slate-600 bg-slate-100 px-2.5 py-1.5 rounded-lg tabular-nums whitespace-nowrap">
+              {formatWeekCodeRange(weekCode)}
+            </span>
+          )}
+          <span className="text-xs text-slate-500 ml-2">结算月份</span>
+          <input
+            type="month"
+            value={monthCode}
+            onChange={(e) => setMonthCode(e.target.value)}
+            className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
+          />
+        </div>
+      </div>
+
+      {/* 核心指标卡 */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+          <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
+            <span>工程师资源池</span>
+            <Users className="w-4 h-4 text-indigo-500" />
+          </div>
+          <div className="text-2xl font-bold text-slate-900 mt-1.5 tabular-nums">
+            {st.engCount} 人
+          </div>
+          <div className="text-xs text-slate-500 mt-1">
+            Core 核心 {st.coreCount} 人 · 浮动弹性 {st.floatCount} 人
+          </div>
+        </div>
+
+        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+          <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
+            <span>在研 / 交付项目</span>
+            <FolderKanban className="w-4 h-4 text-sky-500" />
+          </div>
+          <div className="text-2xl font-bold text-slate-900 mt-1.5 tabular-nums">
+            {st.activeProjCount} 个
+          </div>
+          <div className="text-xs text-slate-500 mt-1">
+            待审批报工 {st.pendingTimesheetCount} 条
+          </div>
+        </div>
+
+        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+          <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
+            <span>调度风险预警</span>
+            <AlertTriangle className="w-4 h-4 text-rose-500" />
+          </div>
+          <div className="text-2xl font-bold text-rose-600 mt-1.5 tabular-nums">
+            {st.overDispatchCount + st.pendingBorrowCount} 项
+          </div>
+          <div className="text-xs text-slate-500 mt-1">
+            超派工待协调 {st.overDispatchCount} 条 · Core借用待批 {st.pendingBorrowCount} 条
+          </div>
+        </div>
+
+        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+          <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
+            <span>{monthCode} 团队总盈亏</span>
+            <TrendingUp className="w-4 h-4 text-emerald-500" />
+          </div>
+          <div
+            className={`text-2xl font-bold mt-1.5 tabular-nums ${
+              st.totalProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'
+            }`}
+          >
+            {fmtMoney(st.totalProfit)}
+          </div>
+          <div className="text-xs text-slate-500 mt-1">
+            产出 {fmtMoney(st.totalOutput)} · 平均利用率 {fmtPct(st.avgUtilization)}
+          </div>
+        </div>
+      </div>
+
+      {/* 预警栏：Core 越界 + 逾期收口 */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5">
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+              <ShieldAlert className="w-4 h-4 text-rose-500" />
+              Core 非归属业务越界预警
+            </h3>
+            {user.role !== 'hr' && (
+              <button
+                onClick={() => onNavigate('dispatch')}
+                className="text-xs text-indigo-600 hover:underline cursor-pointer"
+              >
+                前往借用与协调 →
+              </button>
+            )}
+          </div>
+          {(overview.coreCrossAlerts || []).length === 0 ? (
+            <div className="flex items-center gap-2 text-xs text-emerald-700 bg-emerald-50 p-3 rounded-lg">
+              <CheckCircle2 className="w-4 h-4" />
+              <span>当前所有 Core 工程师非归属业务工时占比均在阈值范围内</span>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {overview.coreCrossAlerts.map((c: any) => (
+                <div
+                  key={c.id}
+                  className="flex items-center justify-between p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs"
+                >
+                  <div>
+                    <span className="font-semibold text-rose-900">{c.name}</span>
+                    <span className="text-rose-700 ml-2">归属：{c.home_business}</span>
+                  </div>
+                  <span className="font-semibold text-rose-700">
+                    非归属占比 {fmtPct(c.nonHomeRatio)}（阈值 {fmtPct(c.core_warning_threshold)}）
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5">
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+              <Clock className="w-4 h-4 text-amber-500" />
+              派工逾期未收口提醒
+            </h3>
+            {user.role !== 'hr' && (
+              <button
+                onClick={() => onNavigate('dispatch')}
+                className="text-xs text-indigo-600 hover:underline cursor-pointer"
+              >
+                查看派工看板 →
+              </button>
+            )}
+          </div>
+          {(overview.overdueDispatches || []).length === 0 ? (
+            <div className="text-xs text-slate-500 py-4 text-center">暂无逾期未收口派工</div>
+          ) : (
+            <div className="space-y-2 max-h-48 overflow-y-auto">
+              {overview.overdueDispatches.map((d: any) => (
+                <div
+                  key={d.dispatch_code}
+                  className="flex items-center justify-between p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-xs"
+                >
+                  <div>
+                    <span className="font-mono font-semibold text-amber-900">
+                      {d.dispatch_code}
+                    </span>
+                    <span className="ml-2 text-slate-700">
+                      {d.engineer_name} · {d.project_name}
+                    </span>
+                  </div>
+                  <span className="text-amber-700 font-medium">
+                    截止 {d.due_date} ({d.dispatch_hours}h)
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* 各项目工时四段对比 & 报工完成率 */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5">
+          <div className="flex items-center justify-between mb-4">
+            <h3 className="text-sm font-semibold text-slate-900">
+              各项目工时四段对比（模板 / 需求 / 派工 / 报工）
+            </h3>
+            <div className="flex items-center gap-3 text-[11px] text-slate-600">
+              <span className="flex items-center gap-1">
+                <i className="w-2.5 h-2.5 rounded-sm bg-slate-300 inline-block" /> 模板
+              </span>
+              <span className="flex items-center gap-1">
+                <i className="w-2.5 h-2.5 rounded-sm bg-sky-400 inline-block" /> 需求
+              </span>
+              <span className="flex items-center gap-1">
+                <i className="w-2.5 h-2.5 rounded-sm bg-indigo-500 inline-block" /> 派工
+              </span>
+              <span className="flex items-center gap-1">
+                <i className="w-2.5 h-2.5 rounded-sm bg-emerald-500 inline-block" /> 报工
+              </span>
+            </div>
+          </div>
+          <div className="space-y-4">
+            {variance.map((v) => (
+              <div key={v.projectId} className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-slate-800 truncate max-w-[60%]">
+                    {v.projectName}
+                  </span>
+                  <span className="text-slate-500 tabular-nums">
+                    {v.templateHours} / {v.demandHours} / {v.dispatchHours} / {v.reportedHours} h
+                  </span>
+                </div>
+                <div className="space-y-1">
+                  <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-slate-400 rounded-full"
+                      style={{ width: `${(v.templateHours / maxHour) * 100}%` }}
+                    />
+                  </div>
+                  <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-sky-400 rounded-full"
+                      style={{ width: `${(v.demandHours / maxHour) * 100}%` }}
+                    />
+                  </div>
+                  <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-indigo-500 rounded-full"
+                      style={{ width: `${(v.dispatchHours / maxHour) * 100}%` }}
+                    />
+                  </div>
+                  <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-500 rounded-full"
+                      style={{ width: `${(v.reportedHours / maxHour) * 100}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5">
+          <div className="flex items-center justify-between mb-4">
+            <h3 className="text-sm font-semibold text-slate-900">
+              各项目报工完成率（已报工时 ÷ 派工工时）
+            </h3>
+            <button
+              onClick={() => onNavigate('reports')}
+              className="text-xs text-indigo-600 hover:underline cursor-pointer"
+            >
+              差异分析明细 →
+            </button>
+          </div>
+          <div className="space-y-4">
+            {variance.map((v) => {
+              const pct = Math.min(100, v.reportCompletionRate * 100);
+              return (
+                <div key={v.projectId} className="space-y-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-slate-800 truncate max-w-[65%]">
+                      {v.projectName}
+                    </span>
+                    <span className="font-semibold text-slate-700 tabular-nums">
+                      {pct.toFixed(1)}%
+                    </span>
+                  </div>
+                  <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all ${
+                        pct >= 80
+                          ? 'bg-emerald-500'
+                          : pct >= 40
+                          ? 'bg-indigo-500'
+                          : 'bg-amber-500'
+                      }`}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

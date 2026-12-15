@@ -1,0 +1,8 @@
+node_modules
+dist
+data
+docs/word
+.git
+*.log
+*.sqlite*
+.env

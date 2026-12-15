@@ -1,0 +1,730 @@
+import React, { useEffect, useState } from 'react';
+import { Wrench, AlertOctagon, Plus, CheckCircle2, X, Clock } from 'lucide-react';
+import { apiFetch, fmtMoney, type CurrentUser } from '../api';
+import {
+  MAINTENANCE_TYPES,
+  QUALITY_RECORD_TYPES,
+  COMPLAINT_CATEGORIES,
+  getLocalDateStr,
+} from '../shared/domain';
+
+interface MaintenanceQualityPageProps {
+  user: CurrentUser;
+}
+
+export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
+  user,
+}) => {
+  const [tab, setTab] = useState<'maintenance' | 'quality'>('maintenance');
+  const [orders, setOrders] = useState<any[]>([]);
+  const [records, setRecords] = useState<any[]>([]);
+  const [projects, setProjects] = useState<any[]>([]);
+  const [engineers, setEngineers] = useState<any[]>([]);
+  const [showMntModal, setShowMntModal] = useState(false);
+  const [showQualModal, setShowQualModal] = useState(false);
+  const [mntTsTarget, setMntTsTarget] = useState<any>(null);
+  const [mntTsForm, setMntTsForm] = useState({
+    workDate: getLocalDateStr(),
+    hours: 4,
+    workCategory: '内部支持',
+    dispatchId: '',
+    workContent: '',
+  });
+  const [mntDispatches, setMntDispatches] = useState<any[]>([]);
+  const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const canManageMaintenance = ['admin', 'pm', 'dispatcher'].includes(user.role);
+  const canManageQuality = ['admin', 'pm', 'dispatcher', 'hr'].includes(user.role);
+
+  const [mntForm, setMntForm] = useState({
+    projectId: '',
+    maintenanceType: '质保维保',
+    engineerId: '',
+    startDate: getLocalDateStr(),
+    endDate: '',
+    plannedHours: 8,
+    description: '',
+    hasComplaint: false,
+    customerFeedback: '',
+  });
+
+  const [qualForm, setQualForm] = useState({
+    projectId: '',
+    engineerId: '',
+    recordType: 'DCN设计变更',
+    occurDate: getLocalDateStr(),
+    category: '设计变更',
+    description: '',
+    dcnMaterialCost: 0,
+    dcnLaborCost: 0,
+    resolution: '',
+    penaltyPoints: 1,
+  });
+
+  const load = async () => {
+    const [mRes, qRes, pRes, eRes] = await Promise.all([
+      apiFetch('/api/maintenance-orders'),
+      apiFetch('/api/quality-records'),
+      apiFetch('/api/projects'),
+      apiFetch('/api/engineers?scope=basic'),
+    ]);
+    setOrders(mRes.orders || []);
+    setRecords(qRes.records || []);
+    setProjects(pRes.projects || []);
+    setEngineers(eRes.engineers || []);
+    if (!mntForm.projectId && (pRes.projects || []).length > 0) {
+      const pid = String(pRes.projects[0].id);
+      setMntForm((prev) => ({ ...prev, projectId: pid }));
+      setQualForm((prev) => ({ ...prev, projectId: pid }));
+    }
+    if (!mntForm.engineerId && (eRes.engineers || []).length > 0) {
+      const eid = String(eRes.engineers[0].id);
+      setMntForm((prev) => ({ ...prev, engineerId: eid }));
+      setQualForm((prev) => ({ ...prev, engineerId: eid }));
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  const handleCreateMnt = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setToast(null);
+    try {
+      await apiFetch('/api/maintenance-orders', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...mntForm,
+          projectId: Number(mntForm.projectId),
+          engineerId: Number(mntForm.engineerId),
+        }),
+      });
+      setShowMntModal(false);
+      await load();
+      setToast({ type: 'ok', text: '维保工单已创建' });
+    } catch (err: any) {
+      setToast({ type: 'err', text: err?.message || '创建维保工单失败' });
+    }
+  };
+
+  const handleCloseMnt = async (id: number) => {
+    setToast(null);
+    try {
+      await apiFetch(`/api/maintenance-orders/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          status: '闭环',
+          endDate: getLocalDateStr(),
+        }),
+      });
+      await load();
+      setToast({ type: 'ok', text: '维保工单已闭环' });
+    } catch (err: any) {
+      setToast({ type: 'err', text: err?.message || '操作失败' });
+    }
+  };
+
+  const handleCreateQual = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setToast(null);
+    try {
+      await apiFetch('/api/quality-records', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...qualForm,
+          projectId: Number(qualForm.projectId),
+          engineerId: Number(qualForm.engineerId),
+        }),
+      });
+      setShowQualModal(false);
+      await load();
+      setToast({ type: 'ok', text: '质量 / 投诉记录已登记' });
+    } catch (err: any) {
+      setToast({ type: 'err', text: err?.message || '登记失败' });
+    }
+  };
+
+  const handleCloseQual = async (id: number) => {
+    setToast(null);
+    try {
+      await apiFetch(`/api/quality-records/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isClosed: true, resolution: '已整改闭环并复验通过' }),
+      });
+      await load();
+      setToast({ type: 'ok', text: '质量记录已标记闭环' });
+    } catch (err: any) {
+      setToast({ type: 'err', text: err?.message || '标记闭环失败' });
+    }
+  };
+
+  const openMntTimesheet = async (m: any) => {
+    setMntTsTarget(m);
+    setMntTsForm({
+      workDate: getLocalDateStr(),
+      hours: m.planned_hours || 4,
+      workCategory: '内部支持',
+      dispatchId: '',
+      workContent: `[维保 ${m.order_code}] ${m.description}`,
+    });
+    const dRes = await apiFetch(`/api/dispatches?projectId=${m.project_id}`);
+    const myDsp = (dRes.dispatches || []).filter(
+      (d: any) => d.engineer_id === m.engineer_id && d.dispatch_status !== '已撤销'
+    );
+    setMntDispatches(myDsp);
+  };
+
+  const handleSubmitMntTimesheet = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mntTsTarget) return;
+    setToast(null);
+    try {
+      const res = await apiFetch('/api/timesheets', {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: mntTsTarget.engineer_id,
+          workDate: mntTsForm.workDate,
+          workCategory: mntTsForm.workCategory,
+          dispatchId:
+            mntTsForm.workCategory === '项目有效工时' && mntTsForm.dispatchId
+              ? Number(mntTsForm.dispatchId)
+              : null,
+          hours: mntTsForm.hours,
+          workContent: mntTsForm.workContent,
+          maintenanceOrderId: mntTsTarget.id,
+        }),
+      });
+      setMntTsTarget(null);
+      setToast({ type: 'ok', text: `维保联动报工成功（单号 ${res.timesheetCode}）` });
+    } catch (err: any) {
+      setToast({ type: 'err', text: err?.message || '维保报工失败' });
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-semibold text-slate-900">
+            维保工单与设计质量（LOP / DCN / 投诉）
+          </h2>
+          <p className="text-sm text-slate-500 mt-0.5">
+            维保记录与质量异常自动回流至对应项目与工程师终身能力档案，直接参与月度绩效评级
+          </p>
+        </div>
+        {(canManageMaintenance || canManageQuality) && (
+          <div className="flex items-center gap-2">
+            {canManageMaintenance && (
+              <button
+                onClick={() => setShowMntModal(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-sm font-medium rounded-lg cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                新建维保工单
+              </button>
+            )}
+            {canManageQuality && (
+              <button
+                onClick={() => setShowQualModal(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-lg cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                登记质量 / 投诉
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {toast && (
+        <div
+          className={`flex items-center justify-between p-3 rounded-xl border text-xs ${
+            toast.type === 'err'
+              ? 'bg-rose-50 border-rose-200 text-rose-700'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+          }`}
+        >
+          <span>{toast.text}</span>
+          <button onClick={() => setToast(null)} className="underline cursor-pointer">
+            关闭
+          </button>
+        </div>
+      )}
+
+      <div className="flex gap-2 border-b border-slate-200 text-sm">
+        <button
+          onClick={() => setTab('maintenance')}
+          className={`inline-flex items-center gap-1.5 px-4 py-2.5 font-medium border-b-2 -mb-px cursor-pointer ${
+            tab === 'maintenance'
+              ? 'border-indigo-600 text-indigo-700'
+              : 'border-transparent text-slate-500'
+          }`}
+        >
+          <Wrench className="w-4 h-4" />
+          维保工单 ({orders.length})
+        </button>
+        <button
+          onClick={() => setTab('quality')}
+          className={`inline-flex items-center gap-1.5 px-4 py-2.5 font-medium border-b-2 -mb-px cursor-pointer ${
+            tab === 'quality'
+              ? 'border-indigo-600 text-indigo-700'
+              : 'border-transparent text-slate-500'
+          }`}
+        >
+          <AlertOctagon className="w-4 h-4" />
+          质量、LOP 与 DCN 成本记录 ({records.length})
+        </button>
+      </div>
+
+      {tab === 'maintenance' && (
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
+          <table className="w-full text-xs text-left">
+            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+              <tr>
+                <th className="px-4 py-3">工单号 / 类型</th>
+                <th className="px-4 py-3">关联原项目</th>
+                <th className="px-4 py-3">派工工程师</th>
+                <th className="px-4 py-3">维保内容</th>
+                <th className="px-4 py-3">计划工时 / 起止</th>
+                <th className="px-4 py-3">状态</th>
+                {canManageMaintenance && <th className="px-4 py-3 text-right">操作</th>}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {orders.map((m) => (
+                <tr key={m.id}>
+                  <td className="px-4 py-3">
+                    <div className="font-mono font-semibold">{m.order_code}</div>
+                    <div className="text-slate-500">{m.maintenance_type}</div>
+                  </td>
+                  <td className="px-4 py-3 font-medium text-slate-800">{m.project_name}</td>
+                  <td className="px-4 py-3">{m.engineer_name}</td>
+                  <td className="px-4 py-3 max-w-xs text-slate-600">
+                    <div>{m.description}</div>
+                    {m.customer_feedback && (
+                      <div className="text-slate-400 mt-0.5">反馈：{m.customer_feedback}</div>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 tabular-nums">
+                    <div>{m.planned_hours}h</div>
+                    <div className="text-slate-400">
+                      {m.start_date} {m.end_date ? `~ ${m.end_date}` : ''}
+                    </div>
+                  </td>
+                  <td className="px-4 py-3">
+                    <span
+                      className={`px-2 py-0.5 rounded-full font-medium ${
+                        m.status === '闭环'
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {m.status}
+                    </span>
+                  </td>
+                  {canManageMaintenance && (
+                    <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                      <button
+                        onClick={() => openMntTimesheet(m)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded cursor-pointer"
+                      >
+                        <Clock className="w-3 h-3" /> 记报工
+                      </button>
+                      {m.status !== '闭环' && (
+                        <button
+                          onClick={() => handleCloseMnt(m.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-600 text-white rounded cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3 h-3" /> 闭环
+                        </button>
+                      )}
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {tab === 'quality' && (
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
+          <table className="w-full text-xs text-left">
+            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+              <tr>
+                <th className="px-4 py-3">单号 / 记录类型</th>
+                <th className="px-4 py-3">项目 / 责任工程师</th>
+                <th className="px-4 py-3">问题描述</th>
+                <th className="px-4 py-3">DCN 物料 + 人工成本</th>
+                <th className="px-4 py-3">绩效扣分</th>
+                <th className="px-4 py-3">闭环状态</th>
+                {canManageQuality && <th className="px-4 py-3 text-right">操作</th>}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {records.map((q) => (
+                <tr key={q.id}>
+                  <td className="px-4 py-3">
+                    <div className="font-mono font-semibold">{q.record_code}</div>
+                    <span className="inline-block mt-0.5 px-2 py-0.5 rounded bg-rose-50 text-rose-700 font-medium">
+                      {q.record_type}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3">
+                    <div className="font-medium text-slate-800">{q.project_name}</div>
+                    <div className="text-slate-500">{q.engineer_name} · {q.occur_date}</div>
+                  </td>
+                  <td className="px-4 py-3 max-w-xs text-slate-600">
+                    <div>{q.description}</div>
+                    {q.resolution && (
+                      <div className="text-emerald-700 mt-0.5">处理：{q.resolution}</div>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 tabular-nums">
+                    <div>合计 {fmtMoney(q.dcn_material_cost + q.dcn_labor_cost)}</div>
+                    <div className="text-slate-400">
+                      料 {fmtMoney(q.dcn_material_cost)} / 工 {fmtMoney(q.dcn_labor_cost)}
+                    </div>
+                  </td>
+                  <td className="px-4 py-3 font-semibold text-rose-600">-{q.penalty_points}</td>
+                  <td className="px-4 py-3">
+                    {q.is_closed ? (
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
+                        已闭环
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                        处理中
+                      </span>
+                    )}
+                  </td>
+                  {canManageQuality && (
+                    <td className="px-4 py-3 text-right">
+                      {!q.is_closed && (
+                        <button
+                          onClick={() => handleCloseQual(q.id)}
+                          className="px-2.5 py-1 bg-emerald-600 text-white rounded cursor-pointer"
+                        >
+                          标记闭环
+                        </button>
+                      )}
+                    </td>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {showMntModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4 text-sm">
+            <div className="flex justify-between items-center">
+              <h3 className="font-semibold text-slate-900">新建维保工单</h3>
+              <button onClick={() => setShowMntModal(false)} className="cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleCreateMnt} className="space-y-3">
+              <select
+                value={mntForm.projectId}
+                onChange={(e) => setMntForm({ ...mntForm, projectId: e.target.value })}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+              >
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>{p.name}</option>
+                ))}
+              </select>
+              <div className="grid grid-cols-2 gap-3">
+                <select
+                  value={mntForm.maintenanceType}
+                  onChange={(e) => setMntForm({ ...mntForm, maintenanceType: e.target.value })}
+                  className="px-3 py-2 border border-slate-300 rounded-lg"
+                >
+                  {MAINTENANCE_TYPES.map((t) => (
+                    <option key={t} value={t}>{t}</option>
+                  ))}
+                </select>
+                <select
+                  value={mntForm.engineerId}
+                  onChange={(e) => setMntForm({ ...mntForm, engineerId: e.target.value })}
+                  className="px-3 py-2 border border-slate-300 rounded-lg"
+                >
+                  {engineers.map((eng) => (
+                    <option key={eng.id} value={eng.id}>{eng.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-3 gap-3 text-xs">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">维保开始 *</label>
+                  <input
+                    type="date"
+                    required
+                    value={mntForm.startDate}
+                    onChange={(e) => setMntForm({ ...mntForm, startDate: e.target.value })}
+                    className="w-full px-2.5 py-2 border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">预计/结束日期</label>
+                  <input
+                    type="date"
+                    value={mntForm.endDate}
+                    onChange={(e) => setMntForm({ ...mntForm, endDate: e.target.value })}
+                    className="w-full px-2.5 py-2 border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">维保工时(h)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.5"
+                    value={mntForm.plannedHours}
+                    onChange={(e) => setMntForm({ ...mntForm, plannedHours: Number(e.target.value) })}
+                    className="w-full px-2.5 py-2 border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+              <textarea
+                required
+                rows={2}
+                value={mntForm.description}
+                onChange={(e) => setMntForm({ ...mntForm, description: e.target.value })}
+                placeholder="维保故障现象与处理要求"
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+              />
+              <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={mntForm.hasComplaint}
+                  onChange={(e) => setMntForm({ ...mntForm, hasComplaint: e.target.checked })}
+                />
+                <span>客户反馈 / 投诉标记</span>
+              </label>
+              <input
+                value={mntForm.customerFeedback}
+                onChange={(e) => setMntForm({ ...mntForm, customerFeedback: e.target.value })}
+                placeholder="客户反馈或现场评价（选填）"
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+              />
+              <button
+                type="submit"
+                className="w-full py-2 bg-indigo-600 text-white rounded-lg font-medium cursor-pointer"
+              >
+                提交工单
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {showQualModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4 text-sm">
+            <div className="flex justify-between items-center">
+              <h3 className="font-semibold text-slate-900">登记投诉 / LOP / DCN 记录</h3>
+              <button onClick={() => setShowQualModal(false)} className="cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleCreateQual} className="space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <select
+                  value={qualForm.projectId}
+                  onChange={(e) => setQualForm({ ...qualForm, projectId: e.target.value })}
+                  className="px-3 py-2 border border-slate-300 rounded-lg"
+                >
+                  {projects.map((p) => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+                <select
+                  value={qualForm.engineerId}
+                  onChange={(e) => setQualForm({ ...qualForm, engineerId: e.target.value })}
+                  className="px-3 py-2 border border-slate-300 rounded-lg"
+                >
+                  {engineers.map((eng) => (
+                    <option key={eng.id} value={eng.id}>{eng.name}</option>
+                  ))}
+                </select>
+                <select
+                  value={qualForm.recordType}
+                  onChange={(e) => setQualForm({ ...qualForm, recordType: e.target.value })}
+                  className="px-3 py-2 border border-slate-300 rounded-lg"
+                >
+                  {QUALITY_RECORD_TYPES.map((t) => (
+                    <option key={t} value={t}>{t}</option>
+                  ))}
+                </select>
+                <select
+                  value={qualForm.category}
+                  onChange={(e) => setQualForm({ ...qualForm, category: e.target.value })}
+                  className="px-3 py-2 border border-slate-300 rounded-lg"
+                >
+                  {COMPLAINT_CATEGORIES.map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+                <input
+                  type="number"
+                  value={qualForm.dcnMaterialCost}
+                  onChange={(e) =>
+                    setQualForm({ ...qualForm, dcnMaterialCost: Number(e.target.value) })
+                  }
+                  placeholder="DCN物料成本(元)"
+                  className="px-3 py-2 border border-slate-300 rounded-lg"
+                />
+                <input
+                  type="number"
+                  value={qualForm.dcnLaborCost}
+                  onChange={(e) =>
+                    setQualForm({ ...qualForm, dcnLaborCost: Number(e.target.value) })
+                  }
+                  placeholder="DCN人工成本(元)"
+                  className="px-3 py-2 border border-slate-300 rounded-lg"
+                />
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-0.5">发生日期 *</label>
+                  <input
+                    type="date"
+                    required
+                    value={qualForm.occurDate}
+                    onChange={(e) => setQualForm({ ...qualForm, occurDate: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-500 mb-0.5">对绩效扣分值</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0"
+                    value={qualForm.penaltyPoints}
+                    onChange={(e) =>
+                      setQualForm({ ...qualForm, penaltyPoints: Number(e.target.value) })
+                    }
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                  />
+                </div>
+              </div>
+              <textarea
+                required
+                rows={2}
+                value={qualForm.description}
+                onChange={(e) => setQualForm({ ...qualForm, description: e.target.value })}
+                placeholder="问题或变更详情"
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+              />
+              <input
+                value={qualForm.resolution}
+                onChange={(e) => setQualForm({ ...qualForm, resolution: e.target.value })}
+                placeholder="处理结果 / 整改措施（选填）"
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+              />
+              <button
+                type="submit"
+                className="w-full py-2 bg-indigo-600 text-white rounded-lg font-medium cursor-pointer"
+              >
+                确认登记
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 维保工单联动记报工弹窗 */}
+      {mntTsTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4 text-sm">
+            <div className="flex justify-between items-center">
+              <h3 className="font-semibold text-slate-900">
+                维保工单联动记报工 · {mntTsTarget.order_code}
+              </h3>
+              <button onClick={() => setMntTsTarget(null)} className="cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-500">
+              维保工程师：<strong>{mntTsTarget.engineer_name}</strong> · 关联项目：{mntTsTarget.project_name}
+            </p>
+            <form onSubmit={handleSubmitMntTimesheet} className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">报工日期</label>
+                  <input
+                    type="date"
+                    required
+                    value={mntTsForm.workDate}
+                    onChange={(e) => setMntTsForm({ ...mntTsForm, workDate: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">维保工时 (h)</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0.5"
+                    required
+                    value={mntTsForm.hours}
+                    onChange={(e) => setMntTsForm({ ...mntTsForm, hours: Number(e.target.value) })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">工时归属口径</label>
+                <select
+                  value={mntTsForm.workCategory}
+                  onChange={(e) => setMntTsForm({ ...mntTsForm, workCategory: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                >
+                  <option value="内部支持">内部支持（维保售后工时，不占周项目额度）</option>
+                  <option value="项目有效工时">项目有效工时（须关联本人派工单）</option>
+                </select>
+              </div>
+              {mntTsForm.workCategory === '项目有效工时' && (
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">关联派工单</label>
+                  <select
+                    required
+                    value={mntTsForm.dispatchId}
+                    onChange={(e) => setMntTsForm({ ...mntTsForm, dispatchId: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  >
+                    <option value="">请选择派工单...</option>
+                    {mntDispatches.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.dispatch_code} ({d.week_code} · 剩 {d.remaining_reportable_hours}h)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">维保工作内容 *</label>
+                <textarea
+                  required
+                  rows={2}
+                  value={mntTsForm.workContent}
+                  onChange={(e) => setMntTsForm({ ...mntTsForm, workContent: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <button
+                type="submit"
+                className="w-full py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-medium cursor-pointer"
+              >
+                提交维保报工单
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

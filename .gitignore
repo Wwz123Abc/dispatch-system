@@ -1,0 +1,31 @@
+# Dependencies & build output
+node_modules/
+dist/
+
+# Runtime data, SQLite databases & secrets
+data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+.jwt_secret
+.env
+.env.*
+*.log
+*.pem
+*.key
+*.crt
+
+# Python cache & OS files
+**/__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+
+# Regeneratable binary manual exports (use scripts/export_docs_to_docx.py)
+docs/word/
+docs/操作手册.zip
+
+# Internal server ops details (SSH user, co-hosted domain & port map)
+docs/08-正式上线切换与灾备恢复操作指南.md
+scripts/nginx-dispatch-prod.conf.template

@@ -1,0 +1,1376 @@
+import React, { useEffect, useState } from 'react';
+import { Shield, Plus, Save, Trash2, Download, Edit3, KeyRound, Search, X, Database, Clock } from 'lucide-react';
+import { apiFetch, downloadCsv } from '../api';
+import { ActionDialog, type ActionDialogConfig } from '../components/ActionDialog';
+import {
+  ROLE_LABELS,
+  PROJECT_CATEGORIES,
+  JOB_ROLES,
+  EXP_LEVELS,
+  getLocalDateStr,
+  type UserRole,
+} from '../shared/domain';
+
+export const AdminSettingsPage: React.FC = () => {
+  const [tab, setTab] = useState<'users' | 'benchmarks' | 'templates' | 'business-lines' | 'stage-templates' | 'logs' | 'backups'>('users');
+  const [backups, setBackups] = useState<any[]>([]);
+  const [backupConfig, setBackupConfig] = useState<any>(null);
+  const [creatingBackup, setCreatingBackup] = useState(false);
+  const [users, setUsers] = useState<any[]>([]);
+  const [engineers, setEngineers] = useState<any[]>([]);
+  const [benchmarks, setBenchmarks] = useState<any[]>([]);
+  const [templates, setTemplates] = useState<any[]>([]);
+  const [templateSets, setTemplateSets] = useState<any[]>([]);
+  const [newSetForm, setNewSetForm] = useState({
+    name: '',
+    description: '',
+    defaultProjectCategory: '技术研发类',
+    copyFrom: '',
+  });
+  const [businessLines, setBusinessLines] = useState<any[]>([]);
+  const [newBiz, setNewBiz] = useState({ name: '', description: '' });
+  const [stageCat, setStageCat] = useState<'技术研发类' | '产品设计类'>('技术研发类');
+  const [allStageTemplates, setAllStageTemplates] = useState<any[]>([]);
+  const [editingStages, setEditingStages] = useState<{ stageName: string; notes: string }[]>([]);
+  const [newStageName, setNewStageName] = useState('');
+  const [tplFilter, setTplFilter] = useState<string>('ALL');
+  const [newTpl, setNewTpl] = useState({
+    templateCategory: 'A类-全新研发',
+    projectCategory: '技术研发类',
+    stageName: '方案验证',
+    jobRole: '机械',
+    expLevel: '中级',
+    standardHeadcount: 1,
+    standardHours: 24,
+  });
+  const [logs, setLogs] = useState<any[]>([]);
+  const [logTotal, setLogTotal] = useState(0);
+  const [logModules, setLogModules] = useState<string[]>([]);
+  const [logModule, setLogModule] = useState('');
+  const [logKeyword, setLogKeyword] = useState('');
+  const [logPage, setLogPage] = useState(0);
+  const [dialogConfig, setDialogConfig] = useState<ActionDialogConfig | null>(null);
+  const [editUserTarget, setEditUserTarget] = useState<any>(null);
+  const [editUserForm, setEditUserForm] = useState({
+    displayName: '',
+    department: '',
+    role: 'engineer' as UserRole,
+    engineerId: '',
+    resetPassword: '',
+  });
+  const [msg, setMsg] = useState('');
+
+  const [newUser, setNewUser] = useState({
+    username: '',
+    password: '',
+    displayName: '',
+    role: 'engineer' as UserRole,
+    engineerId: '',
+    department: '',
+  });
+
+  const LOG_PAGE_SIZE = 30;
+
+  const loadLogs = async (page = logPage, mod = logModule, kw = logKeyword) => {
+    const params = new URLSearchParams({
+      limit: String(LOG_PAGE_SIZE),
+      offset: String(page * LOG_PAGE_SIZE),
+    });
+    if (mod) params.set('module', mod);
+    if (kw.trim()) params.set('keyword', kw.trim());
+    const lRes = await apiFetch(`/api/audit-logs?${params.toString()}`);
+    setLogs(lRes.logs || []);
+    setLogTotal(Number(lRes.total || 0));
+    if (Array.isArray(lRes.modules)) setLogModules(lRes.modules);
+  };
+
+  const load = async () => {
+    const [uRes, eRes, bRes, tRes, tsRes, lRes, blRes, stRes, bkRes] = await Promise.all([
+      apiFetch('/api/users'),
+      apiFetch('/api/engineers?scope=basic'),
+      apiFetch('/api/benchmarks'),
+      apiFetch('/api/templates'),
+      apiFetch('/api/template-sets'),
+      apiFetch(`/api/audit-logs?limit=${LOG_PAGE_SIZE}&offset=${logPage * LOG_PAGE_SIZE}${logModule ? `&module=${encodeURIComponent(logModule)}` : ''}${logKeyword.trim() ? `&keyword=${encodeURIComponent(logKeyword.trim())}` : ''}`),
+      apiFetch('/api/business-lines'),
+      apiFetch('/api/stage-templates'),
+      apiFetch('/api/admin/backups'),
+    ]);
+    setBackups(bkRes.backups || []);
+    setBackupConfig(bkRes.config || null);
+    setUsers(uRes.users || []);
+    setEngineers(eRes.engineers || []);
+    setBenchmarks(bRes.benchmarks || []);
+    setTemplates(tRes.templates || []);
+    const sets = tsRes.templateSets || [];
+    setTemplateSets(sets);
+    if (sets.length > 0) {
+      setNewTpl((prev) =>
+        sets.some((s: any) => s.name === prev.templateCategory)
+          ? prev
+          : { ...prev, templateCategory: sets[0].name }
+      );
+    }
+    setLogs(lRes.logs || []);
+    setLogTotal(Number(lRes.total || 0));
+    if (Array.isArray(lRes.modules)) setLogModules(lRes.modules);
+    setBusinessLines(blRes.businessLines || []);
+    const stRows = stRes.stageTemplates || [];
+    setAllStageTemplates(stRows);
+    setEditingStages(
+      stRows
+        .filter((s: any) => s.project_category === stageCat)
+        .map((s: any) => ({ stageName: s.stage_name, notes: s.notes || '' }))
+    );
+  };
+
+  const handleCreateTemplateSet = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMsg('');
+    try {
+      const res = await apiFetch('/api/template-sets', {
+        method: 'POST',
+        body: JSON.stringify(newSetForm),
+      });
+      const createdName = res.name;
+      setNewSetForm({
+        name: '',
+        description: '',
+        defaultProjectCategory: '技术研发类',
+        copyFrom: '',
+      });
+      setTplFilter(createdName);
+      setNewTpl((prev) => ({ ...prev, templateCategory: createdName }));
+      await load();
+      setMsg(
+        `整套模板「${createdName}」创建成功${
+          res.copiedRows > 0 ? `（已复制 ${res.copiedRows} 条岗位明细）` : ''
+        }`
+      );
+    } catch (err: any) {
+      setMsg(err?.message || '新建模板失败');
+    }
+  };
+
+  const handleRenameTemplateSet = (s: any) => {
+    setDialogConfig({
+      title: `重命名岗位模板「${s.name}」`,
+      description: '重命名后将同步更新所有关联岗位明细与已立项项目的模板引用。',
+      confirmText: '确认重命名',
+      fields: [
+        {
+          key: 'name',
+          label: '新模板名称',
+          type: 'text',
+          required: true,
+          defaultValue: s.name,
+        },
+      ],
+      onConfirm: async (vals) => {
+        const nextName = (vals.name || '').trim();
+        if (!nextName || nextName === s.name) return;
+        setMsg('');
+        try {
+          await apiFetch(`/api/template-sets/${s.id}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ name: nextName }),
+          });
+          if (tplFilter === s.name) setTplFilter(nextName);
+          if (newTpl.templateCategory === s.name) {
+            setNewTpl((prev) => ({ ...prev, templateCategory: nextName }));
+          }
+          await load();
+          setMsg(`模板已重命名为「${nextName}」`);
+        } catch (err: any) {
+          setMsg(err?.message || '重命名失败');
+        }
+      },
+    });
+  };
+
+  const handleDeleteTemplateSet = (s: any) => {
+    setDialogConfig({
+      title: `删除整套模板「${s.name}」`,
+      description: `确认删除整套模板「${s.name}」及其全部 ${s.row_count} 条明细行？若已有项目引用将被自动拦截。`,
+      confirmText: '确认删除',
+      tone: 'rose',
+      onConfirm: async () => {
+        setMsg('');
+        try {
+          await apiFetch(`/api/template-sets/${s.id}`, { method: 'DELETE' });
+          if (tplFilter === s.name) setTplFilter('ALL');
+          await load();
+          setMsg(`整套模板「${s.name}」已删除`);
+        } catch (err: any) {
+          setMsg(err?.message || '删除整套模板失败');
+        }
+      },
+    });
+  };
+
+  const handleAddTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMsg('');
+    try {
+      await apiFetch('/api/templates', {
+        method: 'POST',
+        body: JSON.stringify(newTpl),
+      });
+      await load();
+      setMsg('模板明细行已添加');
+    } catch (err: any) {
+      setMsg(err?.message || '添加模板明细失败');
+    }
+  };
+
+  const handleDeleteTemplate = async (id: number) => {
+    setMsg('');
+    try {
+      await apiFetch(`/api/templates/${id}`, { method: 'DELETE' });
+      await load();
+      setMsg('模板明细行已删除');
+    } catch (err: any) {
+      setMsg(err?.message || '删除模板明细失败');
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  const handleCreateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMsg('');
+    try {
+      await apiFetch('/api/users', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...newUser,
+          engineerId: newUser.engineerId ? Number(newUser.engineerId) : null,
+        }),
+      });
+      setNewUser({
+        username: '',
+        password: '',
+        displayName: '',
+        role: 'engineer',
+        engineerId: '',
+        department: '',
+      });
+      await load();
+      setMsg('账号创建成功');
+    } catch (err: any) {
+      setMsg(err?.message || '创建失败');
+    }
+  };
+
+  const handleToggleUser = async (u: any) => {
+    setMsg('');
+    try {
+      await apiFetch(`/api/users/${u.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isActive: !u.is_active }),
+      });
+      await load();
+      setMsg(`账号 ${u.username} 已${u.is_active ? '停用' : '启用'}`);
+    } catch (err: any) {
+      setMsg(err?.message || '切换账号状态失败');
+    }
+  };
+
+  const openEditUser = (u: any) => {
+    setEditUserTarget(u);
+    setEditUserForm({
+      displayName: u.display_name || '',
+      department: u.department || '',
+      role: u.role as UserRole,
+      engineerId: u.engineer_id ? String(u.engineer_id) : '',
+      resetPassword: '',
+    });
+  };
+
+  const handleSaveEditUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editUserTarget) return;
+    setMsg('');
+    try {
+      await apiFetch(`/api/users/${editUserTarget.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          displayName: editUserForm.displayName,
+          department: editUserForm.department,
+          role: editUserForm.role,
+          engineerId: editUserForm.engineerId ? Number(editUserForm.engineerId) : null,
+          resetPassword: editUserForm.resetPassword.trim() || undefined,
+        }),
+      });
+      setEditUserTarget(null);
+      await load();
+      setMsg(
+        `账号 ${editUserTarget.username} 已更新${
+          editUserForm.resetPassword.trim() ? '（含密码重置）' : ''
+        }`
+      );
+    } catch (err: any) {
+      setMsg(err?.message || '更新账号失败');
+    }
+  };
+
+  const handleSaveBenchmarks = async () => {
+    setMsg('');
+    try {
+      await apiFetch('/api/benchmarks', {
+        method: 'PUT',
+        body: JSON.stringify({ items: benchmarks }),
+      });
+      setMsg('等级基准工价与目标利用率已保存');
+    } catch (err: any) {
+      setMsg(err?.message || '保存基准配置失败');
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-semibold text-slate-900 flex items-center gap-2">
+            <Shield className="w-5 h-5 text-indigo-600" />
+            系统管理与 RBAC 权限中心
+          </h2>
+          <p className="text-sm text-slate-500 mt-0.5">
+            仅系统管理员可见：维护企业登录账号、角色权限绑定、等级基准配置、模板库与全链路审计日志
+          </p>
+        </div>
+        <button
+          onClick={() =>
+            downloadCsv(
+              '/api/admin/backup-db',
+              `ers_backup_${getLocalDateStr()}.sqlite`
+            )
+          }
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-800 hover:bg-slate-900 text-white text-xs font-medium rounded-lg cursor-pointer"
+        >
+          <Download className="w-3.5 h-3.5" />
+          一键备份数据库 (.sqlite)
+        </button>
+      </div>
+
+      {msg && (
+        <div className="p-3 bg-indigo-50 border border-indigo-200 text-indigo-800 rounded-lg text-xs">
+          {msg}
+        </div>
+      )}
+
+      <div className="flex flex-wrap gap-2 border-b border-slate-200 text-sm">
+        {[
+          { key: 'users', label: `账号与 RBAC (${users.length})` },
+          { key: 'benchmarks', label: '等级工价与利用率基准' },
+          { key: 'templates', label: `岗位模板库 (${templates.length})` },
+          { key: 'business-lines', label: `业务线字典 (${businessLines.length})` },
+          { key: 'stage-templates', label: '默认阶段模板' },
+          { key: 'logs', label: `全链路审计日志 (${logTotal || logs.length})` },
+          { key: 'backups', label: `数据库备份 (${backups.length})` },
+        ].map((t) => (
+          <button
+            key={t.key}
+            onClick={() => setTab(t.key as any)}
+            className={`px-4 py-2.5 font-medium border-b-2 -mb-px cursor-pointer ${
+              tab === t.key
+                ? 'border-indigo-600 text-indigo-700'
+                : 'border-transparent text-slate-500'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'users' && (
+        <div className="space-y-4">
+          <form
+            onSubmit={handleCreateUser}
+            className="bg-white p-4 rounded-xl border border-slate-200 grid grid-cols-2 sm:grid-cols-6 gap-2.5 text-xs"
+          >
+            <input
+              required
+              value={newUser.username}
+              onChange={(e) => setNewUser({ ...newUser, username: e.target.value })}
+              placeholder="登录用户名"
+              className="px-2.5 py-2 border border-slate-300 rounded-lg"
+            />
+            <input
+              required
+              type="password"
+              minLength={6}
+              value={newUser.password}
+              onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
+              placeholder="初始密码（至少6位）"
+              className="px-2.5 py-2 border border-slate-300 rounded-lg"
+            />
+            <input
+              required
+              value={newUser.displayName}
+              onChange={(e) => setNewUser({ ...newUser, displayName: e.target.value })}
+              placeholder="显示姓名"
+              className="px-2.5 py-2 border border-slate-300 rounded-lg"
+            />
+            <select
+              value={newUser.role}
+              onChange={(e) => setNewUser({ ...newUser, role: e.target.value as UserRole })}
+              className="px-2.5 py-2 border border-slate-300 rounded-lg"
+            >
+              {Object.entries(ROLE_LABELS).map(([k, v]) => (
+                <option key={k} value={k}>{v}</option>
+              ))}
+            </select>
+            <select
+              value={newUser.engineerId}
+              onChange={(e) => setNewUser({ ...newUser, engineerId: e.target.value })}
+              className="px-2.5 py-2 border border-slate-300 rounded-lg"
+            >
+              <option value="">关联工程师档案(工程师必填)</option>
+              {engineers.map((e) => (
+                <option key={e.id} value={e.id}>{e.name}</option>
+              ))}
+            </select>
+            <button
+              type="submit"
+              className="inline-flex items-center justify-center gap-1 px-3 py-2 bg-indigo-600 text-white rounded-lg font-medium cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" /> 新建账号
+            </button>
+          </form>
+
+          <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                <tr>
+                  <th className="px-4 py-3">用户名</th>
+                  <th className="px-4 py-3">姓名 / 部门</th>
+                  <th className="px-4 py-3">RBAC 角色</th>
+                  <th className="px-4 py-3">绑定工程师档案</th>
+                  <th className="px-4 py-3">状态</th>
+                  <th className="px-4 py-3 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {users.map((u) => (
+                  <tr key={u.id}>
+                    <td className="px-4 py-2.5 font-mono font-semibold">{u.username}</td>
+                    <td className="px-4 py-2.5">
+                      {u.display_name}{' '}
+                      <span className="text-slate-400">({u.department || '-'})</span>
+                    </td>
+                    <td className="px-4 py-2.5">
+                      <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-medium">
+                        {ROLE_LABELS[u.role as UserRole] || u.role}
+                      </span>
+                    </td>
+                    <td className="px-4 py-2.5">
+                      {u.engineer_name ? `${u.engineer_name} (${u.engineer_code})` : '-'}
+                    </td>
+                    <td className="px-4 py-2.5">
+                      {u.is_active ? (
+                        <span className="text-emerald-600 font-medium">启用</span>
+                      ) : (
+                        <span className="text-rose-600 font-medium">停用</span>
+                      )}
+                    </td>
+                    <td className="px-4 py-2.5 text-right space-x-1.5 whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => openEditUser(u)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded cursor-pointer"
+                      >
+                        <KeyRound className="w-3 h-3" />
+                        编辑 / 重置密码
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleUser(u)}
+                        className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 rounded cursor-pointer"
+                      >
+                        {u.is_active ? '停用' : '启用'}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {tab === 'benchmarks' && (
+        <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4 max-w-2xl">
+          <div className="space-y-2.5">
+            {benchmarks.map((b, idx) => (
+              <div key={b.exp_level} className="grid grid-cols-3 gap-4 items-center text-sm">
+                <span className="font-semibold text-slate-800">{b.exp_level}工程师</span>
+                <div>
+                  <label className="block text-[11px] text-slate-500">基准参考工价(元/h)</label>
+                  <input
+                    type="number"
+                    value={b.benchmark_rate}
+                    onChange={(e) => {
+                      const next = [...benchmarks];
+                      next[idx] = { ...b, benchmark_rate: Number(e.target.value) };
+                      setBenchmarks(next);
+                    }}
+                    className="w-full px-3 py-1.5 border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-500">目标利用率(0~1)</label>
+                  <input
+                    type="number"
+                    step="0.05"
+                    value={b.target_utilization}
+                    onChange={(e) => {
+                      const next = [...benchmarks];
+                      next[idx] = { ...b, target_utilization: Number(e.target.value) };
+                      setBenchmarks(next);
+                    }}
+                    className="w-full px-3 py-1.5 border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+          <button
+            onClick={handleSaveBenchmarks}
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 text-white text-sm font-medium rounded-lg cursor-pointer"
+          >
+            <Save className="w-4 h-4" /> 保存基准配置
+          </button>
+        </div>
+      )}
+
+      {tab === 'templates' && (
+        <div className="space-y-4">
+          {/* 1. 新建整套岗位模板 */}
+          <form
+            onSubmit={handleCreateTemplateSet}
+            className="bg-slate-50 p-4 rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-6 gap-2.5 text-xs items-end"
+          >
+            <div className="sm:col-span-1">
+              <label className="block font-medium text-slate-700 mb-1">新模板名称 *</label>
+              <input
+                required
+                value={newSetForm.name}
+                onChange={(e) => setNewSetForm({ ...newSetForm, name: e.target.value })}
+                placeholder="如：D类-售前快反"
+                className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block font-medium text-slate-700 mb-1">模板说明</label>
+              <input
+                value={newSetForm.description}
+                onChange={(e) => setNewSetForm({ ...newSetForm, description: e.target.value })}
+                placeholder="适用项目场景简述"
+                className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">默认项目大类</label>
+              <select
+                value={newSetForm.defaultProjectCategory}
+                onChange={(e) =>
+                  setNewSetForm({ ...newSetForm, defaultProjectCategory: e.target.value })
+                }
+                className="w-full px-2 py-2 border border-slate-300 rounded-lg bg-white"
+              >
+                {PROJECT_CATEGORIES.map((pc) => (
+                  <option key={pc} value={pc}>{pc}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">复制已有模板明细</label>
+              <select
+                value={newSetForm.copyFrom}
+                onChange={(e) => setNewSetForm({ ...newSetForm, copyFrom: e.target.value })}
+                className="w-full px-2 py-2 border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="">空白模板（不复制）</option>
+                {templateSets.map((s) => (
+                  <option key={s.id} value={s.name}>
+                    复制：{s.name} ({s.row_count}行)
+                  </option>
+                ))}
+              </select>
+            </div>
+            <button
+              type="submit"
+              className="inline-flex items-center justify-center gap-1 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-medium cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" /> 新建整套模板
+            </button>
+          </form>
+
+          {/* 2. 整套模板列表（切换筛选 / 重命名 / 删除整套） */}
+          <div className="flex flex-wrap gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => setTplFilter('ALL')}
+              className={`px-3 py-2 rounded-lg cursor-pointer ${
+                tplFilter === 'ALL'
+                  ? 'bg-indigo-600 text-white'
+                  : 'bg-white border border-slate-200 text-slate-700'
+              }`}
+            >
+              全部模板 ({templateSets.length}套)
+            </button>
+            {templateSets.map((s) => (
+              <div
+                key={s.id}
+                className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border ${
+                  tplFilter === s.name
+                    ? 'bg-indigo-50 border-indigo-400 text-indigo-900'
+                    : 'bg-white border-slate-200 text-slate-700'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTplFilter(s.name);
+                    setNewTpl((prev) => ({
+                      ...prev,
+                      templateCategory: s.name,
+                      projectCategory: s.default_project_category || prev.projectCategory,
+                    }));
+                  }}
+                  className="text-left cursor-pointer"
+                >
+                  <span className="font-semibold">{s.name}</span>
+                  <span className="ml-1.5 text-[11px] text-slate-500 tabular-nums">
+                    {s.row_count}行 / {s.total_headcount}人 / {s.total_hours}h
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleRenameTemplateSet(s)}
+                  className="text-slate-400 hover:text-indigo-600 cursor-pointer"
+                  title="重命名整套模板"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteTemplateSet(s)}
+                  className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                  title="删除整套模板"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+
+          {/* 3. 为选中模板添加明细行 */}
+          <form
+            onSubmit={handleAddTemplate}
+            className="bg-white p-4 rounded-xl border border-slate-200 grid grid-cols-2 sm:grid-cols-8 gap-2 text-xs"
+          >
+            <select
+              value={newTpl.templateCategory}
+              onChange={(e) => setNewTpl({ ...newTpl, templateCategory: e.target.value })}
+              className="px-2 py-2 border border-slate-300 rounded-lg"
+            >
+              {templateSets.map((s) => (
+                <option key={s.id} value={s.name}>{s.name}</option>
+              ))}
+            </select>
+            <select
+              value={newTpl.projectCategory}
+              onChange={(e) => setNewTpl({ ...newTpl, projectCategory: e.target.value })}
+              className="px-2 py-2 border border-slate-300 rounded-lg"
+            >
+              {PROJECT_CATEGORIES.map((pc) => (
+                <option key={pc} value={pc}>{pc}</option>
+              ))}
+            </select>
+            <input
+              required
+              value={newTpl.stageName}
+              onChange={(e) => setNewTpl({ ...newTpl, stageName: e.target.value })}
+              placeholder="阶段名称"
+              className="px-2 py-2 border border-slate-300 rounded-lg"
+            />
+            <select
+              value={newTpl.jobRole}
+              onChange={(e) => setNewTpl({ ...newTpl, jobRole: e.target.value })}
+              className="px-2 py-2 border border-slate-300 rounded-lg"
+            >
+              {JOB_ROLES.map((r) => (
+                <option key={r} value={r}>{r}</option>
+              ))}
+            </select>
+            <select
+              value={newTpl.expLevel}
+              onChange={(e) => setNewTpl({ ...newTpl, expLevel: e.target.value })}
+              className="px-2 py-2 border border-slate-300 rounded-lg"
+            >
+              {EXP_LEVELS.map((l) => (
+                <option key={l} value={l}>{l}</option>
+              ))}
+            </select>
+            <input
+              type="number"
+              min="1"
+              value={newTpl.standardHeadcount}
+              onChange={(e) =>
+                setNewTpl({ ...newTpl, standardHeadcount: Number(e.target.value) })
+              }
+              placeholder="人数"
+              className="px-2 py-2 border border-slate-300 rounded-lg"
+            />
+            <input
+              type="number"
+              min="1"
+              value={newTpl.standardHours}
+              onChange={(e) => setNewTpl({ ...newTpl, standardHours: Number(e.target.value) })}
+              placeholder="标准工时"
+              className="px-2 py-2 border border-slate-300 rounded-lg"
+            />
+            <button
+              type="submit"
+              className="inline-flex items-center justify-center gap-1 px-3 py-2 bg-indigo-600 text-white rounded-lg font-medium cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" /> 添加行
+            </button>
+          </form>
+
+          <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                <tr>
+                  <th className="px-3 py-2.5">模板类别</th>
+                  <th className="px-3 py-2.5">项目大类</th>
+                  <th className="px-3 py-2.5">阶段</th>
+                  <th className="px-3 py-2.5">岗位 / 等级</th>
+                  <th className="px-3 py-2.5">标准人数</th>
+                  <th className="px-3 py-2.5">标准工时</th>
+                  <th className="px-3 py-2.5 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {templates
+                  .filter((t) => tplFilter === 'ALL' || t.template_category === tplFilter)
+                  .map((t) => (
+                    <tr key={t.id}>
+                      <td className="px-3 py-2 font-medium">{t.template_category}</td>
+                      <td className="px-3 py-2">{t.project_category}</td>
+                      <td className="px-3 py-2">{t.stage_name}</td>
+                      <td className="px-3 py-2">
+                        {t.job_role}-{t.exp_level}
+                      </td>
+                      <td className="px-3 py-2 tabular-nums">{t.standard_headcount}</td>
+                      <td className="px-3 py-2 tabular-nums font-medium">{t.standard_hours}h</td>
+                      <td className="px-3 py-2 text-right">
+                        <button
+                          onClick={() => handleDeleteTemplate(t.id)}
+                          className="inline-flex items-center gap-0.5 text-rose-600 hover:underline cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> 删除
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {tab === 'business-lines' && (
+        <div className="space-y-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setMsg('');
+              try {
+                await apiFetch('/api/business-lines', {
+                  method: 'POST',
+                  body: JSON.stringify(newBiz),
+                });
+                setNewBiz({ name: '', description: '' });
+                await load();
+                setMsg('业务线已新增');
+              } catch (err: any) {
+                setMsg(err?.message || '新增失败');
+              }
+            }}
+            className="bg-white rounded-xl border border-slate-200 p-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs items-end"
+          >
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">业务线名称 *</label>
+              <input
+                required
+                value={newBiz.name}
+                onChange={(e) => setNewBiz({ ...newBiz, name: e.target.value })}
+                placeholder="如：光伏组件自动化线"
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">说明备注</label>
+              <input
+                value={newBiz.description}
+                onChange={(e) => setNewBiz({ ...newBiz, description: e.target.value })}
+                placeholder="选填"
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+              />
+            </div>
+            <button
+              type="submit"
+              className="inline-flex items-center justify-center gap-1 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              新增业务线
+            </button>
+          </form>
+
+          <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                <tr>
+                  <th className="px-4 py-2.5">业务线名称</th>
+                  <th className="px-4 py-2.5">说明备注</th>
+                  <th className="px-4 py-2.5">状态</th>
+                  <th className="px-4 py-2.5 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {businessLines.map((b) => (
+                  <tr key={b.id}>
+                    <td className="px-4 py-2.5 font-medium text-slate-900">{b.name}</td>
+                    <td className="px-4 py-2.5 text-slate-500">{b.description || '-'}</td>
+                    <td className="px-4 py-2.5">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] ${
+                          b.is_active
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : 'bg-slate-100 text-slate-500'
+                        }`}
+                      >
+                        {b.is_active ? '启用' : '已停用'}
+                      </span>
+                    </td>
+                    <td className="px-4 py-2.5 text-right space-x-2">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setMsg('');
+                          try {
+                            await apiFetch(`/api/business-lines/${b.id}`, {
+                              method: 'PATCH',
+                              body: JSON.stringify({ isActive: !b.is_active }),
+                            });
+                            await load();
+                          } catch (err: any) {
+                            setMsg(err?.message || '更新业务线状态失败');
+                          }
+                        }}
+                        className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 rounded cursor-pointer"
+                      >
+                        {b.is_active ? '停用' : '启用'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setMsg('');
+                          try {
+                            await apiFetch(`/api/business-lines/${b.id}`, { method: 'DELETE' });
+                            await load();
+                            setMsg('业务线已删除');
+                          } catch (err: any) {
+                            setMsg(err?.message || '删除失败');
+                          }
+                        }}
+                        className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded cursor-pointer"
+                      >
+                        删除
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {tab === 'stage-templates' && (
+        <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              {PROJECT_CATEGORIES.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => {
+                    setStageCat(cat);
+                    setEditingStages(
+                      allStageTemplates
+                        .filter((s: any) => s.project_category === cat)
+                        .map((s: any) => ({ stageName: s.stage_name, notes: s.notes || '' }))
+                    );
+                  }}
+                  className={`px-3 py-1.5 rounded-lg font-medium cursor-pointer ${
+                    stageCat === cat
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                setMsg('');
+                try {
+                  await apiFetch(
+                    `/api/stage-templates/${encodeURIComponent(stageCat)}`,
+                    {
+                      method: 'PUT',
+                      body: JSON.stringify({ stages: editingStages }),
+                    }
+                  );
+                  await load();
+                  setMsg(`已保存「${stageCat}」默认阶段模板`);
+                } catch (err: any) {
+                  setMsg(err?.message || '保存失败');
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5" />
+              保存阶段模板
+            </button>
+          </div>
+
+          <div className="space-y-2">
+            {editingStages.map((st, idx) => (
+              <div
+                key={idx}
+                className="flex items-center gap-2 p-2.5 bg-slate-50 rounded-lg border border-slate-200"
+              >
+                <span className="w-6 text-center font-mono text-slate-500">{idx + 1}.</span>
+                <input
+                  value={st.stageName}
+                  onChange={(e) => {
+                    const next = [...editingStages];
+                    next[idx] = { ...next[idx], stageName: e.target.value };
+                    setEditingStages(next);
+                  }}
+                  className="flex-1 px-2.5 py-1.5 border border-slate-300 rounded-md bg-white"
+                />
+                <button
+                  type="button"
+                  disabled={idx === 0}
+                  onClick={() => {
+                    const next = [...editingStages];
+                    [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                    setEditingStages(next);
+                  }}
+                  className="px-2 py-1 bg-white border border-slate-200 rounded disabled:opacity-40 cursor-pointer"
+                >
+                  上移
+                </button>
+                <button
+                  type="button"
+                  disabled={idx === editingStages.length - 1}
+                  onClick={() => {
+                    const next = [...editingStages];
+                    [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
+                    setEditingStages(next);
+                  }}
+                  className="px-2 py-1 bg-white border border-slate-200 rounded disabled:opacity-40 cursor-pointer"
+                >
+                  下移
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditingStages(editingStages.filter((_, i) => i !== idx))
+                  }
+                  className="px-2 py-1 bg-rose-50 text-rose-700 rounded cursor-pointer"
+                >
+                  删除
+                </button>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
+            <input
+              value={newStageName}
+              onChange={(e) => setNewStageName(e.target.value)}
+              placeholder="输入新阶段名称..."
+              className="flex-1 px-3 py-1.5 border border-slate-300 rounded-lg"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                if (!newStageName.trim()) return;
+                setEditingStages([
+                  ...editingStages,
+                  { stageName: newStageName.trim(), notes: '管理员新增' },
+                ]);
+                setNewStageName('');
+              }}
+              className="px-3 py-1.5 bg-slate-800 text-white rounded-lg cursor-pointer"
+            >
+              + 追加阶段
+            </button>
+          </div>
+        </div>
+      )}
+
+      {tab === 'logs' && (
+        <div className="space-y-3">
+          <div className="bg-white p-3.5 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  value={logKeyword}
+                  onChange={(e) => setLogKeyword(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      setLogPage(0);
+                      loadLogs(0, logModule, logKeyword);
+                    }
+                  }}
+                  placeholder="搜索操作人 / 对象编号 / 变更详情..."
+                  className="pl-8 pr-3 py-1.5 border border-slate-300 rounded-lg w-60"
+                />
+              </div>
+              <select
+                value={logModule}
+                onChange={(e) => {
+                  const m = e.target.value;
+                  setLogModule(m);
+                  setLogPage(0);
+                  loadLogs(0, m, logKeyword);
+                }}
+                className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="">全部模块</option>
+                {logModules.map((m) => (
+                  <option key={m} value={m}>{m}</option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => {
+                  setLogPage(0);
+                  loadLogs(0, logModule, logKeyword);
+                }}
+                className="px-3 py-1.5 bg-indigo-600 text-white rounded-lg cursor-pointer"
+              >
+                查询
+              </button>
+            </div>
+            <div className="text-slate-500 tabular-nums">共 {logTotal} 条日志</div>
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                <tr>
+                  <th className="px-3 py-2.5">时间</th>
+                  <th className="px-3 py-2.5">操作人 / 角色</th>
+                  <th className="px-3 py-2.5">模块 / 动作</th>
+                  <th className="px-3 py-2.5">对象编号</th>
+                  <th className="px-3 py-2.5">变更详情</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {logs.map((l) => (
+                  <tr key={l.id}>
+                    <td className="px-3 py-2 text-slate-500 whitespace-nowrap">{l.created_at}</td>
+                    <td className="px-3 py-2 font-medium">
+                      {l.operator_name} ({l.operator_role})
+                    </td>
+                    <td className="px-3 py-2">
+                      {l.module} · {l.action}
+                    </td>
+                    <td className="px-3 py-2 font-mono">{l.target_code || '-'}</td>
+                    <td className="px-3 py-2 text-slate-600">{l.detail}</td>
+                  </tr>
+                ))}
+                {logs.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="px-3 py-8 text-center text-slate-400">
+                      暂无匹配的审计日志
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {logTotal > LOG_PAGE_SIZE && (
+            <div className="flex items-center justify-end gap-2 text-xs">
+              <button
+                type="button"
+                disabled={logPage === 0}
+                onClick={() => {
+                  const p = Math.max(0, logPage - 1);
+                  setLogPage(p);
+                  loadLogs(p, logModule, logKeyword);
+                }}
+                className="px-3 py-1.5 bg-white border border-slate-300 rounded-lg disabled:opacity-40 cursor-pointer"
+              >
+                上一页
+              </button>
+              <span className="text-slate-600 tabular-nums">
+                第 {logPage + 1} / {Math.ceil(logTotal / LOG_PAGE_SIZE)} 页
+              </span>
+              <button
+                type="button"
+                disabled={(logPage + 1) * LOG_PAGE_SIZE >= logTotal}
+                onClick={() => {
+                  const p = logPage + 1;
+                  setLogPage(p);
+                  loadLogs(p, logModule, logKeyword);
+                }}
+                className="px-3 py-1.5 bg-white border border-slate-300 rounded-lg disabled:opacity-40 cursor-pointer"
+              >
+                下一页
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === 'backups' && (
+        <div className="space-y-4">
+          <div className="bg-white p-5 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                <Database className="w-4 h-4 text-indigo-600" />
+                <span>SQLite 在线一致性热备与定时留存</span>
+              </div>
+              <div className="text-xs text-slate-500 flex flex-wrap items-center gap-3">
+                <span className="inline-flex items-center gap-1">
+                  <Clock className="w-3.5 h-3.5 text-slate-400" />
+                  定时策略：{backupConfig?.enabled ? `${backupConfig.scheduleText} 自动备份` : '定时备份已关闭'}
+                </span>
+                <span>保留周期：最近 {backupConfig?.retentionDays ?? 30} 天</span>
+                <span>
+                  当前留存：{backups.length} 份（合计{' '}
+                  {(
+                    backups.reduce((s, b) => s + Number(b.sizeBytes || 0), 0) /
+                    (1024 * 1024)
+                  ).toFixed(2)}{' '}
+                  MB）
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={creatingBackup}
+              onClick={async () => {
+                setCreatingBackup(true);
+                setMsg('');
+                try {
+                  const res = await apiFetch('/api/admin/backups', { method: 'POST' });
+                  setBackups(res.backups || []);
+                  if (res.config) setBackupConfig(res.config);
+                  setMsg(`✅ 已立即创建热备份：${res.backup?.filename}`);
+                } catch (err: any) {
+                  setMsg(`❌ 创建备份失败：${err?.message || '未知错误'}`);
+                } finally {
+                  setCreatingBackup(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-medium rounded-lg cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              {creatingBackup ? '正在生成热备...' : '立即创建备份'}
+            </button>
+          </div>
+
+          <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-xs text-amber-900 space-y-1">
+            <div className="font-semibold">安全恢复边界说明</div>
+            <p className="text-amber-800 leading-relaxed">
+              为防止误操作覆盖线上运行数据，页面仅提供备份列表查看、手动触发备份与历史文件下载；如需从历史备份回滚恢复，请在服务器通过运维脚本执行：
+              <code className="ml-1 px-1.5 py-0.5 rounded bg-amber-100 font-mono text-[11px]">
+                cd /opt/dispatch-system && ./scripts/restore_backup.sh &lt;备份文件名&gt;
+              </code>
+            </p>
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                <tr>
+                  <th className="px-4 py-2.5">备份文件名</th>
+                  <th className="px-4 py-2.5">备份来源</th>
+                  <th className="px-4 py-2.5">文件大小</th>
+                  <th className="px-4 py-2.5">生成时间</th>
+                  <th className="px-4 py-2.5 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {backups.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-8 text-center text-slate-400">
+                      暂无持久化备份记录，可点击上方「立即创建备份」生成首个快照
+                    </td>
+                  </tr>
+                ) : (
+                  backups.map((b) => (
+                    <tr key={b.filename}>
+                      <td className="px-4 py-2.5 font-mono text-slate-800">{b.filename}</td>
+                      <td className="px-4 py-2.5">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                            b.source === 'auto'
+                              ? 'bg-sky-50 text-sky-700'
+                              : 'bg-indigo-50 text-indigo-700'
+                          }`}
+                        >
+                          {b.source === 'auto' ? '定时自动' : '人工触发'}
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 tabular-nums text-slate-600">
+                        {b.sizeBytes >= 1024 * 1024
+                          ? `${(b.sizeBytes / (1024 * 1024)).toFixed(2)} MB`
+                          : `${Math.max(1, Math.round(b.sizeBytes / 1024))} KB`}
+                      </td>
+                      <td className="px-4 py-2.5 tabular-nums text-slate-500">{b.createdAt}</td>
+                      <td className="px-4 py-2.5 text-right">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadCsv(`/api/admin/backups/${encodeURIComponent(b.filename)}`, b.filename)
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded cursor-pointer"
+                        >
+                          <Download className="w-3 h-3" />
+                          下载 .sqlite
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {editUserTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4 text-sm">
+            <div className="flex items-center justify-between">
+              <h3 className="font-semibold text-slate-900">
+                编辑账号 / 重置密码（{editUserTarget.username}）
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditUserTarget(null)}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEditUser} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">显示姓名 *</label>
+                <input
+                  required
+                  value={editUserForm.displayName}
+                  onChange={(e) =>
+                    setEditUserForm({ ...editUserForm, displayName: e.target.value })
+                  }
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">所属部门</label>
+                <input
+                  value={editUserForm.department}
+                  onChange={(e) =>
+                    setEditUserForm({ ...editUserForm, department: e.target.value })
+                  }
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">RBAC 角色 *</label>
+                  <select
+                    value={editUserForm.role}
+                    onChange={(e) =>
+                      setEditUserForm({ ...editUserForm, role: e.target.value as UserRole })
+                    }
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                  >
+                    {Object.entries(ROLE_LABELS).map(([k, v]) => (
+                      <option key={k} value={k}>{v}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">关联工程师档案</label>
+                  <select
+                    value={editUserForm.engineerId}
+                    onChange={(e) =>
+                      setEditUserForm({ ...editUserForm, engineerId: e.target.value })
+                    }
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="">不绑定</option>
+                    {engineers.map((e) => (
+                      <option key={e.id} value={e.id}>{e.name}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  重置登录密码（留空则不修改，至少 6 位）
+                </label>
+                <input
+                  type="password"
+                  minLength={6}
+                  value={editUserForm.resetPassword}
+                  onChange={(e) =>
+                    setEditUserForm({ ...editUserForm, resetPassword: e.target.value })
+                  }
+                  placeholder="输入新密码以重置"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditUserTarget(null)}
+                  className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg cursor-pointer"
+                >
+                  保存修改
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      <ActionDialog config={dialogConfig} onClose={() => setDialogConfig(null)} />
+    </div>
+  );
+};

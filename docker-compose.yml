@@ -1,0 +1,20 @@
+services:
+  dispatch-system:
+    build: .
+    container_name: ers-dispatch-system
+    restart: unless-stopped
+    ports:
+      - "3080:3080"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - TZ=Asia/Shanghai
+      - PORT=3080
+      - HOST=0.0.0.0
+      - NODE_ENV=production
+      - ERS_ENV_LABEL=内网测试环境
+      - ERS_DEMO_MODE=false
+      - ERS_BACKUP_ENABLED=true
+      - ERS_BACKUP_HOUR=2
+      - ERS_BACKUP_MINUTE=30
+      - ERS_BACKUP_RETENTION_DAYS=30

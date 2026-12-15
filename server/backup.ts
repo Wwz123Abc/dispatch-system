@@ -1,0 +1,223 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { db, DB_PATH, writeAuditLog } from './db.js';
+import { getLocalDateStr, getLocalDateTimeStr } from '../src/shared/domain.js';
+
+export type BackupSource = 'auto' | 'manual';
+
+export interface BackupConfig {
+  enabled: boolean;
+  hour: number;
+  minute: number;
+  retentionDays: number;
+  scheduleText: string;
+  backupDir: string;
+}
+
+export interface BackupItem {
+  filename: string;
+  source: BackupSource;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+const BACKUP_FILENAME_RE =
+  /^ers_(auto|manual)_(\d{4}-\d{2}-\d{2})_(\d{2}-\d{2}-\d{2})(?:_\d{1,3})?\.sqlite$/;
+
+function clampInt(raw: string | undefined, fallback: number, min: number, max: number): number {
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(n)));
+}
+
+export function getBackupDir(): string {
+  const custom = process.env.ERS_BACKUP_DIR?.trim();
+  const dir = custom ? path.resolve(custom) : path.join(path.dirname(DB_PATH), 'backups');
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  return dir;
+}
+
+export function getBackupConfig(): BackupConfig {
+  const enabled = process.env.ERS_BACKUP_ENABLED !== 'false';
+  const hour = clampInt(process.env.ERS_BACKUP_HOUR, 2, 0, 23);
+  const minute = clampInt(process.env.ERS_BACKUP_MINUTE, 30, 0, 59);
+  const retentionDays = clampInt(process.env.ERS_BACKUP_RETENTION_DAYS, 30, 1, 365);
+  const hh = String(hour).padStart(2, '0');
+  const mm = String(minute).padStart(2, '0');
+  return {
+    enabled,
+    hour,
+    minute,
+    retentionDays,
+    scheduleText: enabled ? `每日 ${hh}:${mm}` : '已关闭',
+    backupDir: getBackupDir(),
+  };
+}
+
+export function isSafeBackupFilename(name: string): boolean {
+  if (!name || name.includes('/') || name.includes('\\') || name.includes('..')) {
+    return false;
+  }
+  return BACKUP_FILENAME_RE.test(name);
+}
+
+export function pruneExpiredBackups(retentionDays = getBackupConfig().retentionDays): number {
+  const dir = getBackupDir();
+  const cutoffMs = Date.now() - retentionDays * 86_400_000;
+  let pruned = 0;
+  for (const entry of fs.readdirSync(dir)) {
+    if (!isSafeBackupFilename(entry)) continue;
+    const fullPath = path.join(dir, entry);
+    try {
+      const stat = fs.statSync(fullPath);
+      if (stat.isFile() && stat.mtimeMs < cutoffMs) {
+        fs.unlinkSync(fullPath);
+        pruned++;
+      }
+    } catch {
+      // ignore single file unlink errors
+    }
+  }
+  return pruned;
+}
+
+function buildUniqueBackupFilename(source: BackupSource, dir: string): string {
+  const stamp = getLocalDateTimeStr().replace(' ', '_').replace(/:/g, '-');
+  const base = `ers_${source}_${stamp}`;
+  let candidate = `${base}.sqlite`;
+  let seq = 1;
+  while (fs.existsSync(path.join(dir, candidate)) && seq <= 999) {
+    candidate = `${base}_${seq}.sqlite`;
+    seq++;
+  }
+  return candidate;
+}
+
+export function createBackupSnapshot(
+  source: BackupSource,
+  operatorName = '系统定时任务',
+  operatorRole = 'system'
+): BackupItem & { prunedCount: number } {
+  const config = getBackupConfig();
+  const dir = config.backupDir;
+  const filename = buildUniqueBackupFilename(source, dir);
+  const targetPath = path.join(dir, filename);
+
+  try {
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    db.exec(`VACUUM INTO '${targetPath.replace(/'/g, "''")}'`);
+  } catch {
+    fs.copyFileSync(DB_PATH, targetPath);
+  }
+
+  const stat = fs.statSync(targetPath);
+  const prunedCount = pruneExpiredBackups(config.retentionDays);
+
+  writeAuditLog({
+    module: '系统运维',
+    action: source === 'auto' ? '定时自动备份' : '手动创建备份',
+    targetCode: filename,
+    detail: `${operatorName} 生成一致性热备份 ${filename}（${stat.size} bytes）${prunedCount > 0 ? `，清理过期备份 ${prunedCount} 个` : ''}`,
+    operatorName,
+    operatorRole,
+  });
+
+  const m = filename.match(BACKUP_FILENAME_RE);
+  const createdAt = m ? `${m[2]} ${m[3].replace(/-/g, ':')}` : getLocalDateTimeStr();
+
+  return {
+    filename,
+    source,
+    sizeBytes: stat.size,
+    createdAt,
+    prunedCount,
+  };
+}
+
+export function listBackupSnapshots(): { backups: BackupItem[]; config: BackupConfig } {
+  const config = getBackupConfig();
+  const dir = config.backupDir;
+  const items: { item: BackupItem; mtimeMs: number }[] = [];
+
+  for (const entry of fs.readdirSync(dir)) {
+    const m = entry.match(BACKUP_FILENAME_RE);
+    if (!m) continue;
+    const fullPath = path.join(dir, entry);
+    try {
+      const stat = fs.statSync(fullPath);
+      if (!stat.isFile()) continue;
+      items.push({
+        mtimeMs: stat.mtimeMs,
+        item: {
+          filename: entry,
+          source: m[1] as BackupSource,
+          sizeBytes: stat.size,
+          createdAt: `${m[2]} ${m[3].replace(/-/g, ':')}`,
+        },
+      });
+    } catch {
+      // ignore unreadable entry
+    }
+  }
+
+  items.sort((a, b) => {
+    if (b.mtimeMs !== a.mtimeMs) return b.mtimeMs - a.mtimeMs;
+    return b.item.filename.localeCompare(a.item.filename);
+  });
+
+  return {
+    backups: items.map((x) => x.item),
+    config,
+  };
+}
+
+export function resolveBackupFilePath(filename: string): string | null {
+  if (!isSafeBackupFilename(filename)) return null;
+  const dir = path.resolve(getBackupDir());
+  const resolved = path.resolve(dir, filename);
+  if (!resolved.startsWith(dir + path.sep)) return null;
+  if (!fs.existsSync(resolved)) return null;
+  try {
+    const stat = fs.statSync(resolved);
+    return stat.isFile() ? resolved : null;
+  } catch {
+    return null;
+  }
+}
+
+export function startBackupScheduler(): { stop: () => void } {
+  let lastAutoDate = '';
+
+  const checkAndRun = () => {
+    const config = getBackupConfig();
+    if (!config.enabled) return;
+    const now = new Date();
+    if (now.getHours() !== config.hour || now.getMinutes() !== config.minute) return;
+
+    const today = getLocalDateStr(now);
+    if (lastAutoDate === today) return;
+
+    try {
+      const prefix = `ers_auto_${today}_`;
+      const existsToday = fs.readdirSync(config.backupDir).some((f) => f.startsWith(prefix));
+      if (existsToday) {
+        lastAutoDate = today;
+        return;
+      }
+      lastAutoDate = today;
+      const res = createBackupSnapshot('auto', '系统定时任务', 'system');
+      console.log(`[ERS Backup] Auto snapshot created: ${res.filename} (${res.sizeBytes} bytes)`);
+    } catch (err) {
+      console.error('[ERS Backup] Auto backup failed:', err);
+    }
+  };
+
+  const timer = setInterval(checkAndRun, 60 * 1000);
+  timer.unref();
+  return {
+    stop: () => clearInterval(timer),
+  };
+}

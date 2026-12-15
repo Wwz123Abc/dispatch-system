@@ -1,0 +1,201 @@
+export type UserRole = 'admin' | 'dispatcher' | 'pm' | 'engineer' | 'hr';
+
+export const ROLE_LABELS: Record<UserRole, string> = {
+  admin: '系统管理员',
+  dispatcher: '资源调度岗',
+  pm: '项目经理 / 主管',
+  engineer: '工程师',
+  hr: 'HR',
+};
+
+export const PROJECT_CATEGORIES = ['技术研发类', '产品设计类'] as const;
+export type ProjectCategory = (typeof PROJECT_CATEGORIES)[number];
+
+export const STAGE_CHAINS: Record<ProjectCategory, string[]> = {
+  技术研发类: [
+    '需求调研与方案设计',
+    '项目立项与审批',
+    '方案验证',
+    '样机设计与交付',
+    '样机验证',
+    '项目归档',
+  ],
+  产品设计类: [
+    '售前方案对接',
+    '研发与设计',
+    '生产制造与调试支持',
+    '客户现场调试',
+    '项目验收交付',
+    '后期维保维修',
+    '项目闭环归档',
+  ],
+};
+
+export const PROJECT_TYPES = ['新方案'] as const;
+
+export const TEMPLATE_CATEGORIES = [
+  'A类-全新研发',
+  'B类-部分研发',
+  'C类-复制类',
+] as const;
+export type TemplateCategory = (typeof TEMPLATE_CATEGORIES)[number];
+
+export const TEMPLATE_SUMMARY: Record<
+  TemplateCategory,
+  { headcount: number; hours: number; desc: string }
+> = {
+  'A类-全新研发': { headcount: 14, hours: 440, desc: '全新非标/核心技术研发项目标准包' },
+  'B类-部分研发': { headcount: 13, hours: 360, desc: '基于既有平台局部改造研发标准包' },
+  'C类-复制类': { headcount: 7, hours: 128, desc: '成熟机型复制交付与现场调试标准包' },
+};
+
+export const JOB_ROLES = ['项目工程师', '系统工程师', '机械', '电气', '软件'] as const;
+export type JobRole = (typeof JOB_ROLES)[number];
+
+export const EXP_LEVELS = ['初级', '中级', '高级', '专家'] as const;
+export type ExpLevel = (typeof EXP_LEVELS)[number];
+
+export const DEFAULT_LEVEL_CONFIG: Record<
+  ExpLevel,
+  { benchmarkRate: number; targetUtilization: number }
+> = {
+  初级: { benchmarkRate: 300, targetUtilization: 0.9 },
+  中级: { benchmarkRate: 350, targetUtilization: 0.8 },
+  高级: { benchmarkRate: 400, targetUtilization: 0.7 },
+  专家: { benchmarkRate: 450, targetUtilization: 0.6 },
+};
+
+export const ENGINEER_STATUSES = [
+  '在岗',
+  '出差',
+  '待派中',
+  '项目占用中',
+  '休假',
+] as const;
+
+export const SKILL_TAG_OPTIONS = [
+  '非标机械',
+  '机构仿真',
+  '电气PLC',
+  '运动控制',
+  '上位机软件',
+  '机器视觉',
+  '现场调试',
+  '维保返修',
+  '系统架构',
+  '项目管理',
+] as const;
+
+export const WORK_CATEGORIES = [
+  '项目有效工时',
+  '内部支持',
+  '培训',
+  '待派闲置',
+] as const;
+
+export const MEMBER_ROLES = [
+  '组长',
+  '主责工程师',
+  '协助工程师',
+  '一般成员',
+] as const;
+
+export const DISPATCH_TYPES = ['周计划', '临时增补'] as const;
+export const DISPATCH_DATE_TYPES = ['工作日', '周六加班', '周日加班'] as const;
+export const COORD_STATUSES = [
+  '无需协调',
+  '待主管确认',
+  '已确认放行',
+  '已改派',
+  '已减派',
+  '已顺延',
+] as const;
+
+export const MAINTENANCE_TYPES = ['质保维保', '付费维修', '故障返修'] as const;
+export const QUALITY_RECORD_TYPES = [
+  '客户投诉',
+  '重复LOP',
+  '低级LOP',
+  'DCN设计变更',
+  '返修异常',
+] as const;
+export const COMPLAINT_CATEGORIES = [
+  '延期',
+  '质量',
+  '沟通',
+  '现场问题',
+  '设计变更',
+] as const;
+
+export function getLocalDateStr(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function getLocalDateOffsetStr(daysOffset: number, base: Date = new Date()): string {
+  const d = new Date(base.getTime());
+  d.setDate(d.getDate() + daysOffset);
+  return getLocalDateStr(d);
+}
+
+export function getLocalDateTimeStr(date: Date = new Date()): string {
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  const ss = String(date.getSeconds()).padStart(2, '0');
+  return `${getLocalDateStr(date)} ${hh}:${mm}:${ss}`;
+}
+
+export function getCurrentMonthCode(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+export function getCurrentWeekCode(): string {
+  const d = new Date();
+  const target = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  const dayNum = target.getUTCDay() || 7;
+  target.setUTCDate(target.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(target.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((target.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  return `${target.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+export function dateStrToWeekCode(dateStr: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((dateStr || '').trim());
+  if (!m) return '';
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const target = new Date(Date.UTC(y, mo - 1, d));
+  if (
+    target.getUTCFullYear() !== y ||
+    target.getUTCMonth() !== mo - 1 ||
+    target.getUTCDate() !== d
+  ) {
+    return '';
+  }
+  const dayNum = target.getUTCDay() || 7;
+  target.setUTCDate(target.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(target.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((target.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  return `${target.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+export function formatWeekCodeRange(weekCode: string): string {
+  const m = /^(\d{4})-W(\d{1,2})$/i.exec((weekCode || '').trim());
+  if (!m) return '';
+  const year = Number(m[1]);
+  const week = Number(m[2]);
+  if (week < 1 || week > 53) return '';
+  const jan4 = new Date(Date.UTC(year, 0, 4));
+  const dayOfWeek = jan4.getUTCDay() || 7;
+  const monday = new Date(jan4);
+  monday.setUTCDate(jan4.getUTCDate() - dayOfWeek + 1 + (week - 1) * 7);
+  const sunday = new Date(monday);
+  sunday.setUTCDate(monday.getUTCDate() + 6);
+  const fmt = (d: Date) =>
+    `${String(d.getUTCMonth() + 1).padStart(2, '0')}/${String(d.getUTCDate()).padStart(2, '0')}`;
+  return `${fmt(monday)} ~ ${fmt(sunday)}`;
+}

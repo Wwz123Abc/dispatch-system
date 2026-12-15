@@ -1,0 +1,394 @@
+import { db } from './db.js';
+import { DEFAULT_LEVEL_CONFIG, type ExpLevel } from '../src/shared/domain.js';
+
+export function nextCode(prefix: string, table: string, _column: string): string {
+  const row = db
+    .prepare(`SELECT COALESCE(MAX(id), 0) as max_id FROM ${table}`)
+    .get() as { max_id: number };
+  const seq = String((row?.max_id || 0) + 1).padStart(4, '0');
+  const rand = Math.floor(100 + Math.random() * 900);
+  return `${prefix}-${seq}-${rand}`;
+}
+
+export function normalizeIsoDate(raw: unknown): string {
+  return String(raw ?? '').trim();
+}
+
+export function normalizeWeekCode(raw: unknown): string {
+  return String(raw ?? '').trim().toUpperCase();
+}
+
+export function isValidIsoDate(dateStr: string): boolean {
+  if (typeof dateStr !== 'string') return false;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
+
+export function getIsoWeeksInYear(year: number): number {
+  const dec28 = new Date(Date.UTC(year, 11, 28));
+  const dayNum = dec28.getUTCDay() || 7;
+  dec28.setUTCDate(dec28.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(dec28.getUTCFullYear(), 0, 1));
+  return Math.ceil(((dec28.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+}
+
+export function isValidWeekCode(weekCode: string): boolean {
+  if (typeof weekCode !== 'string') return false;
+  const m = /^(\d{4})-W(\d{2})$/.exec(weekCode);
+  if (!m) return false;
+  const year = Number(m[1]);
+  const week = Number(m[2]);
+  if (year < 1970 || year > 2100) return false;
+  return week >= 1 && week <= getIsoWeeksInYear(year);
+}
+
+export function dateToWeekCode(dateStr: string): string {
+  if (!isValidIsoDate(dateStr)) {
+    throw new Error(`无效日期：${dateStr}`);
+  }
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const target = new Date(Date.UTC(y, m - 1, d));
+  const dayNum = target.getUTCDay() || 7;
+  target.setUTCDate(target.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(target.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil(((target.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  return `${target.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+export function countWeekdaysBetween(startDate: string, endDate: string): number {
+  if (!isValidIsoDate(startDate) || !isValidIsoDate(endDate)) {
+    return 0;
+  }
+  const s = new Date(`${startDate}T00:00:00Z`);
+  const e = new Date(`${endDate}T00:00:00Z`);
+  if (e < s) {
+    return 0;
+  }
+  const totalDays = Math.floor((e.getTime() - s.getTime()) / 86400000) + 1;
+  const fullWeeks = Math.floor(totalDays / 7);
+  const rem = totalDays % 7;
+  const startDow = s.getUTCDay();
+  let extra = 0;
+  for (let i = 0; i < rem; i++) {
+    const dow = (startDow + i) % 7;
+    if (dow >= 1 && dow <= 5) extra++;
+  }
+  return fullWeeks * 5 + extra;
+}
+
+export function escapeCsvCell(val: unknown): string {
+  if (val === null || val === undefined) return '';
+  let s = String(val);
+  if (typeof val !== 'number' && /^[\s]*[=+\-@\t\r]/.test(s)) {
+    s = `'${s}`;
+  }
+  if (s.includes(',') || s.includes('"') || s.includes('\n') || s.includes('\r')) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+export function weekCodeToDateRange(weekCode: string): { start: string; end: string } {
+  if (!isValidWeekCode(weekCode)) {
+    throw new Error(`无效周次：${weekCode}`);
+  }
+  const match = /^(\d{4})-W(\d{2})$/.exec(weekCode)!;
+  const year = Number(match[1]);
+  const week = Number(match[2]);
+  const simple = new Date(Date.UTC(year, 0, 1 + (week - 1) * 7));
+  const dow = simple.getUTCDay() || 7;
+  const monday = new Date(simple);
+  if (dow <= 4) {
+    monday.setUTCDate(simple.getUTCDate() - dow + 1);
+  } else {
+    monday.setUTCDate(simple.getUTCDate() + 8 - dow);
+  }
+  const friday = new Date(monday);
+  friday.setUTCDate(monday.getUTCDate() + 4);
+  return {
+    start: monday.toISOString().slice(0, 10),
+    end: friday.toISOString().slice(0, 10),
+  };
+}
+
+export function getLevelBenchmark(expLevel: string): {
+  benchmarkRate: number;
+  targetUtilization: number;
+} {
+  const row = db
+    .prepare(
+      `SELECT benchmark_rate, target_utilization FROM level_benchmarks WHERE exp_level = ?`
+    )
+    .get(expLevel) as
+    | { benchmark_rate: number; target_utilization: number }
+    | undefined;
+  if (row) {
+    return {
+      benchmarkRate: row.benchmark_rate,
+      targetUtilization: row.target_utilization,
+    };
+  }
+  const fallback =
+    DEFAULT_LEVEL_CONFIG[expLevel as ExpLevel] || DEFAULT_LEVEL_CONFIG['中级'];
+  return fallback;
+}
+
+export interface QuotaSummary {
+  quotaId: number;
+  engineerId: number;
+  engineerName: string;
+  expLevel: string;
+  weekCode: string;
+  dutyStartDate: string;
+  dutyEndDate: string;
+  weekdayHours: number;
+  leaveHours: number;
+  satOvertimeHours: number;
+  satOvertimeStatus: string;
+  satOvertimeReason: string;
+  satOvertimeApprover: string;
+  satProjectId: number | null;
+  satProjectName: string;
+  satProjectPmUserId: number | null;
+  sunOvertimeHours: number;
+  sunOvertimeStatus: string;
+  sunOvertimeReason: string;
+  sunOvertimeApprover: string;
+  sunProjectId: number | null;
+  sunProjectName: string;
+  sunProjectPmUserId: number | null;
+  approvedOvertimeHours: number;
+  effectiveWeekdayHours: number;
+  effectiveOvertimeHours: number;
+  maxReportableHours: number;
+  targetUtilization: number;
+  recommendedQuota: number; // 即周可派工上限 & 周推荐报工额度
+  dispatchedHours: number;
+  dispatchRemainingCapacity: number;
+  isOverDispatched: boolean;
+  reportedHours: number;
+  remainingReportQuota: number;
+  nonProjectReservedHours: number;
+  nonProjectReservedIsCustom: boolean;
+  nonProjectDefaultReservedHours: number;
+  nonProjectApprovedHours: number;
+  nonProjectPendingHours: number;
+  nonProjectReportedHours: number;
+  nonProjectRemainingQuota: number;
+  nonProjectExceedHours: number;
+}
+
+export function ensureWeeklyQuotaRow(engineerId: number, weekCode: string): number {
+  const cleanWeek = normalizeWeekCode(weekCode);
+  if (!isValidWeekCode(cleanWeek)) {
+    throw new Error(`无效周次：${weekCode}`);
+  }
+  const existing = db
+    .prepare(
+      `SELECT id FROM weekly_quotas
+       WHERE engineer_id = ? AND UPPER(TRIM(week_code)) = ?
+       ORDER BY CASE WHEN week_code = ? THEN 0 ELSE 1 END, id DESC
+       LIMIT 1`
+    )
+    .get(engineerId, cleanWeek, cleanWeek) as { id: number } | undefined;
+  if (existing) return existing.id;
+
+  const range = weekCodeToDateRange(cleanWeek);
+  const res = db
+    .prepare(
+      `INSERT INTO weekly_quotas (engineer_id, week_code, duty_start_date, duty_end_date, weekday_hours, leave_hours)
+       VALUES (?, ?, ?, ?, 40, 0)`
+    )
+    .run(engineerId, cleanWeek, range.start, range.end);
+  return Number(res.lastInsertRowid);
+}
+
+export function getEngineerWeeklyQuotaSummary(
+  engineerId: number,
+  weekCode: string
+): QuotaSummary {
+  const cleanWeek = normalizeWeekCode(weekCode);
+  const quotaId = ensureWeeklyQuotaRow(engineerId, cleanWeek);
+
+  const row = db
+    .prepare(
+      `SELECT q.*, e.name as engineer_name, e.exp_level,
+              sp.name as sat_project_name, sp.pm_user_id as sat_project_pm_user_id,
+              sup.name as sun_project_name, sup.pm_user_id as sun_project_pm_user_id
+       FROM weekly_quotas q
+       JOIN engineers e ON e.id = q.engineer_id
+       LEFT JOIN projects sp ON sp.id = q.sat_project_id
+       LEFT JOIN projects sup ON sup.id = q.sun_project_id
+       WHERE q.id = ?`
+    )
+    .get(quotaId) as Record<string, any>;
+
+  const { targetUtilization } = getLevelBenchmark(row.exp_level);
+
+  const approvedSat =
+    row.sat_overtime_status === '已批准' ? Number(row.sat_overtime_hours || 0) : 0;
+  const approvedSun =
+    row.sun_overtime_status === '已批准' ? Number(row.sun_overtime_hours || 0) : 0;
+  const approvedOvertimeHours = approvedSat + approvedSun;
+
+  // 请假扣减顺序（指南 8.2）：先扣工作日 40h，再扣周六加班工时，最后扣周日例外工时
+  let remLeave = Math.max(0, Number(row.leave_hours || 0));
+  const weekdayBase = Math.max(0, Number(row.weekday_hours || 0));
+  const deductWeekday = Math.min(weekdayBase, remLeave);
+  const effectiveWeekdayHours = weekdayBase - deductWeekday;
+  remLeave -= deductWeekday;
+
+  const deductSat = Math.min(approvedSat, remLeave);
+  const effSat = approvedSat - deductSat;
+  remLeave -= deductSat;
+
+  const deductSun = Math.min(approvedSun, remLeave);
+  const effSun = approvedSun - deductSun;
+
+  const effectiveOvertimeHours = effSat + effSun;
+  const maxReportableHours = Number(
+    (effectiveWeekdayHours + effectiveOvertimeHours).toFixed(2)
+  );
+  const recommendedQuota = Number(
+    (maxReportableHours * targetUtilization).toFixed(2)
+  );
+
+  const dispAgg = db
+    .prepare(
+      `SELECT COALESCE(SUM(dispatch_hours), 0) as total_disp
+       FROM dispatches
+       WHERE engineer_id = ? AND UPPER(TRIM(week_code)) = ? AND dispatch_status != '已撤销'`
+    )
+    .get(engineerId, cleanWeek) as { total_disp: number };
+
+  const repAgg = db
+    .prepare(
+      `SELECT COALESCE(SUM(hours), 0) as total_rep
+       FROM timesheets
+       WHERE engineer_id = ? AND UPPER(TRIM(week_code)) = ? AND work_category = '项目有效工时' AND status != '驳回'`
+    )
+    .get(engineerId, cleanWeek) as { total_rep: number };
+
+  const nonProjAgg = db
+    .prepare(
+      `SELECT
+         COALESCE(SUM(CASE WHEN status = '通过' THEN hours ELSE 0 END), 0) as approved_h,
+         COALESCE(SUM(CASE WHEN status = '待审' THEN hours ELSE 0 END), 0) as pending_h,
+         COALESCE(SUM(hours), 0) as total_h
+       FROM timesheets
+       WHERE engineer_id = ? AND UPPER(TRIM(week_code)) = ?
+         AND work_category != '项目有效工时' AND status != '驳回'`
+    )
+    .get(engineerId, cleanWeek) as {
+    approved_h: number;
+    pending_h: number;
+    total_h: number;
+  };
+
+  const dispatchedHours = Number((dispAgg?.total_disp || 0).toFixed(2));
+  const reportedHours = Number((repAgg?.total_rep || 0).toFixed(2));
+  const dispatchRemainingCapacity = Number(
+    (recommendedQuota - dispatchedHours).toFixed(2)
+  );
+  const remainingReportQuota = Number(Math.max(0, recommendedQuota - reportedHours).toFixed(2));
+
+  const nonProjectDefaultReservedHours = Number(
+    Math.max(0, maxReportableHours - recommendedQuota).toFixed(2)
+  );
+  const hasCustomNonProj =
+    row.non_project_reserved_hours !== null && row.non_project_reserved_hours !== undefined;
+  const nonProjectReservedHours = hasCustomNonProj
+    ? Number(Number(row.non_project_reserved_hours).toFixed(2))
+    : nonProjectDefaultReservedHours;
+  const nonProjectApprovedHours = Number((nonProjAgg?.approved_h || 0).toFixed(2));
+  const nonProjectPendingHours = Number((nonProjAgg?.pending_h || 0).toFixed(2));
+  const nonProjectReportedHours = Number((nonProjAgg?.total_h || 0).toFixed(2));
+  const nonProjectRemainingQuota = Number(
+    Math.max(0, nonProjectReservedHours - nonProjectReportedHours).toFixed(2)
+  );
+  const nonProjectExceedHours = Number(
+    Math.max(0, nonProjectReportedHours - nonProjectReservedHours).toFixed(2)
+  );
+
+  return {
+    quotaId: row.id,
+    engineerId,
+    engineerName: row.engineer_name,
+    expLevel: row.exp_level,
+    weekCode: cleanWeek,
+    dutyStartDate: row.duty_start_date,
+    dutyEndDate: row.duty_end_date,
+    weekdayHours: weekdayBase,
+    leaveHours: Number(row.leave_hours || 0),
+    satOvertimeHours: Number(row.sat_overtime_hours || 0),
+    satOvertimeStatus: row.sat_overtime_status,
+    satOvertimeReason: row.sat_overtime_reason || '',
+    satOvertimeApprover: row.sat_overtime_approver || '',
+    satProjectId: row.sat_project_id ? Number(row.sat_project_id) : null,
+    satProjectName: row.sat_project_name || '',
+    satProjectPmUserId: row.sat_project_pm_user_id ? Number(row.sat_project_pm_user_id) : null,
+    sunOvertimeHours: Number(row.sun_overtime_hours || 0),
+    sunOvertimeStatus: row.sun_overtime_status,
+    sunOvertimeReason: row.sun_overtime_reason || '',
+    sunOvertimeApprover: row.sun_overtime_approver || '',
+    sunProjectId: row.sun_project_id ? Number(row.sun_project_id) : null,
+    sunProjectName: row.sun_project_name || '',
+    sunProjectPmUserId: row.sun_project_pm_user_id ? Number(row.sun_project_pm_user_id) : null,
+    approvedOvertimeHours,
+    effectiveWeekdayHours,
+    effectiveOvertimeHours,
+    maxReportableHours,
+    targetUtilization,
+    recommendedQuota,
+    dispatchedHours,
+    dispatchRemainingCapacity,
+    isOverDispatched: dispatchedHours > recommendedQuota + 1e-6,
+    reportedHours,
+    remainingReportQuota,
+    nonProjectReservedHours,
+    nonProjectReservedIsCustom: hasCustomNonProj,
+    nonProjectDefaultReservedHours,
+    nonProjectApprovedHours,
+    nonProjectPendingHours,
+    nonProjectReportedHours,
+    nonProjectRemainingQuota,
+    nonProjectExceedHours,
+  };
+}
+
+/**
+ * 重新评估某工程师某周次的全部派工单容量状态：
+ * 若周派工合计 > 周可派工上限，尚未完成协调确认的派工单自动标记为“超派工待协调”；
+ * 若减派/调整后已恢复到上限以内，原处于“超派工待协调”的单据自动恢复为“已派工”。
+ */
+export function syncEngineerWeekOverDispatchStatus(
+  engineerId: number,
+  weekCode: string
+): QuotaSummary {
+  const cleanWeek = normalizeWeekCode(weekCode);
+  const summary = getEngineerWeeklyQuotaSummary(engineerId, cleanWeek);
+  if (summary.isOverDispatched) {
+    db.prepare(
+      `UPDATE dispatches
+       SET dispatch_status = '超派工待协调',
+           coord_status = CASE WHEN coord_status != '待主管确认' THEN '待主管确认' ELSE coord_status END
+       WHERE engineer_id = ? AND UPPER(TRIM(week_code)) = ?
+         AND dispatch_status IN ('待确认', '已派工')
+         AND coord_status != '已确认放行'`
+    ).run(engineerId, cleanWeek);
+  } else {
+    db.prepare(
+      `UPDATE dispatches
+       SET dispatch_status = '已派工',
+           coord_status = CASE WHEN coord_status = '待主管确认' THEN '无需协调' ELSE coord_status END
+       WHERE engineer_id = ? AND UPPER(TRIM(week_code)) = ?
+         AND dispatch_status = '超派工待协调'`
+    ).run(engineerId, cleanWeek);
+  }
+  return getEngineerWeeklyQuotaSummary(engineerId, cleanWeek);
+}

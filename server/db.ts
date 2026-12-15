@@ -1,0 +1,805 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DATA_DIR = path.resolve(__dirname, '..', 'data');
+if (!fs.existsSync(DATA_DIR)) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+}
+
+export const DB_PATH =
+  process.env.ERS_DB_PATH || path.join(DATA_DIR, 'ers_platform.sqlite');
+
+export const db = new DatabaseSync(DB_PATH);
+db.exec('PRAGMA journal_mode = WAL;');
+db.exec('PRAGMA foreign_keys = ON;');
+
+export function initSchema(targetDb: DatabaseSync = db): void {
+  targetDb.exec(`
+    -- 1. 岗位等级工价与目标利用率基准表
+    CREATE TABLE IF NOT EXISTS level_benchmarks (
+      exp_level TEXT PRIMARY KEY,
+      benchmark_rate REAL NOT NULL,
+      target_utilization REAL NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    -- 2. 工程师资源档案主表 (A.1)
+    CREATE TABLE IF NOT EXISTS engineers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      engineer_code TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      job_role TEXT NOT NULL,
+      exp_level TEXT NOT NULL,
+      resource_type TEXT NOT NULL CHECK (resource_type IN ('CORE', 'FLOAT')),
+      home_business TEXT DEFAULT '',
+      core_warning_threshold REAL NOT NULL DEFAULT 0.30,
+      skill_tags TEXT NOT NULL DEFAULT '[]',
+      standard_rate REAL NOT NULL,
+      status TEXT NOT NULL DEFAULT '在岗',
+      hire_date TEXT NOT NULL,
+      contact TEXT DEFAULT '',
+      notes TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    -- 3. 系统账号与严格 RBAC 表
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL,
+      display_name TEXT NOT NULL,
+      role TEXT NOT NULL CHECK (role IN ('admin', 'dispatcher', 'pm', 'engineer', 'hr')),
+      engineer_id INTEGER REFERENCES engineers(id) ON DELETE SET NULL,
+      department TEXT DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      token_version INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    -- 4a. 岗位模板系列主表 (支持自由新建/重命名/删除整套模板)
+    CREATE TABLE IF NOT EXISTS template_sets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE,
+      description TEXT DEFAULT '',
+      default_project_category TEXT NOT NULL DEFAULT '技术研发类',
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    -- 4b. 项目岗位标准模板明细表
+    CREATE TABLE IF NOT EXISTS role_templates (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      template_category TEXT NOT NULL,
+      project_category TEXT NOT NULL,
+      stage_name TEXT NOT NULL,
+      job_role TEXT NOT NULL,
+      exp_level TEXT NOT NULL,
+      standard_headcount INTEGER NOT NULL,
+      standard_hours REAL NOT NULL,
+      notes TEXT DEFAULT ''
+    );
+
+    -- 5. 项目主单 (A.2 + 立项建组字段)
+    CREATE TABLE IF NOT EXISTS projects (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_code TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL UNIQUE,
+      customer_business TEXT NOT NULL,
+      project_category TEXT NOT NULL CHECK (project_category IN ('技术研发类', '产品设计类')),
+      project_type TEXT NOT NULL,
+      template_category TEXT NOT NULL,
+      current_stage TEXT NOT NULL,
+      overview_roles TEXT NOT NULL DEFAULT '[]',
+      overview_headcount INTEGER NOT NULL DEFAULT 1,
+      overview_level TEXT NOT NULL DEFAULT '中级',
+      plan_start_date TEXT NOT NULL,
+      plan_d3_date TEXT NOT NULL,
+      budget_hours REAL NOT NULL,
+      template_hours REAL NOT NULL DEFAULT 0,
+      baseline_quote REAL NOT NULL DEFAULT 0,
+      lead_engineer_id INTEGER NOT NULL REFERENCES engineers(id),
+      pm_user_id INTEGER REFERENCES users(id),
+      pm_name TEXT NOT NULL,
+      team_code TEXT NOT NULL UNIQUE,
+      team_created_date TEXT NOT NULL,
+      is_open_pool INTEGER NOT NULL DEFAULT 0,
+      core_borrowed INTEGER NOT NULL DEFAULT 0,
+      borrow_approval_code TEXT DEFAULT '',
+      actual_accept_date TEXT DEFAULT '',
+      accept_score REAL DEFAULT NULL,
+      cbb_material_amount REAL NOT NULL DEFAULT 0,
+      total_material_amount REAL NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT '进行中',
+      notes TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    -- 6. 项目阶段计划表（用于阶段流转管控与阶段维度差异分析）
+    CREATE TABLE IF NOT EXISTS project_stages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      stage_order INTEGER NOT NULL,
+      stage_name TEXT NOT NULL,
+      planned_hours REAL NOT NULL DEFAULT 0,
+      plan_start_date TEXT DEFAULT '',
+      plan_end_date TEXT DEFAULT '',
+      entered_at TEXT DEFAULT '',
+      completed_at TEXT DEFAULT '',
+      owner_name TEXT DEFAULT '',
+      deliverable TEXT DEFAULT '',
+      stage_status TEXT NOT NULL DEFAULT '未开始',
+      UNIQUE(project_id, stage_name)
+    );
+
+    -- 7. 项目阶段流转留痕表
+    CREATE TABLE IF NOT EXISTS project_stage_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      from_stage TEXT NOT NULL,
+      to_stage TEXT NOT NULL,
+      operator_name TEXT NOT NULL,
+      deliverable_note TEXT DEFAULT '',
+      changed_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    -- 8. Core 资源跨业务借用审批单 (A.8)
+    CREATE TABLE IF NOT EXISTS borrow_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      approval_code TEXT NOT NULL UNIQUE,
+      engineer_id INTEGER NOT NULL REFERENCES engineers(id),
+      from_business TEXT NOT NULL,
+      to_project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      start_date TEXT NOT NULL,
+      expected_return_date TEXT NOT NULL,
+      actual_return_date TEXT DEFAULT '',
+      assigned_job_role TEXT NOT NULL DEFAULT '机械',
+      risk_assessment TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT '待批' CHECK (status IN ('待批', '通过', '驳回', '已归还')),
+      applicant_name TEXT NOT NULL,
+      approver_name TEXT DEFAULT '',
+      approval_comment TEXT DEFAULT '',
+      approved_at TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    -- 9. 项目组成员表 (A.9 立项即建组)
+    CREATE TABLE IF NOT EXISTS project_members (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      member_code TEXT NOT NULL UNIQUE,
+      project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      engineer_id INTEGER NOT NULL REFERENCES engineers(id),
+      member_role TEXT NOT NULL,
+      assigned_job_role TEXT NOT NULL,
+      exp_level TEXT NOT NULL,
+      join_date TEXT NOT NULL,
+      exit_date TEXT DEFAULT '',
+      member_status TEXT NOT NULL DEFAULT '在组' CHECK (member_status IN ('在组', '已退出')),
+      borrow_request_id INTEGER REFERENCES borrow_requests(id),
+      change_reason TEXT NOT NULL DEFAULT '立项初始建组',
+      notes TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    -- 10. 项目岗位等级需求表 (指南第四章：一行一岗一等级)
+    CREATE TABLE IF NOT EXISTS project_role_demands (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      stage_name TEXT DEFAULT '',
+      job_role TEXT NOT NULL,
+      exp_level TEXT NOT NULL,
+      demand_headcount INTEGER NOT NULL DEFAULT 1,
+      demand_hours REAL NOT NULL DEFAULT 0,
+      fulfill_status TEXT NOT NULL DEFAULT '待到位',
+      plan_onboard_date TEXT DEFAULT '',
+      special_requirements TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    -- 11. 浮动工程师自主认领申请表 (开放项目池)
+    CREATE TABLE IF NOT EXISTS project_claims (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      engineer_id INTEGER NOT NULL REFERENCES engineers(id),
+      apply_job_role TEXT NOT NULL,
+      available_hours_per_week REAL NOT NULL DEFAULT 24,
+      apply_note TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT '待确认' CHECK (status IN ('待确认', '已通过', '已拒绝')),
+      reviewer_name TEXT DEFAULT '',
+      review_comment TEXT DEFAULT '',
+      reviewed_at TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    -- 12. 周报工额度与加班审批表 (指南第八、九章)
+    CREATE TABLE IF NOT EXISTS weekly_quotas (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      engineer_id INTEGER NOT NULL REFERENCES engineers(id),
+      week_code TEXT NOT NULL,
+      duty_start_date TEXT NOT NULL,
+      duty_end_date TEXT NOT NULL,
+      weekday_hours REAL NOT NULL DEFAULT 40,
+      leave_hours REAL NOT NULL DEFAULT 0,
+      sat_overtime_hours REAL NOT NULL DEFAULT 0,
+      sat_overtime_reason TEXT DEFAULT '',
+      sat_overtime_approver TEXT DEFAULT '',
+      sat_overtime_status TEXT NOT NULL DEFAULT '未申请' CHECK (sat_overtime_status IN ('未申请', '待批', '已批准', '驳回')),
+      sat_project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+      sun_overtime_hours REAL NOT NULL DEFAULT 0,
+      sun_overtime_reason TEXT DEFAULT '',
+      sun_overtime_approver TEXT DEFAULT '',
+      sun_overtime_status TEXT NOT NULL DEFAULT '未申请' CHECK (sun_overtime_status IN ('未申请', '待批', '已批准', '驳回')),
+      sun_project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+      non_project_reserved_hours REAL DEFAULT NULL,
+      notes TEXT DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      UNIQUE(engineer_id, week_code)
+    );
+
+    -- 13. 周派工记录表 (A.10 + 指南第六章)
+    CREATE TABLE IF NOT EXISTS dispatches (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      dispatch_code TEXT NOT NULL UNIQUE,
+      week_code TEXT NOT NULL,
+      project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      stage_name TEXT NOT NULL DEFAULT '',
+      engineer_id INTEGER NOT NULL REFERENCES engineers(id),
+      job_role TEXT NOT NULL,
+      headcount INTEGER NOT NULL DEFAULT 1,
+      exp_level TEXT NOT NULL,
+      dispatch_hours REAL NOT NULL,
+      dispatch_type TEXT NOT NULL CHECK (dispatch_type IN ('周计划', '临时增补')),
+      date_type TEXT NOT NULL DEFAULT '工作日',
+      dispatch_dates TEXT NOT NULL DEFAULT '[]',
+      overtime_reason TEXT DEFAULT '',
+      overtime_approver TEXT DEFAULT '',
+      overtime_approved INTEGER NOT NULL DEFAULT 0,
+      plan_start_date TEXT NOT NULL,
+      due_date TEXT NOT NULL,
+      report_cycle TEXT NOT NULL,
+      dispatch_status TEXT NOT NULL DEFAULT '已派工' CHECK (dispatch_status IN ('待确认', '已派工', '超派工待协调', '已完成', '已撤销')),
+      coord_status TEXT NOT NULL DEFAULT '无需协调',
+      coord_note TEXT DEFAULT '',
+      is_auto_settled INTEGER NOT NULL DEFAULT 0,
+      revision_flag TEXT NOT NULL DEFAULT '正常' CHECK (revision_flag IN ('正常', '异常修订')),
+      revision_reason TEXT DEFAULT '',
+      unit_rate REAL NOT NULL DEFAULT 350,
+      overtime_multiplier REAL NOT NULL DEFAULT 1.0,
+      created_by TEXT NOT NULL DEFAULT '',
+      notes TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    -- 14. 维保工单表 (A.6)
+    CREATE TABLE IF NOT EXISTS maintenance_orders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_code TEXT NOT NULL UNIQUE,
+      project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      maintenance_type TEXT NOT NULL,
+      engineer_id INTEGER NOT NULL REFERENCES engineers(id),
+      start_date TEXT NOT NULL,
+      end_date TEXT DEFAULT '',
+      description TEXT NOT NULL,
+      planned_hours REAL NOT NULL DEFAULT 0,
+      has_complaint INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT '待处理' CHECK (status IN ('待处理', '完成', '闭环')),
+      customer_feedback TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    -- 15. 工时报工单 (A.3 + 指南第七章最新口径：只填小时数，双拦截)
+    CREATE TABLE IF NOT EXISTS timesheets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      timesheet_code TEXT NOT NULL UNIQUE,
+      report_cycle_type TEXT NOT NULL DEFAULT '每日报工',
+      week_code TEXT NOT NULL,
+      dispatch_id INTEGER REFERENCES dispatches(id),
+      engineer_id INTEGER NOT NULL REFERENCES engineers(id),
+      project_id INTEGER REFERENCES projects(id),
+      stage_name TEXT DEFAULT '',
+      work_date TEXT NOT NULL,
+      hours REAL NOT NULL CHECK (hours > 0),
+      work_category TEXT NOT NULL CHECK (work_category IN ('项目有效工时', '内部支持', '培训', '待派闲置')),
+      work_content TEXT NOT NULL,
+      is_overtime INTEGER NOT NULL DEFAULT 0,
+      maintenance_order_id INTEGER REFERENCES maintenance_orders(id),
+      status TEXT NOT NULL DEFAULT '待审' CHECK (status IN ('待审', '初审通过', '通过', '驳回')),
+      first_approver_name TEXT DEFAULT '',
+      first_approved_at TEXT DEFAULT '',
+      second_approver_name TEXT DEFAULT '',
+      second_approved_at TEXT DEFAULT '',
+      approver_name TEXT DEFAULT '',
+      approved_at TEXT DEFAULT '',
+      reject_reason TEXT DEFAULT '',
+      submitted_by_name TEXT NOT NULL DEFAULT '',
+      is_proxy_submit INTEGER NOT NULL DEFAULT 0,
+      approval_trigger_reason TEXT DEFAULT '',
+      notes TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    -- 16. 投诉与设计质量记录表 (A.7 + LOP/DCN 成本核算)
+    CREATE TABLE IF NOT EXISTS quality_records (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      record_code TEXT NOT NULL UNIQUE,
+      project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      engineer_id INTEGER NOT NULL REFERENCES engineers(id),
+      record_type TEXT NOT NULL,
+      occur_date TEXT NOT NULL,
+      category TEXT NOT NULL,
+      description TEXT NOT NULL,
+      dcn_material_cost REAL NOT NULL DEFAULT 0,
+      dcn_labor_cost REAL NOT NULL DEFAULT 0,
+      resolution TEXT DEFAULT '',
+      is_closed INTEGER NOT NULL DEFAULT 0,
+      penalty_points REAL NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    -- 17. 月度考勤快照表 (A.4 + 指南第十章：独立快照、结算锁定、管理员解锁重刷)
+    CREATE TABLE IF NOT EXISTS attendance_snapshots (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      snapshot_code TEXT NOT NULL UNIQUE,
+      engineer_id INTEGER NOT NULL REFERENCES engineers(id),
+      month_code TEXT NOT NULL,
+      version_no INTEGER NOT NULL DEFAULT 1,
+      version_label TEXT NOT NULL DEFAULT '正式版',
+      is_latest INTEGER NOT NULL DEFAULT 1,
+      should_attend_hours REAL NOT NULL,
+      actual_attend_hours REAL NOT NULL,
+      leave_hours REAL NOT NULL DEFAULT 0,
+      available_cost_hours REAL NOT NULL,
+      import_source TEXT NOT NULL DEFAULT '人事考勤导入',
+      checker_name TEXT NOT NULL DEFAULT '',
+      is_settled INTEGER NOT NULL DEFAULT 0,
+      correction_reason TEXT DEFAULT '',
+      updated_by TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    -- 18. 工程师月度绩效结算表 (A.5)
+    CREATE TABLE IF NOT EXISTS monthly_settlements (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      settlement_code TEXT NOT NULL UNIQUE,
+      engineer_id INTEGER NOT NULL REFERENCES engineers(id),
+      month_code TEXT NOT NULL,
+      snapshot_id INTEGER REFERENCES attendance_snapshots(id),
+      attendance_available_hours REAL NOT NULL DEFAULT 0,
+      effective_project_hours REAL NOT NULL DEFAULT 0,
+      internal_training_hours REAL NOT NULL DEFAULT 0,
+      idle_hours REAL NOT NULL DEFAULT 0,
+      utilization_rate REAL NOT NULL DEFAULT 0,
+      standard_rate REAL NOT NULL DEFAULT 0,
+      output_value REAL NOT NULL DEFAULT 0,
+      weighted_output_value REAL NOT NULL DEFAULT 0,
+      labor_cost REAL NOT NULL DEFAULT 0,
+      monthly_profit REAL NOT NULL DEFAULT 0,
+      project_count INTEGER NOT NULL DEFAULT 0,
+      d3_on_time_count INTEGER NOT NULL DEFAULT 0,
+      complaint_count INTEGER NOT NULL DEFAULT 0,
+      quality_issue_count INTEGER NOT NULL DEFAULT 0,
+      avg_delivery_deviation_days REAL DEFAULT NULL,
+      rework_count INTEGER NOT NULL DEFAULT 0,
+      core_home_ratio REAL DEFAULT NULL,
+      grade TEXT NOT NULL DEFAULT 'B',
+      review_comment TEXT DEFAULT '',
+      confirmer_name TEXT DEFAULT '',
+      is_confirmed INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      UNIQUE(engineer_id, month_code)
+    );
+
+    -- 19. 全链路操作审计日志表
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      module TEXT NOT NULL,
+      action TEXT NOT NULL,
+      target_code TEXT DEFAULT '',
+      detail TEXT NOT NULL,
+      operator_name TEXT NOT NULL,
+      operator_role TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    -- 20. 业务线主数据字典表
+    CREATE TABLE IF NOT EXISTS business_lines (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE,
+      description TEXT DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    -- 21. 全局默认阶段模板表
+    CREATE TABLE IF NOT EXISTS stage_templates (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_category TEXT NOT NULL CHECK (project_category IN ('技术研发类', '产品设计类')),
+      stage_order INTEGER NOT NULL,
+      stage_name TEXT NOT NULL,
+      notes TEXT DEFAULT '',
+      UNIQUE(project_category, stage_name)
+    );
+
+    -- 22. 钉钉开放平台接入配置表（单例 id=1）
+    CREATE TABLE IF NOT EXISTS dingtalk_config (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      app_key TEXT DEFAULT '',
+      app_secret TEXT DEFAULT '',
+      agent_id TEXT DEFAULT '',
+      corp_id TEXT DEFAULT '',
+      sync_enabled INTEGER NOT NULL DEFAULT 0,
+      last_sync_at TEXT DEFAULT '',
+      last_sync_status TEXT DEFAULT '',
+      updated_by TEXT DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    -- 23. 钉钉每日考勤原始记录表
+    CREATE TABLE IF NOT EXISTS dingtalk_daily_records (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      engineer_id INTEGER NOT NULL REFERENCES engineers(id) ON DELETE CASCADE,
+      month_code TEXT NOT NULL,
+      work_date TEXT NOT NULL,
+      dingtalk_user_id TEXT DEFAULT '',
+      should_attend_hours REAL NOT NULL DEFAULT 8,
+      actual_attend_hours REAL NOT NULL DEFAULT 0,
+      overtime_hours REAL NOT NULL DEFAULT 0,
+      leave_hours REAL NOT NULL DEFAULT 0,
+      check_in_time TEXT DEFAULT '',
+      check_out_time TEXT DEFAULT '',
+      attendance_status TEXT NOT NULL DEFAULT '正常',
+      import_source TEXT NOT NULL DEFAULT '钉钉CSV导入',
+      updated_by TEXT DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      UNIQUE(engineer_id, work_date)
+    );
+
+    -- 24. 钉钉考勤月度人工核实台账
+    CREATE TABLE IF NOT EXISTS dingtalk_reconciliations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      engineer_id INTEGER NOT NULL REFERENCES engineers(id) ON DELETE CASCADE,
+      month_code TEXT NOT NULL,
+      verify_status TEXT NOT NULL DEFAULT '待核对' CHECK (verify_status IN ('待核对', '已核实一致', '异常待跟进')),
+      verify_note TEXT DEFAULT '',
+      verified_by TEXT DEFAULT '',
+      verified_at TEXT DEFAULT '',
+      UNIQUE(engineer_id, month_code)
+    );
+  `);
+
+  // ==================== 1. 结构迁移（必须先于历史数据规范化与去重合并执行） ====================
+  // 1.1 为旧库 dispatches 补充 dispatch_dates 与 is_auto_settled 列并回填
+  const dispCols = targetDb.prepare(`PRAGMA table_info(dispatches)`).all() as { name: string }[];
+  if (!dispCols.some((c) => c.name === 'dispatch_dates')) {
+    targetDb.exec(`ALTER TABLE dispatches ADD COLUMN dispatch_dates TEXT NOT NULL DEFAULT '[]';`);
+  }
+  if (!dispCols.some((c) => c.name === 'is_auto_settled')) {
+    targetDb.exec(`ALTER TABLE dispatches ADD COLUMN is_auto_settled INTEGER NOT NULL DEFAULT 0;`);
+    targetDb.exec(`
+      UPDATE dispatches
+      SET is_auto_settled = 1
+      WHERE dispatch_status = '已完成'
+        AND (
+          coord_note LIKE '项目中止自动收口%'
+          OR coord_note LIKE '成员退组自动收口%'
+          OR coord_note LIKE 'Core借用归还自动收口%'
+          OR coord_note LIKE '自动收口工时随报工%'
+        );
+    `);
+  }
+
+  // 1.2 将旧库 users 表 CHECK 约束与角色 'finance' 迁移为 'hr'
+  const usersSqlRow = targetDb
+    .prepare(`SELECT sql FROM sqlite_master WHERE type='table' AND name='users'`)
+    .get() as { sql?: string } | undefined;
+  if (usersSqlRow?.sql && usersSqlRow.sql.includes("'finance'")) {
+    targetDb.exec(`PRAGMA foreign_keys = OFF;`);
+    targetDb.exec(`BEGIN TRANSACTION;`);
+    try {
+      targetDb.exec(`
+        CREATE TABLE users_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          username TEXT NOT NULL UNIQUE,
+          password_hash TEXT NOT NULL,
+          display_name TEXT NOT NULL,
+          role TEXT NOT NULL CHECK (role IN ('admin', 'dispatcher', 'pm', 'engineer', 'hr')),
+          engineer_id INTEGER REFERENCES engineers(id) ON DELETE SET NULL,
+          department TEXT DEFAULT '',
+          is_active INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+        );
+      `);
+      const hasHrUsername = targetDb
+        .prepare(`SELECT id FROM users WHERE username = 'hr'`)
+        .get();
+      targetDb.exec(`
+        INSERT INTO users_new (id, username, password_hash, display_name, role, engineer_id, department, is_active, created_at)
+        SELECT
+          id,
+          CASE WHEN ${hasHrUsername ? '0' : '1'} = 1 AND username = 'finance' THEN 'hr' ELSE username END,
+          password_hash,
+          CASE WHEN display_name = '财务核算·李会计' THEN 'HR·人事绩效' ELSE display_name END,
+          CASE WHEN role = 'finance' THEN 'hr' ELSE role END,
+          engineer_id,
+          CASE WHEN department = '财务与绩效部' THEN '人力资源部' ELSE department END,
+          is_active,
+          created_at
+        FROM users;
+      `);
+      targetDb.exec(`DROP TABLE users;`);
+      targetDb.exec(`ALTER TABLE users_new RENAME TO users;`);
+      targetDb.exec(`UPDATE audit_logs SET operator_role = 'hr' WHERE operator_role = 'finance';`);
+      targetDb.exec(`COMMIT;`);
+    } catch (err) {
+      targetDb.exec(`ROLLBACK;`);
+      throw err;
+    } finally {
+      targetDb.exec(`PRAGMA foreign_keys = ON;`);
+    }
+  }
+
+  // 1.3 为旧库 users 补充 token_version 列（用于改密/重置密码后失效旧 JWT）
+  const userCols = targetDb.prepare(`PRAGMA table_info(users)`).all() as { name: string }[];
+  if (!userCols.some((c) => c.name === 'token_version')) {
+    targetDb.exec(`ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1;`);
+  }
+
+  // 1.4 为旧库 weekly_quotas 补充 sat_project_id / sun_project_id / non_project_reserved_hours 列
+  const wqCols = targetDb.prepare(`PRAGMA table_info(weekly_quotas)`).all() as { name: string }[];
+  if (!wqCols.some((c) => c.name === 'sat_project_id')) {
+    targetDb.exec(`ALTER TABLE weekly_quotas ADD COLUMN sat_project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL;`);
+  }
+  if (!wqCols.some((c) => c.name === 'sun_project_id')) {
+    targetDb.exec(`ALTER TABLE weekly_quotas ADD COLUMN sun_project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL;`);
+  }
+  if (!wqCols.some((c) => c.name === 'non_project_reserved_hours')) {
+    targetDb.exec(`ALTER TABLE weekly_quotas ADD COLUMN non_project_reserved_hours REAL DEFAULT NULL;`);
+  }
+
+  // 1.5 为旧库 timesheets 补充 approval_trigger_reason 列，并将历史 '初审通过' 归为 '待审'
+  const tsCols = targetDb.prepare(`PRAGMA table_info(timesheets)`).all() as { name: string }[];
+  if (!tsCols.some((c) => c.name === 'approval_trigger_reason')) {
+    targetDb.exec(`ALTER TABLE timesheets ADD COLUMN approval_trigger_reason TEXT DEFAULT '';`);
+  }
+  targetDb.exec(`UPDATE timesheets SET status = '待审' WHERE status = '初审通过';`);
+
+  // 1.6 确保 template_sets 包含所有既有模板系列及默认 A/B/C 三套
+  const insTplSet = targetDb.prepare(
+    `INSERT OR IGNORE INTO template_sets (name, description, default_project_category, sort_order) VALUES (?, ?, ?, ?)`
+  );
+  insTplSet.run('A类-全新研发', '全新非标/核心技术研发项目标准包', '技术研发类', 1);
+  insTplSet.run('B类-部分研发', '基于既有平台局部改造研发标准包', '产品设计类', 2);
+  insTplSet.run('C类-复制类', '成熟机型复制交付与现场调试标准包', '产品设计类', 3);
+  const existingCats = targetDb
+    .prepare(`SELECT DISTINCT template_category FROM role_templates`)
+    .all() as { template_category: string }[];
+  existingCats.forEach((row, idx) => {
+    if (row.template_category) {
+      insTplSet.run(row.template_category, '自定义岗位模板', '技术研发类', 10 + idx);
+    }
+  });
+
+  targetDb.prepare(`INSERT OR IGNORE INTO dingtalk_config (id) VALUES (1)`).run();
+
+  // ==================== 2. 历史数据平滑规范化与无损去重合并 ====================
+  targetDb.exec(`
+    UPDATE dispatches
+    SET week_code = UPPER(TRIM(week_code)),
+        report_cycle = UPPER(TRIM(report_cycle)),
+        plan_start_date = TRIM(plan_start_date),
+        due_date = TRIM(due_date)
+    WHERE week_code != UPPER(TRIM(week_code))
+       OR report_cycle != UPPER(TRIM(report_cycle))
+       OR plan_start_date != TRIM(plan_start_date)
+       OR due_date != TRIM(due_date);
+
+    UPDATE timesheets
+    SET work_date = TRIM(work_date),
+        week_code = UPPER(TRIM(week_code))
+    WHERE work_date != TRIM(work_date)
+       OR week_code != UPPER(TRIM(week_code));
+
+    UPDATE projects
+    SET plan_start_date = TRIM(plan_start_date),
+        plan_d3_date = TRIM(plan_d3_date),
+        actual_accept_date = TRIM(actual_accept_date)
+    WHERE plan_start_date != TRIM(plan_start_date)
+       OR plan_d3_date != TRIM(plan_d3_date)
+       OR actual_accept_date != TRIM(actual_accept_date);
+
+    UPDATE maintenance_orders
+    SET start_date = TRIM(start_date),
+        end_date = TRIM(end_date)
+    WHERE start_date != TRIM(start_date)
+       OR end_date != TRIM(end_date);
+
+    UPDATE quality_records
+    SET occur_date = TRIM(occur_date)
+    WHERE occur_date != TRIM(occur_date);
+
+    UPDATE weekly_quotas
+    SET duty_start_date = TRIM(duty_start_date),
+        duty_end_date = TRIM(duty_end_date)
+    WHERE duty_start_date != TRIM(duty_start_date)
+       OR duty_end_date != TRIM(duty_end_date);
+  `);
+
+  const OT_STATUS_RANK: Record<string, number> = {
+    未申请: 0,
+    驳回: 1,
+    待批: 2,
+    已批准: 3,
+  };
+  const mergeOtFields = (
+    prefix: 'sat' | 'sun',
+    canon: Record<string, any>,
+    row: Record<string, any>
+  ) => {
+    const hKey = `${prefix}_overtime_hours`;
+    const rKey = `${prefix}_overtime_reason`;
+    const aKey = `${prefix}_overtime_approver`;
+    const sKey = `${prefix}_overtime_status`;
+    const pKey = `${prefix}_project_id`;
+
+    const canonStatus = String(canon[sKey] || '未申请');
+    const rowStatus = String(row[sKey] || '未申请');
+    const canonRank = OT_STATUS_RANK[canonStatus] ?? 0;
+    const rowRank = OT_STATUS_RANK[rowStatus] ?? 0;
+    const canonH = Number(canon[hKey] || 0);
+    const rowH = Number(row[hKey] || 0);
+
+    const adoptRow =
+      rowRank > canonRank || (rowRank === canonRank && rowRank > 0 && rowH > canonH);
+    if (adoptRow) {
+      return {
+        hours: rowH,
+        reason: String(row[rKey] || canon[rKey] || ''),
+        approver: String(row[aKey] || canon[aKey] || ''),
+        status: rowStatus,
+        projectId: row[pKey] ?? canon[pKey] ?? null,
+      };
+    }
+    const fillFallback = rowRank === canonRank && rowRank > 0;
+    return {
+      hours: canonH,
+      reason: String(canon[rKey] || (fillFallback ? row[rKey] : '') || ''),
+      approver: String(canon[aKey] || (fillFallback ? row[aKey] : '') || ''),
+      status: canonStatus,
+      projectId: canon[pKey] ?? (fillFallback ? row[pKey] : null) ?? null,
+    };
+  };
+
+  const nonCanonQuotas = targetDb
+    .prepare(`SELECT * FROM weekly_quotas WHERE week_code != UPPER(TRIM(week_code)) ORDER BY id ASC`)
+    .all() as Record<string, any>[];
+  if (nonCanonQuotas.length > 0) {
+    targetDb.exec('BEGIN');
+    try {
+      for (const row of nonCanonQuotas) {
+        const norm = String(row.week_code || '').trim().toUpperCase();
+        if (!norm) continue;
+        const canon = targetDb
+          .prepare(`SELECT * FROM weekly_quotas WHERE engineer_id = ? AND week_code = ?`)
+          .get(row.engineer_id, norm) as Record<string, any> | undefined;
+        if (!canon) {
+          targetDb.prepare(`UPDATE weekly_quotas SET week_code = ? WHERE id = ?`).run(norm, row.id);
+        } else {
+          const mergedLeave = Math.max(Number(canon.leave_hours || 0), Number(row.leave_hours || 0));
+          const canonWeekday = Number(canon.weekday_hours ?? 40);
+          const rowWeekday = Number(row.weekday_hours ?? 40);
+          const useRowWeekday = canonWeekday === 40 && rowWeekday < 40;
+          const mergedWeekday = useRowWeekday ? rowWeekday : canonWeekday;
+          const mergedDutyStart = useRowWeekday
+            ? String(row.duty_start_date || canon.duty_start_date || '').trim()
+            : String(canon.duty_start_date || '').trim();
+          const mergedDutyEnd = useRowWeekday
+            ? String(row.duty_end_date || canon.duty_end_date || '').trim()
+            : String(canon.duty_end_date || '').trim();
+
+          const sat = mergeOtFields('sat', canon, row);
+          const sun = mergeOtFields('sun', canon, row);
+
+          const canonNotes = String(canon.notes || '').trim();
+          const rowNotes = String(row.notes || '').trim();
+          const mergedNotes =
+            rowNotes && !canonNotes.includes(rowNotes)
+              ? canonNotes
+                ? `${canonNotes}；${rowNotes}`
+                : rowNotes
+              : canonNotes;
+
+          const mergedNonProjReserved =
+            canon.non_project_reserved_hours !== null && canon.non_project_reserved_hours !== undefined
+              ? canon.non_project_reserved_hours
+              : row.non_project_reserved_hours ?? null;
+
+          targetDb
+            .prepare(
+              `UPDATE weekly_quotas
+               SET duty_start_date = ?, duty_end_date = ?, weekday_hours = ?, leave_hours = ?,
+                   sat_overtime_hours = ?, sat_overtime_reason = ?, sat_overtime_approver = ?, sat_overtime_status = ?, sat_project_id = ?,
+                   sun_overtime_hours = ?, sun_overtime_reason = ?, sun_overtime_approver = ?, sun_overtime_status = ?, sun_project_id = ?,
+                   non_project_reserved_hours = ?, notes = ?
+               WHERE id = ?`
+            )
+            .run(
+              mergedDutyStart,
+              mergedDutyEnd,
+              mergedWeekday,
+              mergedLeave,
+              sat.hours,
+              sat.reason,
+              sat.approver,
+              sat.status,
+              sat.projectId,
+              sun.hours,
+              sun.reason,
+              sun.approver,
+              sun.status,
+              sun.projectId,
+              mergedNonProjReserved,
+              mergedNotes,
+              canon.id
+            );
+          targetDb.prepare(`DELETE FROM weekly_quotas WHERE id = ?`).run(row.id);
+        }
+      }
+      targetDb.exec('COMMIT');
+    } catch (err) {
+      targetDb.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  // 平滑清理：若历史考勤存在同人同月多条 is_latest = 1，保留 id 最大的一条并建立唯一部分索引
+  targetDb.exec(`
+    UPDATE attendance_snapshots
+    SET is_latest = 0
+    WHERE is_latest = 1
+      AND id NOT IN (
+        SELECT MAX(id) FROM attendance_snapshots WHERE is_latest = 1 GROUP BY engineer_id, month_code
+      );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_attendance_one_latest
+    ON attendance_snapshots(engineer_id, month_code) WHERE is_latest = 1;
+  `);
+
+  // 高频查询辅助索引
+  targetDb.exec(`
+    CREATE INDEX IF NOT EXISTS idx_timesheets_eng_date ON timesheets(engineer_id, work_date);
+    CREATE INDEX IF NOT EXISTS idx_timesheets_proj_status ON timesheets(project_id, status);
+    CREATE INDEX IF NOT EXISTS idx_timesheets_dispatch ON timesheets(dispatch_id);
+    CREATE INDEX IF NOT EXISTS idx_timesheets_week ON timesheets(week_code);
+    CREATE INDEX IF NOT EXISTS idx_dispatches_eng_week ON dispatches(engineer_id, week_code);
+    CREATE INDEX IF NOT EXISTS idx_dispatches_proj_status ON dispatches(project_id, dispatch_status);
+    CREATE INDEX IF NOT EXISTS idx_project_members_lookup ON project_members(project_id, engineer_id, member_status);
+    CREATE INDEX IF NOT EXISTS idx_attendance_eng_month ON attendance_snapshots(engineer_id, month_code, is_latest);
+    CREATE INDEX IF NOT EXISTS idx_settlements_month_eng ON monthly_settlements(month_code, engineer_id);
+    CREATE INDEX IF NOT EXISTS idx_dingtalk_month_eng ON dingtalk_daily_records(month_code, engineer_id);
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_module_time ON audit_logs(module, created_at);
+  `);
+}
+
+export function writeAuditLog(params: {
+  module: string;
+  action: string;
+  targetCode?: string;
+  detail: string;
+  operatorName: string;
+  operatorRole: string;
+}): void {
+  const stmt = db.prepare(`
+    INSERT INTO audit_logs (module, action, target_code, detail, operator_name, operator_role)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `);
+  stmt.run(
+    params.module,
+    params.action,
+    params.targetCode || '',
+    params.detail,
+    params.operatorName,
+    params.operatorRole
+  );
+}

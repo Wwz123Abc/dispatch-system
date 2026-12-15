@@ -1,0 +1,1282 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Clock,
+  CheckCircle2,
+  XCircle,
+  AlertCircle,
+  Edit3,
+  Plus,
+  Users,
+  X,
+  Search,
+  Trash2,
+} from 'lucide-react';
+import { apiFetch, fmtPct, type CurrentUser } from '../api';
+import {
+  WORK_CATEGORIES,
+  dateStrToWeekCode,
+  getCurrentWeekCode,
+  formatWeekCodeRange,
+  getLocalDateStr,
+} from '../shared/domain';
+import { ActionDialog, type ActionDialogConfig } from '../components/ActionDialog';
+
+interface TimesheetsPageProps {
+  user: CurrentUser;
+}
+
+export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
+  const [weekCode, setWeekCode] = useState(getCurrentWeekCode);
+  const [timesheets, setTimesheets] = useState<any[]>([]);
+  const [reportable, setReportable] = useState<any[]>([]);
+  const [activeProjects, setActiveProjects] = useState<any[]>([]);
+  const [quota, setQuota] = useState<any>(null);
+  const [showOvertimeModal, setShowOvertimeModal] = useState(false);
+  const [overtimeForm, setOvertimeForm] = useState({
+    satOvertimeHours: 0,
+    satProjectId: '',
+    satOvertimeReason: '',
+    sunOvertimeHours: 0,
+    sunProjectId: '',
+    sunOvertimeReason: '',
+  });
+  const [engineers, setEngineers] = useState<any[]>([]);
+  const [selectedEngId, setSelectedEngId] = useState<string>(
+    user.engineerId ? String(user.engineerId) : ''
+  );
+  const [statusFilter, setStatusFilter] = useState('');
+  const [tsSearch, setTsSearch] = useState('');
+  const [tsCategoryFilter, setTsCategoryFilter] = useState('');
+  const [tsPage, setTsPage] = useState(0);
+  const [dialogConfig, setDialogConfig] = useState<ActionDialogConfig | null>(null);
+  const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [showBatchModal, setShowBatchModal] = useState(false);
+  const [projects, setProjects] = useState<any[]>([]);
+  const [batchProjectId, setBatchProjectId] = useState('');
+  const [batchWorkDate, setBatchWorkDate] = useState(() => getLocalDateStr());
+  const [batchRows, setBatchRows] = useState<
+    {
+      checked: boolean;
+      dispatchId: number;
+      dispatchCode: string;
+      engineerId: number;
+      engineerName: string;
+      remainingHours: number;
+      hours: number;
+      workContent: string;
+    }[]
+  >([]);
+
+  const isReadOnlyHr = user.role === 'hr';
+  const canReview =
+    user.role === 'admin' || user.role === 'pm' || user.role === 'dispatcher';
+
+  const [form, setForm] = useState({
+    reportCycleType: '每日报工',
+    workDate: getLocalDateStr(),
+    workCategory: '项目有效工时',
+    dispatchId: '',
+    hours: 4,
+    workContent: '',
+    isOvertime: false,
+    notes: '',
+  });
+
+  const load = async () => {
+    if (isReadOnlyHr) {
+      const tsRes = await apiFetch('/api/timesheets');
+      setTimesheets(tsRes.timesheets || []);
+      return;
+    }
+    const [tsRes, repRes] = await Promise.all([
+      apiFetch('/api/timesheets'),
+      apiFetch(
+        `/api/timesheets/reportable-dispatches?weekCode=${weekCode}${
+          selectedEngId ? `&engineerId=${selectedEngId}` : ''
+        }`
+      ),
+    ]);
+    setTimesheets(tsRes.timesheets || []);
+    const repList = repRes.dispatches || [];
+    setReportable(repList);
+    setActiveProjects(repRes.activeProjects || []);
+    setQuota(repRes.quota || null);
+    setForm((prev) => {
+      if (repList.some((d: any) => String(d.id) === String(prev.dispatchId))) {
+        return prev;
+      }
+      const firstAvail =
+        repList.find((d: any) => d.remaining_reportable_hours > 0) || repList[0];
+      return { ...prev, dispatchId: firstAvail ? String(firstAvail.id) : '' };
+    });
+  };
+
+  useEffect(() => {
+    if (canReview) {
+      apiFetch('/api/engineers?scope=basic').then((r) => {
+        const list = r.engineers || [];
+        setEngineers(list);
+        if (!selectedEngId && list.length > 0) {
+          setSelectedEngId(String(list[0].id));
+        }
+      });
+      apiFetch('/api/projects').then((r) => {
+        setProjects(r.projects || []);
+      });
+    }
+  }, []);
+
+  const loadBatchDispatches = async (pid: string) => {
+    setBatchProjectId(pid);
+    if (!pid) {
+      setBatchRows([]);
+      return;
+    }
+    const res = await apiFetch(`/api/dispatches?projectId=${pid}&weekCode=${weekCode}`);
+    const list = (res.dispatches || []).filter(
+      (d: any) => d.dispatch_status === '已派工' && d.remaining_reportable_hours > 0
+    );
+    setBatchRows(
+      list.map((d: any) => ({
+        checked: true,
+        dispatchId: d.id,
+        dispatchCode: d.dispatch_code,
+        engineerId: d.engineer_id,
+        engineerName: d.engineer_name,
+        remainingHours: d.remaining_reportable_hours,
+        hours: Math.min(8, d.remaining_reportable_hours),
+        workContent: `${d.stage_name || '项目'}本周推进交付`,
+      }))
+    );
+  };
+
+  const handleBatchSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const selected = batchRows.filter((r) => r.checked && r.hours > 0);
+    if (selected.length === 0) {
+      setToast({ type: 'err', text: '请至少勾选一条有效工时明细' });
+      return;
+    }
+    try {
+      const res = await apiFetch('/api/timesheets/batch-proxy', {
+        method: 'POST',
+        body: JSON.stringify({
+          items: selected.map((r) => ({
+            engineerId: r.engineerId,
+            dispatchId: r.dispatchId,
+            weekCode,
+            workDate: batchWorkDate,
+            workCategory: '项目有效工时',
+            hours: r.hours,
+            workContent: r.workContent,
+          })),
+        }),
+      });
+      setShowBatchModal(false);
+      await load();
+      setToast({
+        type: 'ok',
+        text: `项目内批量代报成功：共提交并直接通过 ${res.count} 条工时（免审批）`,
+      });
+    } catch (err: any) {
+      setToast({ type: 'err', text: err?.message || '批量代报失败' });
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, [weekCode, selectedEngId]);
+
+  const handleSubmitTimesheet = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setToast(null);
+    try {
+      const res = await apiFetch('/api/timesheets', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...form,
+          engineerId: user.role === 'engineer' ? user.engineerId : Number(selectedEngId),
+          weekCode: form.workCategory === '项目有效工时' ? weekCode : undefined,
+          dispatchId:
+            form.workCategory === '项目有效工时' && form.dispatchId
+              ? Number(form.dispatchId)
+              : null,
+        }),
+      });
+      setForm((prev) => ({ ...prev, workContent: '', notes: '', isOvertime: false }));
+      await load();
+      setToast({
+        type: 'ok',
+        text:
+          res.status === '通过'
+            ? `报工单 ${res.timesheetCode} 在合理工时内，已免审自动通过！`
+            : form.workCategory !== '项目有效工时'
+            ? `报工单 ${res.timesheetCode} 已提交进入待审（${res.approvalTriggerReason}），等待资源调度岗 / 管理员审批`
+            : `报工单 ${res.timesheetCode} 已提交进入待审（${res.approvalTriggerReason}），等待项目经理审批`,
+      });
+    } catch (err: any) {
+      setToast({ type: 'err', text: err?.message || '报工提交失败' });
+    }
+  };
+
+  const handleSubmitOvertime = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setToast(null);
+    const targetEngId = user.role === 'engineer' ? user.engineerId : Number(selectedEngId);
+    if (!targetEngId) return;
+    try {
+      await apiFetch('/api/weekly-quotas', {
+        method: 'PUT',
+        body: JSON.stringify({
+          engineerId: targetEngId,
+          weekCode,
+          satOvertimeHours: Number(overtimeForm.satOvertimeHours),
+          satProjectId: overtimeForm.satProjectId ? Number(overtimeForm.satProjectId) : null,
+          satOvertimeReason: overtimeForm.satOvertimeReason,
+          sunOvertimeHours: Number(overtimeForm.sunOvertimeHours),
+          sunProjectId: overtimeForm.sunProjectId ? Number(overtimeForm.sunProjectId) : null,
+          sunOvertimeReason: overtimeForm.sunOvertimeReason,
+        }),
+      });
+      setShowOvertimeModal(false);
+      await load();
+      setToast({
+        type: 'ok',
+        text: `周六/周日加班申请已提交（${weekCode}），已路由对应项目经理（PM）审批`,
+      });
+    } catch (err: any) {
+      setToast({ type: 'err', text: err?.message || '加班申请提交失败' });
+    }
+  };
+
+  const targetEngIdNum =
+    user.role === 'engineer' ? Number(user.engineerId || 0) : Number(selectedEngId || 0);
+  const dayExistingHours = timesheets
+    .filter(
+      (t) =>
+        Number(t.engineer_id) === targetEngIdNum &&
+        t.work_date === form.workDate &&
+        t.status !== '驳回'
+    )
+    .reduce((acc, t) => acc + Number(t.hours || 0), 0);
+  const selectedDispatch = reportable.find((d) => String(d.id) === String(form.dispatchId));
+  const previewTriggers: string[] = [];
+  if (form.workDate) {
+    const day = new Date(`${form.workDate}T00:00:00`).getDay();
+    if (day === 0 || day === 6) previewTriggers.push('周末报工');
+  }
+  if (form.isOvertime) previewTriggers.push('勾选加班申请');
+  if (dayExistingHours + Number(form.hours || 0) > 8 + 1e-6) {
+    previewTriggers.push(
+      `单日累计 ${(dayExistingHours + Number(form.hours || 0)).toFixed(1)}h > 8h`
+    );
+  }
+  if (form.workCategory === '项目有效工时' && selectedDispatch) {
+    if (Number(form.hours || 0) > Number(selectedDispatch.remaining_reportable_hours || 0) + 1e-6) {
+      previewTriggers.push('超出派工剩余');
+    }
+    if (quota && Number(quota.reportedHours || 0) + Number(form.hours || 0) > Number(quota.recommendedQuota || 0) + 1e-6) {
+      previewTriggers.push('超出本周额度');
+    }
+  } else if (form.workCategory !== '项目有效工时' && quota) {
+    const afterNonProj = Number(
+      (Number(quota.nonProjectReportedHours || 0) + Number(form.hours || 0)).toFixed(2)
+    );
+    if (afterNonProj > Number(quota.nonProjectReservedHours || 0) + 1e-6) {
+      const exceed = Number(
+        (afterNonProj - Number(quota.nonProjectReservedHours || 0)).toFixed(2)
+      );
+      previewTriggers.push(`本周非项目工时累计 ${afterNonProj} 小时，超出预留 ${exceed} 小时`);
+    }
+  }
+  const exceeds24hCap =
+    Number(form.hours || 0) > 24 + 1e-6 ||
+    dayExistingHours + Number(form.hours || 0) > 24 + 1e-6;
+
+  const handleReview = async (id: number, decision: '通过' | '驳回') => {
+    if (decision === '驳回') {
+      setDialogConfig({
+        title: '驳回报工单',
+        description: '驳回后工程师可修改或撤回重报，驳回原因将同步写入审计日志。',
+        confirmText: '确认驳回',
+        tone: 'rose',
+        fields: [
+          {
+            key: 'rejectReason',
+            label: '驳回原因',
+            type: 'textarea',
+            required: true,
+            defaultValue: '工时与工作内容不匹配',
+          },
+        ],
+        onConfirm: async (vals) => {
+          try {
+            const res = await apiFetch(`/api/timesheets/${id}/review`, {
+              method: 'POST',
+              body: JSON.stringify({ decision: '驳回', rejectReason: vals.rejectReason }),
+            });
+            await load();
+            setToast({ type: 'ok', text: `报工单已更新为：${res.status || '驳回'}` });
+          } catch (err: any) {
+            setToast({ type: 'err', text: err?.message || '审批失败' });
+          }
+        },
+      });
+      return;
+    }
+    try {
+      const res = await apiFetch(`/api/timesheets/${id}/review`, {
+        method: 'POST',
+        body: JSON.stringify({ decision, rejectReason: '' }),
+      });
+      await load();
+      setToast({ type: 'ok', text: `报工单已更新为：${res.status || decision}` });
+    } catch (err: any) {
+      setToast({ type: 'err', text: err?.message || '审批失败' });
+    }
+  };
+
+  const handleEditHours = (ts: any) => {
+    setDialogConfig({
+      title: `更正 ${ts.engineer_name} 的报工工时`,
+      description: `单号 ${ts.timesheet_code}（原报工 ${ts.hours}h，禁止负数冲抵）。`,
+      confirmText: '保存更正',
+      fields: [
+        {
+          key: 'hours',
+          label: '更正后工时（整小时，1 ~ 24h）',
+          type: 'number',
+          required: true,
+          min: 1,
+          step: 1,
+          defaultValue: String(ts.hours),
+        },
+      ],
+      onConfirm: async (vals) => {
+        try {
+          await apiFetch(`/api/timesheets/${ts.id}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ hours: Number(vals.hours) }),
+          });
+          await load();
+          setToast({ type: 'ok', text: `已更正为 ${vals.hours}h 并记入审计日志` });
+        } catch (err: any) {
+          setToast({ type: 'err', text: err?.message || '更正失败' });
+        }
+      },
+    });
+  };
+
+  const handleWithdrawTimesheet = (ts: any) => {
+    setDialogConfig({
+      title: `撤回报工单 ${ts.timesheet_code}`,
+      description: `确认撤回 ${ts.work_date} 的 ${ts.hours}h（${ts.work_category}）记录？仅「待审 / 驳回」状态可撤回，撤回后不可恢复。`,
+      confirmText: '确认撤回',
+      tone: 'rose',
+      onConfirm: async () => {
+        try {
+          await apiFetch(`/api/timesheets/${ts.id}`, { method: 'DELETE' });
+          await load();
+          setToast({ type: 'ok', text: `报工单 ${ts.timesheet_code} 已撤回` });
+        } catch (err: any) {
+          setToast({ type: 'err', text: err?.message || '撤回失败' });
+        }
+      },
+    });
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-semibold text-slate-900">
+            {isReadOnlyHr ? '工时报工台账（只读核对）' : '工时报工与审核'}
+          </h2>
+          <p className="text-sm text-slate-500 mt-0.5">
+            {isReadOnlyHr
+              ? 'HR 只读查看全员报工台账与审批状态，用于考勤核对与月度结算复核'
+              : '合理工时内（派工余量、周额度与单日 ≤ 8h 且非加班）提交即免审通过；多报或加班自动转所属项目 PM 审批；批量代报直接通过'}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {!isReadOnlyHr && (user.role === 'engineer' || selectedEngId) && (
+            <button
+              onClick={() => {
+                setOvertimeForm({
+                  satOvertimeHours: quota?.satOvertimeHours || 0,
+                  satProjectId: quota?.satProjectId
+                    ? String(quota.satProjectId)
+                    : activeProjects[0]?.id
+                    ? String(activeProjects[0].id)
+                    : '',
+                  satOvertimeReason: quota?.satOvertimeReason || '',
+                  sunOvertimeHours: quota?.sunOvertimeHours || 0,
+                  sunProjectId: quota?.sunProjectId
+                    ? String(quota.sunProjectId)
+                    : activeProjects[0]?.id
+                    ? String(activeProjects[0].id)
+                    : '',
+                  sunOvertimeReason: quota?.sunOvertimeReason || '',
+                });
+                setShowOvertimeModal(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white text-sm font-medium rounded-lg cursor-pointer"
+            >
+              <Clock className="w-4 h-4" />
+              申请周末加班
+            </button>
+          )}
+          {canReview && engineers.length > 0 && (
+            <>
+              <button
+                onClick={() => {
+                  setShowBatchModal(true);
+                  if (projects.length > 0 && !batchProjectId) {
+                    loadBatchDispatches(String(projects[0].id));
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-lg cursor-pointer"
+              >
+                <Users className="w-4 h-4" />
+                项目内批量代报
+              </button>
+              <select
+                value={selectedEngId}
+                onChange={(e) => setSelectedEngId(e.target.value)}
+                className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
+              >
+                {engineers.map((eng) => (
+                  <option key={eng.id} value={eng.id}>
+                    代报/查看：{eng.name}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
+          <input
+            type="text"
+            value={weekCode}
+            onChange={(e) => setWeekCode(e.target.value)}
+            className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white w-28 font-mono"
+          />
+          {formatWeekCodeRange(weekCode) && (
+            <span className="text-xs text-slate-600 bg-slate-100 px-2.5 py-1.5 rounded-lg tabular-nums whitespace-nowrap">
+              {formatWeekCodeRange(weekCode)}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {toast && (
+        <div
+          className={`flex items-center justify-between p-3.5 rounded-xl border text-sm ${
+            toast.type === 'err'
+              ? 'bg-rose-50 border-rose-200 text-rose-700'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {toast.type === 'err' ? (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            )}
+            <span>{toast.text}</span>
+          </div>
+          <button onClick={() => setToast(null)} className="text-xs underline cursor-pointer">
+            关闭
+          </button>
+        </div>
+      )}
+
+      {/* 上半区：周额度执行 + 可报工时派工单 + 报工提交表单 */}
+      {!isReadOnlyHr && (
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        {/* 左侧：报工表单 */}
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-4">
+          <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+            <Plus className="w-4 h-4 text-indigo-600" />
+            {user.role === 'engineer' ? '填写工时报工单' : '主管代报 / 填报工时'}
+          </h3>
+
+          {quota && (
+            <div className="bg-slate-50 p-3 rounded-lg border border-slate-200 text-xs space-y-1">
+              <div className="flex justify-between">
+                <span className="text-slate-500">
+                  {quota.engineerName} ({quota.weekCode}) 推荐额度
+                </span>
+                <strong className="text-indigo-700">{quota.recommendedQuota}h</strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-500">
+                  已报项目工时 / 剩余额度 (目标 {fmtPct(quota.targetUtilization)})
+                </span>
+                <span className="font-medium">
+                  {quota.reportedHours}h /{' '}
+                  <strong className="text-emerald-600">{quota.remainingReportQuota}h</strong>
+                </span>
+              </div>
+              <div className="flex justify-between pt-1 border-t border-slate-200/80">
+                <span className="text-slate-500">
+                  非项目免审预留 ({quota.nonProjectReservedHours}h)
+                </span>
+                <span className="font-medium">
+                  已占 {quota.nonProjectReportedHours}h
+                  {quota.nonProjectPendingHours > 0 ? `（含待审 ${quota.nonProjectPendingHours}h）` : ''} /{' '}
+                  <strong
+                    className={
+                      quota.nonProjectRemainingQuota > 0 ? 'text-sky-700' : 'text-amber-700'
+                    }
+                  >
+                    剩 {quota.nonProjectRemainingQuota}h
+                  </strong>
+                </span>
+              </div>
+            </div>
+          )}
+
+          <form onSubmit={handleSubmitTimesheet} className="space-y-3 text-xs">
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">报工周期</label>
+                <select
+                  value={form.reportCycleType}
+                  onChange={(e) => setForm({ ...form, reportCycleType: e.target.value })}
+                  className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="每日报工">每日报工</option>
+                  <option value="每周报工">每周报工</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">报工日期</label>
+                <input
+                  type="date"
+                  required
+                  value={form.workDate}
+                  onChange={(e) => {
+                    const nextDate = e.target.value;
+                    setForm({ ...form, workDate: nextDate });
+                    const nextWk = dateStrToWeekCode(nextDate);
+                    if (nextWk && nextWk !== weekCode) {
+                      setWeekCode(nextWk);
+                    }
+                  }}
+                  className="w-full px-2.5 py-2 border border-slate-300 rounded-lg"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">工时分类</label>
+              <select
+                value={form.workCategory}
+                onChange={(e) => setForm({ ...form, workCategory: e.target.value })}
+                className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white"
+              >
+                {WORK_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+            </div>
+
+            {form.workCategory === '项目有效工时' && (
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  选择可报派工单（仅本人已派工项目）
+                </label>
+                <select
+                  required
+                  value={form.dispatchId}
+                  onChange={(e) => setForm({ ...form, dispatchId: e.target.value })}
+                  className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="">请选择派工记录...</option>
+                  {reportable.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      [{d.week_code}] {d.project_name} · 剩 {d.remaining_reportable_hours}h/{d.dispatch_hours}h
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">
+                填报工时（整小时，1 ~ 24h） *
+              </label>
+              <input
+                type="number"
+                step="1"
+                min="1"
+                max="24"
+                required
+                value={form.hours}
+                onChange={(e) => setForm({ ...form, hours: Number(e.target.value) })}
+                className="w-full px-2.5 py-2 border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">工作内容简述 *</label>
+              <textarea
+                rows={2}
+                required
+                value={form.workContent}
+                onChange={(e) => setForm({ ...form, workContent: e.target.value })}
+                placeholder="简述当日或本周交付产出"
+                className="w-full px-2.5 py-2 border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.isOvertime}
+                  onChange={(e) => setForm({ ...form, isOvertime: e.target.checked })}
+                />
+                <span>是否加班（单独标记）</span>
+              </label>
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">备注</label>
+              <input
+                value={form.notes}
+                onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                placeholder="选填补充说明"
+                className="w-full px-2.5 py-2 border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <div
+              className={`px-3 py-2 rounded-lg border text-[11px] leading-relaxed ${
+                exceeds24hCap
+                  ? 'bg-rose-50 border-rose-200 text-rose-700'
+                  : previewTriggers.length === 0
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                  : 'bg-amber-50 border-amber-200 text-amber-800'
+              }`}
+            >
+              {exceeds24hCap ? (
+                <span>
+                  ⛔ <strong>超出单日 24 小时硬上限</strong>：单笔或单日累计不可超过 24 小时
+                </span>
+              ) : previewTriggers.length === 0 ? (
+                <span>
+                  ✅ <strong>合理工时内</strong>：提交后将直接自动通过（免审批）
+                </span>
+              ) : (
+                <span>
+                  ⏳{' '}
+                  <strong>
+                    {form.workCategory === '项目有效工时'
+                      ? '多报 / 加班申请'
+                      : '非项目超额 / 加班申请'}
+                  </strong>
+                  ：将整笔进入待审转
+                  {form.workCategory === '项目有效工时'
+                    ? '项目 PM 审批'
+                    : '资源调度岗 / 管理员审批'}
+                  （触发：{previewTriggers.join('、')}）
+                </span>
+              )}
+            </div>
+
+            <button
+              type="submit"
+              className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg cursor-pointer"
+            >
+              {previewTriggers.length === 0 ? '提交报工（免审直通）' : '提交多报 / 加班申请'}
+            </button>
+          </form>
+        </div>
+
+        {/* 右侧：可报工时视图 */}
+        <div className="lg:col-span-2 bg-white rounded-xl border border-slate-200 shadow-sm p-5">
+          <h3 className="text-sm font-semibold text-slate-900 mb-3 flex items-center gap-2">
+            <Clock className="w-4 h-4 text-sky-600" />
+            可报工时视图（派工工时 / 累计已报 / 剩余可报）
+          </h3>
+          <div className="overflow-x-auto border border-slate-200 rounded-lg">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                <tr>
+                  <th className="px-3 py-2.5">派工单 / 周次</th>
+                  <th className="px-3 py-2.5">项目 / 阶段</th>
+                  <th className="px-3 py-2.5">派工工时</th>
+                  <th className="px-3 py-2.5">累计已报</th>
+                  <th className="px-3 py-2.5">剩余可报</th>
+                  <th className="px-3 py-2.5">状态</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {reportable.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-3 py-6 text-center text-slate-400">
+                      当前暂无有效派工记录
+                    </td>
+                  </tr>
+                ) : (
+                  reportable.map((d) => (
+                    <tr key={d.id}>
+                      <td className="px-3 py-2.5">
+                        <span className="font-mono font-semibold">{d.dispatch_code}</span>
+                        <span className="ml-1.5 text-slate-500">{d.week_code}</span>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <div className="font-medium text-slate-800">{d.project_name}</div>
+                        <div className="text-slate-500">{d.stage_name}</div>
+                      </td>
+                      <td className="px-3 py-2.5 tabular-nums">{d.dispatch_hours}h</td>
+                      <td className="px-3 py-2.5 tabular-nums">{d.cumulative_reported_hours}h</td>
+                      <td className="px-3 py-2.5 tabular-nums font-semibold text-indigo-600">
+                        {d.remaining_reportable_hours}h
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[11px] ${
+                            d.dispatch_status === '超派工待协调'
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-emerald-50 text-emerald-700'
+                          }`}
+                        >
+                          {d.dispatch_status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      )}
+
+      {/* 下半区：报工明细与单级终审队列 */}
+      {(() => {
+        const canApproveRowFn = (t: any) =>
+          t.project_id
+            ? user.role === 'admin' ||
+              (user.role === 'pm' && Number(t.pm_user_id) === Number(user.id))
+            : user.role === 'admin' || user.role === 'dispatcher';
+        const myPendingCount = canReview
+          ? timesheets.filter((t) => t.status === '待审' && canApproveRowFn(t)).length
+          : 0;
+        const kw = tsSearch.trim().toLowerCase();
+        const filteredTs = timesheets.filter((t) => {
+          if (statusFilter === 'MY_PENDING') {
+            if (!(t.status === '待审' && canApproveRowFn(t))) return false;
+          } else if (statusFilter && t.status !== statusFilter) {
+            return false;
+          }
+          if (tsCategoryFilter && t.work_category !== tsCategoryFilter) return false;
+          if (!kw) return true;
+          return (
+            String(t.timesheet_code || '').toLowerCase().includes(kw) ||
+            String(t.engineer_name || '').toLowerCase().includes(kw) ||
+            String(t.project_name || '').toLowerCase().includes(kw) ||
+            String(t.work_content || '').toLowerCase().includes(kw)
+          );
+        });
+        const TS_PAGE_SIZE = 20;
+        const maxPage = Math.max(0, Math.ceil(filteredTs.length / TS_PAGE_SIZE) - 1);
+        const safePage = Math.min(tsPage, maxPage);
+        const pagedTs = filteredTs.slice(
+          safePage * TS_PAGE_SIZE,
+          (safePage + 1) * TS_PAGE_SIZE
+        );
+
+        return (
+      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-b border-slate-200">
+          <h3 className="text-sm font-semibold text-slate-900">
+            工时报工台账 ({filteredTs.length})
+          </h3>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                value={tsSearch}
+                onChange={(e) => {
+                  setTsSearch(e.target.value);
+                  setTsPage(0);
+                }}
+                placeholder="搜单号 / 姓名 / 项目 / 内容..."
+                className="pl-7 pr-2.5 py-1 border border-slate-300 rounded-md w-48"
+              />
+            </div>
+            <select
+              value={tsCategoryFilter}
+              onChange={(e) => {
+                setTsCategoryFilter(e.target.value);
+                setTsPage(0);
+              }}
+              className="px-2 py-1 border border-slate-300 rounded-md bg-white"
+            >
+              <option value="">全部工时分类</option>
+              {WORK_CATEGORIES.map((c) => (
+                <option key={c} value={c}>{c}</option>
+              ))}
+            </select>
+            {canReview && (
+              <button
+                onClick={() => {
+                  setStatusFilter('MY_PENDING');
+                  setTsPage(0);
+                }}
+                className={`px-2.5 py-1 rounded-md cursor-pointer inline-flex items-center gap-1 ${
+                  statusFilter === 'MY_PENDING'
+                    ? 'bg-amber-600 text-white'
+                    : 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
+                }`}
+              >
+                待我审核
+                <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-white/80 text-amber-900 font-semibold tabular-nums">
+                  {myPendingCount}
+                </span>
+              </button>
+            )}
+            {['', '待审', '通过', '驳回'].map((st) => (
+              <button
+                key={st}
+                onClick={() => {
+                  setStatusFilter(st);
+                  setTsPage(0);
+                }}
+                className={`px-2.5 py-1 rounded-md cursor-pointer ${
+                  statusFilter === st
+                    ? 'bg-indigo-600 text-white'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                {st || '全部'}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs text-left">
+            <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+              <tr>
+                <th className="px-3 py-2.5">单号 / 日期</th>
+                <th className="px-3 py-2.5">工程师</th>
+                <th className="px-3 py-2.5">项目 / 工时分类</th>
+                <th className="px-3 py-2.5">工时</th>
+                <th className="px-3 py-2.5">工作内容</th>
+                <th className="px-3 py-2.5">审批状态</th>
+                <th className="px-3 py-2.5 text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {pagedTs.map((t) => {
+                const canApproveRow = canApproveRowFn(t);
+                const canWithdrawRow =
+                  (t.status === '待审' || t.status === '驳回') &&
+                  (user.role === 'admin' ||
+                    (user.role === 'engineer' &&
+                      Number(t.engineer_id) === Number(user.engineerId)));
+                return (
+                <tr key={t.id} className={t.status === '待审' ? 'bg-amber-50/30' : ''}>
+                  <td className="px-3 py-2.5">
+                    <div className="font-mono font-semibold">{t.timesheet_code}</div>
+                    <div className="text-slate-500">
+                      {t.work_date} ({t.week_code})
+                    </div>
+                  </td>
+                  <td className="px-3 py-2.5 font-medium text-slate-900">
+                    {t.engineer_name}
+                  </td>
+                  <td className="px-3 py-2.5">
+                    <div className="font-medium text-slate-800">
+                      {t.project_name || '非项目工时'}
+                    </div>
+                    <div className="text-slate-500">{t.work_category}</div>
+                    {!t.project_id && t.week_non_project_reserved !== undefined && (
+                      <div className="text-[11px] text-sky-700 mt-0.5">
+                        周预留 {t.week_non_project_reserved}h · 累计 {t.week_non_project_used}h
+                        （过{t.week_non_project_approved}/待{t.week_non_project_pending}）
+                        {t.week_non_project_exceed > 0 ? (
+                          <span className="text-amber-700 font-medium">
+                            {' '}
+                            · 超额 {t.week_non_project_exceed}h
+                          </span>
+                        ) : null}
+                      </div>
+                    )}
+                  </td>
+                  <td className="px-3 py-2.5 font-semibold text-indigo-700 tabular-nums">
+                    {t.hours} h
+                  </td>
+                  <td className="px-3 py-2.5 max-w-xs text-slate-600">{t.work_content}</td>
+                  <td className="px-3 py-2.5">
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                        t.status === '通过'
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : t.status === '驳回'
+                          ? 'bg-rose-100 text-rose-700'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {t.status}
+                    </span>
+                    {t.status === '待审' && (
+                      <span className="ml-1.5 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px]">
+                        {t.project_id ? '待项目 PM 审核' : '待调度/管理员审核'}
+                      </span>
+                    )}
+                    {t.approval_trigger_reason && (
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        {t.approval_trigger_reason}
+                      </div>
+                    )}
+                    {t.approver_name && (
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        审批：{t.approver_name}
+                      </div>
+                    )}
+                    {t.reject_reason && (
+                      <div className="text-rose-600 mt-0.5">{t.reject_reason}</div>
+                    )}
+                  </td>
+                  <td className="px-3 py-2.5 text-right space-x-1.5 whitespace-nowrap">
+                    {canReview && (
+                      <>
+                        {(t.status === '待审' || t.status === '驳回') && canApproveRow && (
+                          <button
+                            onClick={() => handleEditHours(t)}
+                            className="inline-flex items-center gap-0.5 px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded cursor-pointer"
+                            title="更正工时"
+                          >
+                            <Edit3 className="w-3 h-3" /> 改工时
+                          </button>
+                        )}
+                        {(t.status === '待审' || t.status === '驳回') && canApproveRow && (
+                          <button
+                            onClick={() => handleReview(t.id, '通过')}
+                            className="inline-flex items-center gap-0.5 px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3 h-3" /> 通过
+                          </button>
+                        )}
+                        {t.status === '待审' && canApproveRow && (
+                          <button
+                            onClick={() => handleReview(t.id, '驳回')}
+                            className="inline-flex items-center gap-0.5 px-2 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded cursor-pointer"
+                          >
+                            <XCircle className="w-3 h-3" /> 驳回
+                          </button>
+                        )}
+                      </>
+                    )}
+                    {canWithdrawRow && (
+                      <button
+                        onClick={() => handleWithdrawTimesheet(t)}
+                        className="inline-flex items-center gap-0.5 px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded cursor-pointer"
+                        title="撤回未通过的报工单"
+                      >
+                        <Trash2 className="w-3 h-3" /> 撤回
+                      </button>
+                    )}
+                  </td>
+                </tr>
+                );
+              })}
+              {pagedTs.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="px-3 py-8 text-center text-slate-400">
+                    暂无匹配的报工记录
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+        {filteredTs.length > TS_PAGE_SIZE && (
+          <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-slate-100 text-xs">
+            <button
+              type="button"
+              disabled={safePage === 0}
+              onClick={() => setTsPage(Math.max(0, safePage - 1))}
+              className="px-3 py-1 bg-white border border-slate-300 rounded disabled:opacity-40 cursor-pointer"
+            >
+              上一页
+            </button>
+            <span className="text-slate-600 tabular-nums">
+              第 {safePage + 1} / {maxPage + 1} 页
+            </span>
+            <button
+              type="button"
+              disabled={safePage >= maxPage}
+              onClick={() => setTsPage(safePage + 1)}
+              className="px-3 py-1 bg-white border border-slate-300 rounded disabled:opacity-40 cursor-pointer"
+            >
+              下一页
+            </button>
+          </div>
+        )}
+      </div>
+        );
+      })()}
+
+      {/* 项目内批量代报弹窗 */}
+      {showBatchModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-6 space-y-4 text-sm">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <h3 className="font-semibold text-slate-900">
+                项目内批量代报（{weekCode} · 仅限本项目在组且已派工成员）
+              </h3>
+              <button
+                onClick={() => setShowBatchModal(false)}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleBatchSubmit} className="space-y-4">
+              <div className="grid grid-cols-2 gap-3 text-xs">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">选择项目</label>
+                  <select
+                    value={batchProjectId}
+                    onChange={(e) => loadBatchDispatches(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  >
+                    <option value="">请选择项目...</option>
+                    {projects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.team_code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">统一报工日期</label>
+                  <input
+                    type="date"
+                    value={batchWorkDate}
+                    onChange={(e) => setBatchWorkDate(e.target.value)}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div className="border border-slate-200 rounded-xl overflow-hidden">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                    <tr>
+                      <th className="px-3 py-2">选</th>
+                      <th className="px-3 py-2">工程师 / 派工单</th>
+                      <th className="px-3 py-2">剩余可报</th>
+                      <th className="px-3 py-2">代报工时(h)</th>
+                      <th className="px-3 py-2">工作内容</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {batchRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="px-3 py-6 text-center text-slate-400">
+                          该项目在 {weekCode} 暂无剩余可报派工单
+                        </td>
+                      </tr>
+                    ) : (
+                      batchRows.map((row, idx) => (
+                        <tr key={row.dispatchId}>
+                          <td className="px-3 py-2">
+                            <input
+                              type="checkbox"
+                              checked={row.checked}
+                              onChange={(e) => {
+                                const next = [...batchRows];
+                                next[idx] = { ...row, checked: e.target.checked };
+                                setBatchRows(next);
+                              }}
+                            />
+                          </td>
+                          <td className="px-3 py-2">
+                            <div className="font-medium text-slate-900">{row.engineerName}</div>
+                            <div className="text-slate-500 font-mono">{row.dispatchCode}</div>
+                          </td>
+                          <td className="px-3 py-2 tabular-nums">{row.remainingHours}h</td>
+                          <td className="px-3 py-2">
+                            <input
+                              type="number"
+                              step="1"
+                              min="1"
+                              max="24"
+                              value={row.hours}
+                              onChange={(e) => {
+                                const next = [...batchRows];
+                                next[idx] = { ...row, hours: Number(e.target.value) };
+                                setBatchRows(next);
+                              }}
+                              className="w-20 px-2 py-1 border border-slate-300 rounded"
+                            />
+                          </td>
+                          <td className="px-3 py-2">
+                            <input
+                              value={row.workContent}
+                              onChange={(e) => {
+                                const next = [...batchRows];
+                                next[idx] = { ...row, workContent: e.target.value };
+                                setBatchRows(next);
+                              }}
+                              className="w-full px-2 py-1 border border-slate-300 rounded"
+                            />
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowBatchModal(false)}
+                  className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg cursor-pointer"
+                >
+                  批量提交并直接通过（免审批）
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 工程师申请周六 / 周日加班弹窗（路由所属项目 PM 审批） */}
+      {showOvertimeModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg p-6 space-y-4 text-sm">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <h3 className="font-semibold text-slate-900">
+                申请周六 / 周日加班（{weekCode} · 由所选项目 PM 审批）
+              </h3>
+              <button
+                onClick={() => setShowOvertimeModal(false)}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSubmitOvertime} className="space-y-3 text-xs">
+              <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">周六加班工时 (h)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="8"
+                    step="0.5"
+                    value={overtimeForm.satOvertimeHours}
+                    onChange={(e) =>
+                      setOvertimeForm({ ...overtimeForm, satOvertimeHours: Number(e.target.value) })
+                    }
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">所属项目（路由 PM）</label>
+                  <select
+                    value={overtimeForm.satProjectId}
+                    onChange={(e) =>
+                      setOvertimeForm({ ...overtimeForm, satProjectId: e.target.value })
+                    }
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="">请选择在组项目...</option>
+                    {activeProjects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.pm_name || 'PM'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="col-span-2">
+                  <label className="block font-medium text-slate-700 mb-1">周六加班事由</label>
+                  <input
+                    value={overtimeForm.satOvertimeReason}
+                    onChange={(e) =>
+                      setOvertimeForm({ ...overtimeForm, satOvertimeReason: e.target.value })
+                    }
+                    placeholder="填写加班任务说明"
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">周日例外加班工时 (h)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="8"
+                    step="0.5"
+                    value={overtimeForm.sunOvertimeHours}
+                    onChange={(e) =>
+                      setOvertimeForm({ ...overtimeForm, sunOvertimeHours: Number(e.target.value) })
+                    }
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">所属项目（路由 PM）</label>
+                  <select
+                    value={overtimeForm.sunProjectId}
+                    onChange={(e) =>
+                      setOvertimeForm({ ...overtimeForm, sunProjectId: e.target.value })
+                    }
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="">请选择在组项目...</option>
+                    {activeProjects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.pm_name || 'PM'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="col-span-2">
+                  <label className="block font-medium text-slate-700 mb-1">周日加班事由</label>
+                  <input
+                    value={overtimeForm.sunOvertimeReason}
+                    onChange={(e) =>
+                      setOvertimeForm({ ...overtimeForm, sunOvertimeReason: e.target.value })
+                    }
+                    placeholder="填写例外加班任务说明"
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowOvertimeModal(false)}
+                  className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white font-medium rounded-lg cursor-pointer"
+                >
+                  提交加班申请
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      <ActionDialog config={dialogConfig} onClose={() => setDialogConfig(null)} />
+    </div>
+  );
+};

@@ -1,0 +1,1156 @@
+import React, { useEffect, useState } from 'react';
+import { Plus, Search, UserCheck, AlertTriangle, X, FileText, Download, Upload } from 'lucide-react';
+import { apiFetch, downloadCsv, fmtMoney, fmtPct, readCsvFileWithEncoding, type CurrentUser } from '../api';
+import {
+  JOB_ROLES,
+  EXP_LEVELS,
+  ENGINEER_STATUSES,
+  SKILL_TAG_OPTIONS,
+  DEFAULT_LEVEL_CONFIG,
+  getLocalDateStr,
+  type ExpLevel,
+} from '../shared/domain';
+
+interface EngineersPageProps {
+  user: CurrentUser;
+}
+
+export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
+  const [engineers, setEngineers] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState('');
+  const [typeFilter, setTypeFilter] = useState<'ALL' | 'CORE' | 'FLOAT'>('ALL');
+  const [roleFilter, setRoleFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [engPage, setEngPage] = useState(0);
+  const [showModal, setShowModal] = useState(false);
+  const [editing, setEditing] = useState<any>(null);
+  const [dossier, setDossier] = useState<any>(null);
+  const [errMsg, setErrMsg] = useState('');
+  const [businessLines, setBusinessLines] = useState<any[]>([]);
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [autoCreateAccount, setAutoCreateAccount] = useState(user.role !== 'engineer');
+  const [importCsvText, setImportCsvText] = useState('');
+  const [importFileName, setImportFileName] = useState('');
+  const [importResult, setImportResult] = useState<any>(null);
+
+  const [form, setForm] = useState({
+    engineerCode: '',
+    name: '',
+    jobRole: '机械',
+    expLevel: '中级' as ExpLevel,
+    resourceType: 'FLOAT' as 'CORE' | 'FLOAT',
+    homeBusiness: '',
+    coreWarningThreshold: 0.3,
+    skillTags: ['非标机械'] as string[],
+    standardRate: 350,
+    status: '在岗',
+    hireDate: getLocalDateStr(),
+    contact: '',
+    notes: '',
+    createAccount: true,
+    accountUsername: '',
+    accountPassword: '',
+  });
+
+  const canCreate = user.role !== 'engineer';
+  const canEdit = user.role === 'admin' || user.role === 'dispatcher' || user.role === 'hr';
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const [res, blRes] = await Promise.all([
+        apiFetch('/api/engineers'),
+        apiFetch('/api/business-lines?activeOnly=1'),
+      ]);
+      setEngineers(res.engineers || []);
+      setBusinessLines(blRes.businessLines || []);
+      if (user.role === 'engineer' && user.engineerId) {
+        const dRes = await apiFetch(`/api/engineers/${user.engineerId}/dossier`);
+        setDossier(dRes);
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  const openCreate = () => {
+    setEditing(null);
+    setErrMsg('');
+    setForm({
+      engineerCode: '',
+      name: '',
+      jobRole: '机械',
+      expLevel: '中级',
+      resourceType: 'FLOAT',
+      homeBusiness: '',
+      coreWarningThreshold: 0.3,
+      skillTags: [],
+      standardRate: DEFAULT_LEVEL_CONFIG['中级'].benchmarkRate,
+      status: '在岗',
+      hireDate: getLocalDateStr(),
+      contact: '',
+      notes: '',
+      createAccount: true,
+      accountUsername: '',
+      accountPassword: '',
+    });
+    setShowModal(true);
+  };
+
+  const openEdit = (eng: any) => {
+    setEditing(eng);
+    setErrMsg('');
+    setForm({
+      engineerCode: eng.engineer_code || '',
+      name: eng.name,
+      jobRole: eng.job_role,
+      expLevel: eng.exp_level,
+      resourceType: eng.resource_type,
+      homeBusiness: eng.home_business || '',
+      coreWarningThreshold: eng.core_warning_threshold ?? 0.3,
+      skillTags: eng.skill_tags || [],
+      standardRate: eng.standard_rate,
+      status: eng.status,
+      hireDate: eng.hire_date,
+      contact: eng.contact || '',
+      notes: eng.notes || '',
+      createAccount: false,
+      accountUsername: '',
+      accountPassword: '',
+    });
+    setShowModal(true);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrMsg('');
+    try {
+      if (editing) {
+        await apiFetch(`/api/engineers/${editing.id}`, {
+          method: 'PUT',
+          body: JSON.stringify(form),
+        });
+      } else {
+        await apiFetch('/api/engineers', {
+          method: 'POST',
+          body: JSON.stringify(form),
+        });
+      }
+      setShowModal(false);
+      await load();
+    } catch (err: any) {
+      setErrMsg(err?.message || '保存失败');
+    }
+  };
+
+  const openDossier = async (id: number) => {
+    const res = await apiFetch(`/api/engineers/${id}/dossier`);
+    setDossier(res);
+  };
+
+  const filtered = engineers.filter((e) => {
+    if (typeFilter !== 'ALL' && e.resource_type !== typeFilter) return false;
+    if (roleFilter && e.job_role !== roleFilter) return false;
+    if (statusFilter && e.status !== statusFilter) return false;
+    if (search.trim()) {
+      const q = search.trim().toLowerCase();
+      return (
+        e.name.toLowerCase().includes(q) ||
+        e.engineer_code.toLowerCase().includes(q) ||
+        (e.home_business || '').toLowerCase().includes(q) ||
+        e.job_role.toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
+  const ENG_PAGE_SIZE = 15;
+  const engMaxPage = Math.max(0, Math.ceil(filtered.length / ENG_PAGE_SIZE) - 1);
+  const engSafePage = Math.min(engPage, engMaxPage);
+  const pagedEngineers = filtered.slice(
+    engSafePage * ENG_PAGE_SIZE,
+    (engSafePage + 1) * ENG_PAGE_SIZE
+  );
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-semibold text-slate-900">
+            {user.role === 'engineer' ? '我的能力与绩效档案' : '工程师资源档案与能力画像'}
+          </h2>
+          <p className="text-sm text-slate-500 mt-0.5">
+            全员皆可调配：Core 核心资源优先保障归属业务（跨业务触发软预警），浮动资源按需灵活指派与自主认领
+          </p>
+        </div>
+        {canCreate && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() =>
+                downloadCsv('/api/engineers/import-template', 'engineers_import_template.csv')
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-medium rounded-lg cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>下载导入模板</span>
+            </button>
+            <button
+              onClick={() => {
+                setImportResult(null);
+                setImportCsvText('');
+                setImportFileName('');
+                setShowImportModal(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium rounded-lg cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>一键导入档案</span>
+            </button>
+            <button
+              onClick={openCreate}
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-lg cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>新增工程师档案</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {user.role === 'engineer' ? (
+        loading || !dossier ? (
+          <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-sm text-slate-400">
+            正在加载个人能力画像与终身交付档案...
+          </div>
+        ) : (
+          <div className="space-y-5">
+            <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+                <div>
+                  <h3 className="text-lg font-semibold text-slate-900 flex items-center gap-2">
+                    <UserCheck className="w-5 h-5 text-indigo-600" />
+                    <span>{dossier.engineer.name} · 个人能力与终身交付档案</span>
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-1">
+                    {dossier.engineer.engineer_code} · {dossier.engineer.job_role}（{dossier.engineer.exp_level}）·
+                    单价 {fmtMoney(dossier.engineer.standard_rate)}/h ·{' '}
+                    {dossier.engineer.resource_type === 'CORE'
+                      ? `Core 核心（${dossier.engineer.home_business}）`
+                      : '浮动弹性资源'} · {dossier.engineer.status}
+                  </p>
+                  <p className="text-xs text-slate-400 mt-1">
+                    入职日期：{dossier.engineer.hire_date} · 联系信息：{dossier.engineer.contact || '-'}
+                    {dossier.engineer.notes ? ` · 备注：${dossier.engineer.notes}` : ''}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {(dossier.engineer.skill_tags || []).map((tag: string) => (
+                    <span
+                      key={tag}
+                      className="text-xs px-2 py-0.5 bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-full"
+                    >
+                      {tag}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+                <div className="bg-slate-50 p-3 rounded-lg border border-slate-200">
+                  <div className="text-[11px] text-slate-500">累计有效工时</div>
+                  <div className="text-base font-bold text-slate-900 mt-0.5 tabular-nums">
+                    {dossier.engineer.effectiveHoursTotal} h
+                  </div>
+                </div>
+                <div className="bg-slate-50 p-3 rounded-lg border border-slate-200">
+                  <div className="text-[11px] text-slate-500">D3 准时率</div>
+                  <div className="text-base font-bold text-emerald-600 mt-0.5 tabular-nums">
+                    {dossier.engineer.d3AchievementRate === null || dossier.engineer.d3AchievementRate === undefined
+                      ? '-'
+                      : fmtPct(dossier.engineer.d3AchievementRate)}
+                  </div>
+                </div>
+                <div className="bg-slate-50 p-3 rounded-lg border border-slate-200">
+                  <div className="text-[11px] text-slate-500">近3月盈亏</div>
+                  <div className="text-base font-bold text-indigo-600 mt-0.5 tabular-nums">
+                    {fmtMoney(dossier.engineer.recentThreeMonthProfit)}
+                  </div>
+                </div>
+                <div className="bg-slate-50 p-3 rounded-lg border border-slate-200">
+                  <div className="text-[11px] text-slate-500">DCN 质量成本</div>
+                  <div className="text-base font-bold text-rose-600 mt-0.5 tabular-nums">
+                    {fmtMoney(dossier.engineer.dcnTotalCost)}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-3">
+                <h4 className="text-sm font-semibold text-slate-800">
+                  参与项目履历 ({dossier.projects.length})
+                </h4>
+                {dossier.projects.length === 0 ? (
+                  <div className="text-xs text-slate-400">暂无参与项目记录</div>
+                ) : (
+                  <div className="space-y-2">
+                    {dossier.projects.map((p: any) => (
+                      <div
+                        key={p.id}
+                        className="flex items-center justify-between p-3 bg-slate-50 rounded-lg border border-slate-200 text-xs"
+                      >
+                        <div>
+                          <div className="font-medium text-slate-900">
+                            {p.project_name}（{p.project_category}）
+                          </div>
+                          <div className="text-slate-500 mt-0.5">
+                            组内角色：{p.member_role} · 承担岗位：{p.assigned_job_role} · 状态：{p.member_status}
+                          </div>
+                        </div>
+                        <span className="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700 shrink-0">
+                          {p.current_stage}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-3">
+                <h4 className="text-sm font-semibold text-slate-800">
+                  月度结算记录 ({dossier.settlements.length})
+                </h4>
+                {dossier.settlements.length === 0 ? (
+                  <div className="text-xs text-slate-400">暂无月度结算记录</div>
+                ) : (
+                  <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-slate-50 border-b border-slate-200">
+                        <tr>
+                          <th className="px-3 py-2">月份</th>
+                          <th className="px-3 py-2">有效/考勤</th>
+                          <th className="px-3 py-2">利用率</th>
+                          <th className="px-3 py-2">月度盈亏</th>
+                          <th className="px-3 py-2">等级</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {dossier.settlements.map((s: any) => (
+                          <tr key={s.id}>
+                            <td className="px-3 py-2 font-mono">{s.month_code}</td>
+                            <td className="px-3 py-2 tabular-nums">
+                              {s.effective_project_hours} / {s.attendance_available_hours}h
+                            </td>
+                            <td className="px-3 py-2 tabular-nums">{fmtPct(s.utilization_rate)}</td>
+                            <td
+                              className={`px-3 py-2 font-semibold tabular-nums ${
+                                s.monthly_profit >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                              }`}
+                            >
+                              {fmtMoney(s.monthly_profit)}
+                            </td>
+                            <td className="px-3 py-2 font-bold">{s.grade}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-3">
+              <h4 className="text-sm font-semibold text-slate-800">
+                投诉、LOP 与 DCN 质量归档 ({dossier.qualityRecords.length})
+              </h4>
+              {dossier.qualityRecords.length === 0 ? (
+                <div className="text-xs text-slate-400">暂无质量异常记录</div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {dossier.qualityRecords.map((q: any) => (
+                    <div key={q.id} className="p-3 bg-rose-50/50 border border-rose-200 rounded-lg text-xs">
+                      <div className="flex justify-between font-medium text-rose-900">
+                        <span>
+                          [{q.record_type}] {q.project_name}
+                        </span>
+                        <span>{q.occur_date}</span>
+                      </div>
+                      <p className="text-slate-700 mt-1">{q.description}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )
+      ) : (
+      <>
+      <div className="flex flex-wrap items-center gap-3 bg-white p-3.5 rounded-xl border border-slate-200">
+          <div className="relative flex-1 min-w-[200px]">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setEngPage(0);
+              }}
+              placeholder="搜索姓名、编号、岗位或归属业务..."
+              className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+            />
+          </div>
+          <select
+            value={roleFilter}
+            onChange={(e) => {
+              setRoleFilter(e.target.value);
+              setEngPage(0);
+            }}
+            className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+          >
+            <option value="">全部岗位</option>
+            {JOB_ROLES.map((r) => (
+              <option key={r} value={r}>{r}</option>
+            ))}
+          </select>
+          <select
+            value={statusFilter}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              setEngPage(0);
+            }}
+            className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+          >
+            <option value="">全部状态</option>
+            {ENGINEER_STATUSES.map((s) => (
+              <option key={s} value={s}>{s}</option>
+            ))}
+          </select>
+          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg text-xs font-medium">
+            {(['ALL', 'CORE', 'FLOAT'] as const).map((t) => (
+              <button
+                key={t}
+                onClick={() => {
+                  setTypeFilter(t);
+                  setEngPage(0);
+                }}
+                className={`px-3 py-1.5 rounded-md cursor-pointer ${
+                  typeFilter === t
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {t === 'ALL' ? '全部人员' : t === 'CORE' ? 'Core 核心资源' : '浮动弹性资源'}
+              </button>
+            ))}
+          </div>
+        </div>
+
+      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
+        <table className="w-full text-sm text-left">
+          <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+            <tr>
+              <th className="px-4 py-3 font-medium">编号 / 姓名</th>
+              <th className="px-4 py-3 font-medium">资源属性 / 归属业务</th>
+              <th className="px-4 py-3 font-medium">岗位 / 等级</th>
+              <th className="px-4 py-3 font-medium">个人标准单价</th>
+              <th className="px-4 py-3 font-medium">在手项目</th>
+              <th className="px-4 py-3 font-medium">近3月盈亏 / 利用率</th>
+              <th className="px-4 py-3 font-medium">质量与D3回写</th>
+              <th className="px-4 py-3 font-medium text-right">操作</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {loading ? (
+              <tr>
+                <td colSpan={8} className="px-4 py-8 text-center text-slate-400">
+                  加载中...
+                </td>
+              </tr>
+            ) : pagedEngineers.length === 0 ? (
+              <tr>
+                <td colSpan={8} className="px-4 py-8 text-center text-slate-400">
+                  暂无匹配的工程师档案
+                </td>
+              </tr>
+            ) : (
+              pagedEngineers.map((e) => (
+                <tr key={e.id} className="hover:bg-slate-50/70">
+                  <td className="px-4 py-3">
+                    <div className="font-medium text-slate-900">{e.name}</div>
+                    <div className="text-xs text-slate-500 font-mono">{e.engineer_code}</div>
+                  </td>
+                  <td className="px-4 py-3">
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-xs font-medium ${
+                          e.resource_type === 'CORE'
+                            ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                            : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        }`}
+                      >
+                        {e.resource_type === 'CORE' ? 'Core 核心' : '浮动资源'}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-xs bg-slate-100 text-slate-600">
+                        {e.status}
+                      </span>
+                    </div>
+                    {e.home_business && (
+                      <div className="text-xs text-slate-500 mt-1">
+                        归属：{e.home_business}
+                        {e.isCoreCrossOverWarning && (
+                          <span className="ml-1.5 inline-flex items-center gap-0.5 text-rose-600 font-medium">
+                            <AlertTriangle className="w-3 h-3" /> 越界 {fmtPct(e.nonHomeRatio)}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </td>
+                  <td className="px-4 py-3">
+                    <div className="text-slate-800">
+                      {e.job_role} · {e.exp_level}
+                    </div>
+                    <div className="flex flex-wrap gap-1 mt-1">
+                      {(e.skill_tags || []).slice(0, 3).map((tag: string) => (
+                        <span
+                          key={tag}
+                          className="text-[11px] px-1.5 py-0.5 bg-slate-100 text-slate-600 rounded"
+                        >
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                  </td>
+                  <td className="px-4 py-3 font-medium tabular-nums">
+                    {fmtMoney(e.standard_rate)}/h
+                  </td>
+                  <td className="px-4 py-3 text-xs">
+                    {(e.activeProjects || []).length === 0 ? (
+                      <span className="text-slate-400">待派空闲</span>
+                    ) : (
+                      <div className="space-y-0.5">
+                        {e.activeProjects.map((p: any) => (
+                          <div key={p.project_id} className="text-slate-700 truncate max-w-[160px]">
+                            • {p.project_name}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 tabular-nums">
+                    <div
+                      className={`font-semibold ${
+                        e.recentThreeMonthProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                      }`}
+                    >
+                      {fmtMoney(e.recentThreeMonthProfit)}
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      利用率 {fmtPct(e.avgUtilization)}
+                    </div>
+                  </td>
+                  <td className="px-4 py-3 text-xs text-slate-600">
+                    <div>
+                      D3达成 {e.d3AchievementRate === null || e.d3AchievementRate === undefined ? '-' : fmtPct(e.d3AchievementRate)} · 投诉 {e.complaintCount}
+                    </div>
+                    <div className="text-slate-400">
+                      LOP {e.repeatLopCount + e.lowLopCount} · DCN {e.dcnCount} · 返工 {e.reworkCount ?? 0} · 偏差 {e.avgDeliveryDeviationDays ?? 0}天
+                    </div>
+                  </td>
+                  <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
+                    <button
+                      onClick={() => openDossier(e.id)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-md cursor-pointer"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      能力履历
+                    </button>
+                    {canEdit && (
+                      <button
+                        onClick={() => openEdit(e)}
+                        className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md cursor-pointer"
+                      >
+                        编辑
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+        {filtered.length > ENG_PAGE_SIZE && (
+          <div className="flex items-center justify-between px-4 py-3 border-t border-slate-100 text-xs">
+            <span className="text-slate-500">共 {filtered.length} 名工程师</span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={engSafePage === 0}
+                onClick={() => setEngPage(Math.max(0, engSafePage - 1))}
+                className="px-3 py-1 bg-white border border-slate-300 rounded disabled:opacity-40 cursor-pointer"
+              >
+                上一页
+              </button>
+              <span className="text-slate-600 tabular-nums">
+                第 {engSafePage + 1} / {engMaxPage + 1} 页
+              </span>
+              <button
+                type="button"
+                disabled={engSafePage >= engMaxPage}
+                onClick={() => setEngPage(engSafePage + 1)}
+                className="px-3 py-1 bg-white border border-slate-300 rounded disabled:opacity-40 cursor-pointer"
+              >
+                下一页
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+      </>
+      )}
+
+      {/* 新增/编辑弹窗 */}
+      {showModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+              <h3 className="text-base font-semibold text-slate-900">
+                {editing ? `编辑工程师档案 · ${editing.name}` : '新增工程师资源档案'}
+              </h3>
+              <button onClick={() => setShowModal(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSave} className="p-6 space-y-4 text-sm">
+              {errMsg && (
+                <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-lg text-xs">
+                  {errMsg}
+                </div>
+              )}
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    工程师编号（留空自动生成）
+                  </label>
+                  <input
+                    value={form.engineerCode}
+                    disabled={Boolean(editing)}
+                    onChange={(e) => setForm({ ...form, engineerCode: e.target.value })}
+                    placeholder="如 ENG-009（留空自动编号）"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg disabled:bg-slate-100 disabled:text-slate-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">姓名 *</label>
+                  <input
+                    required
+                    value={form.name}
+                    onChange={(e) => setForm({ ...form, name: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">当前状态</label>
+                  <select
+                    value={form.status}
+                    onChange={(e) => setForm({ ...form, status: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  >
+                    {ENGINEER_STATUSES.map((s) => (
+                      <option key={s} value={s}>{s}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">入职日期 *</label>
+                  <input
+                    type="date"
+                    required
+                    value={form.hireDate}
+                    onChange={(e) => setForm({ ...form, hireDate: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">主岗位 *</label>
+                  <select
+                    value={form.jobRole}
+                    onChange={(e) => setForm({ ...form, jobRole: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  >
+                    {JOB_ROLES.map((r) => (
+                      <option key={r} value={r}>{r}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">经验等级 *</label>
+                  <select
+                    value={form.expLevel}
+                    onChange={(e) => {
+                      const lvl = e.target.value as ExpLevel;
+                      setForm({
+                        ...form,
+                        expLevel: lvl,
+                        standardRate: DEFAULT_LEVEL_CONFIG[lvl].benchmarkRate,
+                      });
+                    }}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  >
+                    {EXP_LEVELS.map((l) => (
+                      <option key={l} value={l}>{l}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">资源类型 *</label>
+                  <select
+                    value={form.resourceType}
+                    onChange={(e) =>
+                      setForm({ ...form, resourceType: e.target.value as 'CORE' | 'FLOAT' })
+                    }
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  >
+                    <option value="CORE">Core 核心资源（定向）</option>
+                    <option value="FLOAT">浮动资源（弹性）</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    个人标准工时单价 (元/h) *
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    value={form.standardRate}
+                    onChange={(e) => setForm({ ...form, standardRate: Number(e.target.value) })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              {form.resourceType === 'CORE' && (
+                <div className="grid grid-cols-2 gap-4 bg-indigo-50/60 p-3 rounded-lg border border-indigo-100">
+                  <div>
+                    <label className="block text-xs font-medium text-indigo-900 mb-1">
+                      归属业务 / 核心客户 *
+                    </label>
+                    <select
+                      required
+                      value={form.homeBusiness}
+                      onChange={(e) => setForm({ ...form, homeBusiness: e.target.value })}
+                      className="w-full px-3 py-2 border border-indigo-200 rounded-lg bg-white"
+                    >
+                      <option value="">请选择业务线...</option>
+                      {businessLines.map((b) => (
+                        <option key={b.id} value={b.name}>
+                          {b.name}
+                        </option>
+                      ))}
+                      {form.homeBusiness &&
+                        !businessLines.some((b) => b.name === form.homeBusiness) && (
+                          <option value={form.homeBusiness}>{form.homeBusiness}</option>
+                        )}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-indigo-900 mb-1">
+                      越界预警阈值（默认 0.30）
+                    </label>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="0.1"
+                      max="1"
+                      value={form.coreWarningThreshold}
+                      onChange={(e) =>
+                        setForm({ ...form, coreWarningThreshold: Number(e.target.value) })
+                      }
+                      className="w-full px-3 py-2 border border-indigo-200 rounded-lg bg-white"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">技能标签</label>
+                <div className="flex flex-wrap gap-1.5">
+                  {SKILL_TAG_OPTIONS.map((tag) => {
+                    const active = form.skillTags.includes(tag);
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() =>
+                          setForm({
+                            ...form,
+                            skillTags: active
+                              ? form.skillTags.filter((t) => t !== tag)
+                              : [...form.skillTags, tag],
+                          })
+                        }
+                        className={`px-2.5 py-1 rounded-full text-xs border cursor-pointer ${
+                          active
+                            ? 'bg-indigo-600 text-white border-indigo-600'
+                            : 'bg-white text-slate-600 border-slate-300'
+                        }`}
+                      >
+                        {tag}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">联系信息</label>
+                  <input
+                    value={form.contact}
+                    onChange={(e) => setForm({ ...form, contact: e.target.value })}
+                    placeholder="手机号 / 企业微信 / 邮箱"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">备注</label>
+                  <textarea
+                    rows={2}
+                    value={form.notes}
+                    onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                    placeholder="专长说明、出差限制或其他补充信息"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                </div>
+                {!editing && (
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
+                    <label className="flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={form.createAccount}
+                        onChange={(e) => setForm({ ...form, createAccount: e.target.checked })}
+                      />
+                      <span>同步新建工程师登录账号（角色固定为「工程师」）</span>
+                    </label>
+                    {form.createAccount && (
+                      <div className="grid grid-cols-2 gap-2.5 text-xs">
+                        <div>
+                          <label className="block text-slate-600 mb-1">
+                            登录用户名（留空取编号小写）
+                          </label>
+                          <input
+                            value={form.accountUsername}
+                            onChange={(e) =>
+                              setForm({ ...form, accountUsername: e.target.value })
+                            }
+                            placeholder="如 eng_zhang"
+                            className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-slate-600 mb-1">
+                            初始密码（留空默认 Erp@2026）
+                          </label>
+                          <input
+                            type="password"
+                            minLength={6}
+                            value={form.accountPassword}
+                            onChange={(e) =>
+                              setForm({ ...form, accountPassword: e.target.value })
+                            }
+                            placeholder="至少 6 位"
+                            className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowModal(false)}
+                  className="px-4 py-2 text-sm text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 text-sm font-medium bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg cursor-pointer"
+                >
+                  保存档案
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 能力画像与终身履历抽屉 */}
+      {user.role !== 'engineer' && dossier && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex justify-end">
+          <div className="bg-white w-full max-w-2xl h-full overflow-y-auto shadow-2xl p-6 space-y-6">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-4">
+              <div>
+                <h3 className="text-lg font-semibold text-slate-900 flex items-center gap-2">
+                  <UserCheck className="w-5 h-5 text-indigo-600" />
+                  <span>
+                    {dossier.engineer.name} · 个人能力与终身交付档案
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  {dossier.engineer.engineer_code} · {dossier.engineer.job_role}（
+                  {dossier.engineer.exp_level}） · 单价 {fmtMoney(dossier.engineer.standard_rate)}/h
+                </p>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  入职日期：{dossier.engineer.hire_date} · 联系信息：{dossier.engineer.contact || '-'}
+                  {dossier.engineer.notes ? ` · 备注：${dossier.engineer.notes}` : ''}
+                </p>
+              </div>
+              <button
+                onClick={() => setDossier(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-4 gap-3 text-center">
+              <div className="bg-slate-50 p-3 rounded-lg border border-slate-200">
+                <div className="text-[11px] text-slate-500">累计有效工时</div>
+                <div className="text-base font-bold text-slate-900 mt-0.5">
+                  {dossier.engineer.effectiveHoursTotal} h
+                </div>
+              </div>
+              <div className="bg-slate-50 p-3 rounded-lg border border-slate-200">
+                <div className="text-[11px] text-slate-500">D3 准时率</div>
+                <div className="text-base font-bold text-emerald-600 mt-0.5">
+                  {dossier.engineer.d3AchievementRate === null || dossier.engineer.d3AchievementRate === undefined ? '-' : fmtPct(dossier.engineer.d3AchievementRate)}
+                </div>
+              </div>
+              <div className="bg-slate-50 p-3 rounded-lg border border-slate-200">
+                <div className="text-[11px] text-slate-500">近3月盈亏</div>
+                <div className="text-base font-bold text-indigo-600 mt-0.5">
+                  {fmtMoney(dossier.engineer.recentThreeMonthProfit)}
+                </div>
+              </div>
+              <div className="bg-slate-50 p-3 rounded-lg border border-slate-200">
+                <div className="text-[11px] text-slate-500">DCN 质量成本</div>
+                <div className="text-base font-bold text-rose-600 mt-0.5">
+                  {fmtMoney(dossier.engineer.dcnTotalCost)}
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <h4 className="text-sm font-semibold text-slate-800 mb-2">参与项目履历</h4>
+              <div className="space-y-2">
+                {dossier.projects.map((p: any) => (
+                  <div
+                    key={p.id}
+                    className="flex items-center justify-between p-3 bg-slate-50 rounded-lg border border-slate-200 text-xs"
+                  >
+                    <div>
+                      <div className="font-medium text-slate-900">
+                        {p.project_name}（{p.project_category}）
+                      </div>
+                      <div className="text-slate-500 mt-0.5">
+                        组内角色：{p.member_role} · 承担岗位：{p.assigned_job_role} · 状态：{p.member_status}
+                      </div>
+                    </div>
+                    <span className="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700">
+                      {p.current_stage}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <h4 className="text-sm font-semibold text-slate-800 mb-2">月度结算记录</h4>
+              <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-50 border-b border-slate-200">
+                    <tr>
+                      <th className="px-3 py-2">月份</th>
+                      <th className="px-3 py-2">有效/考勤</th>
+                      <th className="px-3 py-2">利用率</th>
+                      <th className="px-3 py-2">月度盈亏</th>
+                      <th className="px-3 py-2">等级</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {dossier.settlements.map((s: any) => (
+                      <tr key={s.id}>
+                        <td className="px-3 py-2 font-mono">{s.month_code}</td>
+                        <td className="px-3 py-2">
+                          {s.effective_project_hours} / {s.attendance_available_hours}h
+                        </td>
+                        <td className="px-3 py-2">{fmtPct(s.utilization_rate)}</td>
+                        <td
+                          className={`px-3 py-2 font-semibold ${
+                            s.monthly_profit >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                          }`}
+                        >
+                          {fmtMoney(s.monthly_profit)}
+                        </td>
+                        <td className="px-3 py-2 font-bold">{s.grade}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div>
+              <h4 className="text-sm font-semibold text-slate-800 mb-2">
+                投诉、LOP 与 DCN 质量归档 ({dossier.qualityRecords.length})
+              </h4>
+              {dossier.qualityRecords.length === 0 ? (
+                <div className="text-xs text-slate-400">暂无质量异常记录</div>
+              ) : (
+                <div className="space-y-2">
+                  {dossier.qualityRecords.map((q: any) => (
+                    <div key={q.id} className="p-3 bg-rose-50/50 border border-rose-200 rounded-lg text-xs">
+                      <div className="flex justify-between font-medium text-rose-900">
+                        <span>
+                          [{q.record_type}] {q.project_name}
+                        </span>
+                        <span>{q.occur_date}</span>
+                      </div>
+                      <p className="text-slate-700 mt-1">{q.description}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 一键导入工程师档案弹窗 */}
+      {showImportModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+              <h3 className="text-base font-semibold text-slate-900">
+                一键导入工程师资源档案（CSV）
+              </h3>
+              <button
+                onClick={() => setShowImportModal(false)}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-6 space-y-4 text-xs">
+              <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 text-slate-600 leading-relaxed">
+                1. 请先点击顶部 <strong>「下载导入模板」</strong>，用 Excel 填好后保存为 CSV（UTF-8）格式上传。<br />
+                2. <strong>工程师编号</strong> 已存在时自动更新档案；新编号或留空时自动新增入库。
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1.5">选择 CSV 文件 *</label>
+                <input
+                  type="file"
+                  accept=".csv"
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    if (!f) return;
+                    setImportFileName(f.name);
+                    setImportCsvText(await readCsvFileWithEncoding(f));
+                  }}
+                  className="w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-indigo-50 file:text-indigo-700 file:font-medium hover:file:bg-indigo-100 cursor-pointer"
+                />
+                {importFileName && (
+                  <p className="text-[11px] text-emerald-700 mt-1">已载入文件：{importFileName}</p>
+                )}
+              </div>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoCreateAccount}
+                  onChange={(e) => setAutoCreateAccount(e.target.checked)}
+                />
+                <span className="text-slate-700">
+                  同步为新工程师自动创建默认登录账号（用户名取编号小写，初始密码 <code className="font-mono">Erp@2026</code>，角色固定为工程师）
+                </span>
+              </label>
+              {user.role === 'pm' && (
+                <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-[11px]">
+                  项目经理仅支持批量新增工程师档案及同步建号；CSV 中已存在的工程师编号将自动跳过，不覆盖原档案。
+                </div>
+              )}
+
+              {importResult && (
+                <div
+                  className={`p-3 rounded-lg border ${
+                    importResult.error
+                      ? 'bg-rose-50 border-rose-200 text-rose-700'
+                      : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  }`}
+                >
+                  {importResult.error ? (
+                    <div>{importResult.error}</div>
+                  ) : (
+                    <div className="space-y-1">
+                      <div className="font-semibold">
+                        导入完成：新增 {importResult.inserted} 人、更新 {importResult.updated} 人、自动开户{' '}
+                        {importResult.accountsCreated} 个
+                      </div>
+                      {importResult.errors?.length > 0 && (
+                        <div className="text-amber-800 mt-1">
+                          跳过异常行：
+                          {importResult.errors.map((err: string, idx: number) => (
+                            <div key={idx}>• {err}</div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowImportModal(false)}
+                  className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                >
+                  关闭
+                </button>
+                <button
+                  type="button"
+                  disabled={!importCsvText}
+                  onClick={async () => {
+                    setImportResult(null);
+                    try {
+                      const res = await apiFetch('/api/engineers/import-csv', {
+                        method: 'POST',
+                        body: JSON.stringify({
+                          csvText: importCsvText,
+                          autoCreateAccount,
+                        }),
+                      });
+                      setImportResult(res);
+                      await load();
+                    } catch (err: any) {
+                      setImportResult({ error: err?.message || '导入失败' });
+                    }
+                  }}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-medium rounded-lg cursor-pointer"
+                >
+                  开始一键导入
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
