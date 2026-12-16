@@ -148,37 +148,87 @@ function syncProjectStageDemandHours(projectId: number): void {
     .get(projectId) as { project_category: ProjectCategory } | undefined;
   if (!proj) return;
 
-  db.prepare(`UPDATE project_stages SET planned_hours = 0 WHERE project_id = ?`).run(
-    projectId
-  );
-  const rows = db
+  const benchRows = db
+    .prepare(`SELECT exp_level, benchmark_rate FROM level_benchmarks`)
+    .all() as { exp_level: string; benchmark_rate: number }[];
+  const benchRateMap = new Map<string, number>();
+  for (const b of benchRows) {
+    benchRateMap.set(b.exp_level, Number(b.benchmark_rate || 350));
+  }
+
+  const demandRows = db
     .prepare(
-      `SELECT stage_name, COALESCE(SUM(demand_hours), 0) as hrs
+      `SELECT stage_name, exp_level, demand_hours
        FROM project_role_demands
-       WHERE project_id = ? AND stage_name != ''
-       GROUP BY stage_name`
+       WHERE project_id = ? AND stage_name != ''`
     )
-    .all(projectId) as { stage_name: string; hrs: number }[];
+    .all(projectId) as { stage_name: string; exp_level: string; demand_hours: number }[];
 
-  const firstStage = db
-    .prepare(
-      `SELECT stage_name FROM project_stages WHERE project_id = ? ORDER BY stage_order ASC LIMIT 1`
-    )
-    .get(projectId) as { stage_name: string } | undefined;
+  let fullCycleHours = 0;
+  let fullCycleCost = 0;
+  const stageExplicitHours = new Map<string, number>();
+  const stageExplicitCost = new Map<string, number>();
 
-  for (const r of rows) {
+  for (const r of demandRows) {
+    const hrs = Number(r.demand_hours || 0);
+    const normLvl = normalizeExpLevel(r.exp_level) || r.exp_level;
+    const rate =
+      benchRateMap.get(normLvl) ??
+      DEFAULT_LEVEL_CONFIG[normLvl as keyof typeof DEFAULT_LEVEL_CONFIG]?.benchmarkRate ??
+      350;
+    const cost = hrs * rate;
     if (r.stage_name === '全周期') {
-      if (firstStage) {
-        db.prepare(
-          `UPDATE project_stages SET planned_hours = planned_hours + ? WHERE project_id = ? AND stage_name = ?`
-        ).run(Number(r.hrs || 0), projectId, firstStage.stage_name);
-      }
-      continue;
+      fullCycleHours += hrs;
+      fullCycleCost += cost;
+    } else {
+      const validStage = mapStageToProjectCategory(r.stage_name, proj.project_category, projectId);
+      stageExplicitHours.set(validStage, (stageExplicitHours.get(validStage) || 0) + hrs);
+      stageExplicitCost.set(validStage, (stageExplicitCost.get(validStage) || 0) + cost);
     }
-    const validStage = mapStageToProjectCategory(r.stage_name, proj.project_category, projectId);
-    db.prepare(
-      `UPDATE project_stages SET planned_hours = planned_hours + ? WHERE project_id = ? AND stage_name = ?`
-    ).run(Number(r.hrs || 0), projectId, validStage);
+  }
+
+  const stageRows = db
+    .prepare(
+      `SELECT id, stage_name, hours_ratio, cost_ratio
+       FROM project_stages
+       WHERE project_id = ?
+       ORDER BY stage_order ASC`
+    )
+    .all(projectId) as {
+    id: number;
+    stage_name: string;
+    hours_ratio: number;
+    cost_ratio: number;
+  }[];
+
+  if (stageRows.length === 0) return;
+
+  const sumHoursRatio = stageRows.reduce((s, st) => s + Number(st.hours_ratio || 0), 0);
+  const sumCostRatio = stageRows.reduce((s, st) => s + Number(st.cost_ratio || 0), 0);
+
+  const updStmt = db.prepare(
+    `UPDATE project_stages SET planned_hours = ?, planned_cost = ? WHERE id = ?`
+  );
+
+  if (sumHoursRatio > 0) {
+    stageRows.forEach((st) => {
+      const hr = Number(st.hours_ratio || 0);
+      const cr = sumCostRatio > 0 ? Number(st.cost_ratio || 0) : hr;
+      const denomCost = sumCostRatio > 0 ? sumCostRatio : sumHoursRatio;
+      const allocatedH = (fullCycleHours * hr) / sumHoursRatio;
+      const allocatedC = (fullCycleCost * cr) / denomCost;
+      const finalH = Math.round((allocatedH + (stageExplicitHours.get(st.stage_name) || 0)) * 10) / 10;
+      const finalC = Math.round(allocatedC + (stageExplicitCost.get(st.stage_name) || 0));
+      updStmt.run(finalH, finalC, st.id);
+    });
+  } else {
+    stageRows.forEach((st, idx) => {
+      const baseH = idx === 0 ? fullCycleHours : 0;
+      const baseC = idx === 0 ? fullCycleCost : 0;
+      const finalH = Math.round((baseH + (stageExplicitHours.get(st.stage_name) || 0)) * 10) / 10;
+      const finalC = Math.round(baseC + (stageExplicitCost.get(st.stage_name) || 0));
+      updStmt.run(finalH, finalC, st.id);
+    });
   }
 }
 
@@ -644,16 +694,47 @@ projectsAndDispatchRouter.get('/projects/:id', requireAuth, (req, res) => {
     )
     .all(id) as Record<string, any>[];
 
-  const stages = db
+  const rawStages = db
     .prepare(
       `SELECT ps.*,
               COALESCE((SELECT SUM(d.dispatch_hours) FROM dispatches d WHERE d.project_id = ps.project_id AND d.stage_name = ps.stage_name AND d.dispatch_status != '已撤销'), 0) as dispatched_hours,
-              COALESCE((SELECT SUM(t.hours) FROM timesheets t WHERE t.project_id = ps.project_id AND t.stage_name = ps.stage_name AND t.work_category = '项目有效工时' AND t.status = '通过'), 0) as reported_hours
+              COALESCE((SELECT SUM(d.dispatch_hours * d.unit_rate * d.overtime_multiplier) FROM dispatches d WHERE d.project_id = ps.project_id AND d.stage_name = ps.stage_name AND d.dispatch_status != '已撤销'), 0) as dispatched_cost,
+              COALESCE((SELECT SUM(t.hours) FROM timesheets t WHERE t.project_id = ps.project_id AND t.stage_name = ps.stage_name AND t.work_category = '项目有效工时' AND t.status = '通过'), 0) as reported_hours,
+              COALESCE((SELECT SUM(t.hours * e.standard_rate) FROM timesheets t JOIN engineers e ON e.id = t.engineer_id WHERE t.project_id = ps.project_id AND t.stage_name = ps.stage_name AND t.work_category = '项目有效工时' AND t.status = '通过'), 0) as reported_cost
        FROM project_stages ps
        WHERE ps.project_id = ?
        ORDER BY ps.stage_order ASC`
     )
-    .all(id);
+    .all(id) as Record<string, any>[];
+
+  const stages = rawStages.map((s) => {
+    const plannedH = Number(s.planned_hours || 0);
+    const dispH = Number(s.dispatched_hours || 0);
+    const plannedC = Math.round(Number(s.planned_cost || 0));
+    const dispC = Math.round(Number(s.dispatched_cost || 0));
+    const repC = Math.round(Number(s.reported_cost || 0));
+    if (isEngineerViewer) {
+      const {
+        planned_cost: _pc,
+        dispatched_cost: _dc,
+        reported_cost: _rc,
+        cost_ratio: _cr,
+        ...rest
+      } = s;
+      return {
+        ...rest,
+        hours_variance: Math.round((dispH - plannedH) * 10) / 10,
+      };
+    }
+    return {
+      ...s,
+      planned_cost: plannedC,
+      dispatched_cost: dispC,
+      reported_cost: repC,
+      hours_variance: Math.round((dispH - plannedH) * 10) / 10,
+      cost_variance: dispC - plannedC,
+    };
+  });
 
   const stageLogs = db
     .prepare(
@@ -781,6 +862,7 @@ projectsAndDispatchRouter.post(
       isOpenPool,
       applyTemplate,
       demands: customDemands,
+      stageAllocations,
       notes,
     } = req.body || {};
 
@@ -815,6 +897,28 @@ projectsAndDispatchRouter.post(
           res.status(400).json({ error: '岗位配置明细的人数须 >= 1，工时须 >= 0' });
           return;
         }
+      }
+    }
+    const hasStageAllocations = Array.isArray(stageAllocations) && stageAllocations.length > 0;
+    const allocMap = new Map<string, { hoursRatio: number; costRatio: number }>();
+    if (hasStageAllocations) {
+      let sumH = 0;
+      let sumC = 0;
+      for (const a of stageAllocations) {
+        const sName = String(a?.stageName || '').trim();
+        const hr = Number(a?.hoursRatio ?? 0);
+        const cr = Number(a?.costRatio ?? hr);
+        if (!sName || !Number.isFinite(hr) || hr < 0 || hr > 100 || !Number.isFinite(cr) || cr < 0 || cr > 100) {
+          res.status(400).json({ error: '阶段节点占比数值不合法（每项须在 0% ~ 100% 之间）' });
+          return;
+        }
+        sumH += hr;
+        sumC += cr;
+        allocMap.set(sName, { hoursRatio: hr, costRatio: cr });
+      }
+      if (Math.abs(sumH - 100) > 0.5 || Math.abs(sumC - 100) > 0.5) {
+        res.status(400).json({ error: `各阶段工时占比合计（${sumH.toFixed(1)}%）与成本占比合计（${sumC.toFixed(1)}%）均须等于 100%` });
+        return;
       }
     }
     if (!isValidIsoDate(planStartDate) || !isValidIsoDate(planD3Date)) {
@@ -978,14 +1082,17 @@ projectsAndDispatchRouter.post(
       // 初始化阶段链
       const stageStmt = db.prepare(
         `INSERT INTO project_stages
-          (project_id, stage_order, stage_name, planned_hours, entered_at, owner_name, stage_status)
-         VALUES (?, ?, ?, 0, ?, ?, ?)`
+          (project_id, stage_order, stage_name, planned_hours, hours_ratio, cost_ratio, entered_at, owner_name, stage_status)
+         VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?)`
       );
       stages.forEach((st, idx) => {
+        const alloc = allocMap.get(st);
         stageStmt.run(
           projectId,
           idx + 1,
           st,
+          alloc ? alloc.hoursRatio : 0,
+          alloc ? alloc.costRatio : 0,
           idx === 0 ? today : '',
           leadEng.name,
           idx === 0 ? '进行中' : '未开始'
@@ -1642,6 +1749,90 @@ projectsAndDispatchRouter.put(
       action: '调整项目阶段顺序',
       targetCode: proj.project_code,
       detail: `调整项目 ${proj.name} 阶段顺序`,
+      operatorName: req.user!.displayName,
+      operatorRole: req.user!.role,
+    });
+    res.json({ ok: true });
+  }
+);
+
+projectsAndDispatchRouter.patch(
+  '/projects/:id/stages/allocations',
+  requireAuth,
+  requireRoles('admin', 'pm', 'dispatcher'),
+  (req, res) => {
+    const projectId = Number(req.params.id);
+    const proj = db.prepare(`SELECT * FROM projects WHERE id = ?`).get(projectId) as
+      | Record<string, any>
+      | undefined;
+    if (!proj) {
+      res.status(404).json({ error: '项目不存在' });
+      return;
+    }
+    if (!assertCanManageProject(req.user!, proj, res)) return;
+    if (['已终止', '归档'].includes(proj.status)) {
+      res.status(400).json({ error: `项目已处于「${proj.status}」状态，不可调整阶段占比` });
+      return;
+    }
+
+    const allocations = Array.isArray(req.body?.allocations) ? req.body.allocations : [];
+    if (allocations.length === 0) {
+      res.status(400).json({ error: '请提供阶段占比明细' });
+      return;
+    }
+
+    let sumH = 0;
+    let sumC = 0;
+    const normalized: { stageId?: number; stageName: string; hoursRatio: number; costRatio: number }[] = [];
+    for (const a of allocations) {
+      const stageId = a?.stageId ? Number(a.stageId) : undefined;
+      const stageName = String(a?.stageName || '').trim();
+      const hr = Number(a?.hoursRatio ?? 0);
+      const cr = Number(a?.costRatio ?? hr);
+      if ((!stageId && !stageName) || !Number.isFinite(hr) || hr < 0 || hr > 100 || !Number.isFinite(cr) || cr < 0 || cr > 100) {
+        res.status(400).json({ error: '阶段占比须在 0% ~ 100% 之间' });
+        return;
+      }
+      sumH += hr;
+      sumC += cr;
+      normalized.push({ stageId, stageName, hoursRatio: hr, costRatio: cr });
+    }
+    if (Math.abs(sumH - 100) > 0.5 || Math.abs(sumC - 100) > 0.5) {
+      res.status(400).json({
+        error: `工时占比合计（${sumH.toFixed(1)}%）与成本占比合计（${sumC.toFixed(1)}%）均须等于 100%`,
+      });
+      return;
+    }
+
+    db.exec('BEGIN');
+    try {
+      for (const item of normalized) {
+        if (item.stageId) {
+          db.prepare(
+            `UPDATE project_stages SET hours_ratio = ?, cost_ratio = ? WHERE id = ? AND project_id = ?`
+          ).run(item.hoursRatio, item.costRatio, item.stageId, projectId);
+        } else {
+          db.prepare(
+            `UPDATE project_stages SET hours_ratio = ?, cost_ratio = ? WHERE project_id = ? AND stage_name = ?`
+          ).run(item.hoursRatio, item.costRatio, projectId, item.stageName);
+        }
+      }
+      syncProjectStageDemandHours(projectId);
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+
+    writeAuditLog({
+      module: '阶段流转',
+      action: '调整阶段工时与成本占比',
+      targetCode: proj.project_code,
+      detail: `更新项目 ${proj.name} 各阶段工时与成本分配比例`,
       operatorName: req.user!.displayName,
       operatorRole: req.user!.role,
     });

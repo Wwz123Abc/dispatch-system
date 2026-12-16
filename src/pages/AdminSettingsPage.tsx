@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { Shield, Plus, Save, Trash2, Download, Edit3, KeyRound, Search, X, Database, Clock } from 'lucide-react';
 import { apiFetch, downloadCsv } from '../api';
 import { ActionDialog, type ActionDialogConfig } from '../components/ActionDialog';
+import { WecomDeptTreePicker } from '../components/WecomDeptTreePicker';
+import { WecomPendingImportTable } from '../components/WecomPendingImportTable';
 import {
   ROLE_LABELS,
   PROJECT_CATEGORIES,
@@ -1557,7 +1559,7 @@ export const AdminSettingsPage: React.FC = () => {
                   只读拉取指定部门成员，自动匹配绑定已有账号，新成员需人工确认后建档，绝不覆盖已有工价
                 </p>
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
                   disabled={wecomBusy}
@@ -1567,7 +1569,7 @@ export const AdminSettingsPage: React.FC = () => {
                     try {
                       const r = await apiFetch<{ departments: any[] }>('/api/wecom/departments');
                       setWecomDepts(r.departments || []);
-                      setMsg(`已加载 ${r.departments?.length || 0} 个企微部门`);
+                      setMsg(`已加载 ${r.departments?.length || 0} 个企微部门（已按树状组织架构整理）`);
                     } catch (err: any) {
                       setMsg(err?.message || '拉取部门失败');
                     } finally {
@@ -1577,6 +1579,28 @@ export const AdminSettingsPage: React.FC = () => {
                   className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg font-medium cursor-pointer"
                 >
                   1. 加载企微部门
+                </button>
+                <button
+                  type="button"
+                  disabled={wecomBusy}
+                  onClick={async () => {
+                    setMsg('');
+                    setWecomBusy(true);
+                    try {
+                      await apiFetch('/api/wecom/config', {
+                        method: 'PUT',
+                        body: JSON.stringify({ syncDeptIds: wecomForm.syncDeptIds }),
+                      });
+                      setMsg(`已保存同步部门范围（共 ${wecomForm.syncDeptIds.length} 项）`);
+                    } catch (err: any) {
+                      setMsg(err?.message || '保存同步部门范围失败');
+                    } finally {
+                      setWecomBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 rounded-lg font-medium cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" /> 保存勾选范围
                 </button>
                 <button
                   type="button"
@@ -1598,92 +1622,160 @@ export const AdminSettingsPage: React.FC = () => {
                   }}
                   className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-300 text-white rounded-lg font-medium cursor-pointer"
                 >
-                  2. 拉取差异预览
+                  2. 拉取差异预览 ({wecomForm.syncDeptIds.length})
                 </button>
               </div>
             </div>
 
-            {wecomDepts.length > 0 && (
-              <div className="flex flex-wrap gap-2 p-3 rounded-lg bg-slate-50 border border-slate-200">
-                {wecomDepts.map((d) => {
-                  const checked = wecomForm.syncDeptIds.includes(d.id);
-                  return (
-                    <label
-                      key={d.id}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border cursor-pointer ${
-                        checked
-                          ? 'bg-indigo-50 border-indigo-400 text-indigo-800'
-                          : 'bg-white border-slate-200 text-slate-700'
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) => {
-                          const next = e.target.checked
-                            ? [...wecomForm.syncDeptIds, d.id]
-                            : wecomForm.syncDeptIds.filter((x) => x !== d.id);
-                          setWecomForm({ ...wecomForm, syncDeptIds: next });
-                        }}
-                      />
-                      <span>{d.name} (#{d.id})</span>
-                    </label>
-                  );
-                })}
+            {wecomDepts.length > 0 ? (
+              <WecomDeptTreePicker
+                departments={wecomDepts}
+                selectedIds={wecomForm.syncDeptIds}
+                onChange={(nextIds) => setWecomForm({ ...wecomForm, syncDeptIds: nextIds })}
+              />
+            ) : (
+              <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50/70 px-4 py-6 text-center text-xs text-slate-500">
+                点击右上角 <strong>「1. 加载企微部门」</strong>，将以树状组织架构展示公司部门层级，支持搜索与折叠勾选。
+                {wecomForm.syncDeptIds.length > 0 && (
+                  <span className="ml-1 text-indigo-600">
+                    （当前已保存 {wecomForm.syncDeptIds.length} 个默认同步部门 ID：{wecomForm.syncDeptIds.join(', ')}）
+                  </span>
+                )}
               </div>
             )}
 
             {wecomPreview && (
-              <div className="space-y-3 p-3 rounded-lg bg-slate-50 border border-slate-200">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-medium text-slate-800">
-                    共拉取 {wecomPreview.totalFetched} 人：已绑定 {wecomPreview.alreadyBoundCount} 人，可自动匹配绑定 {wecomPreview.autoBindable.length} 人，待导入新成员 {wecomPreview.pendingImport.length} 人，疑似离职/移出 {wecomPreview.possiblyResigned.length} 人
-                  </span>
-                  {wecomPreview.autoBindable.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const r = await apiFetch<{ boundCount: number }>('/api/wecom/sync/apply', {
-                          method: 'POST',
-                          body: JSON.stringify({ bindings: wecomPreview.autoBindable }),
-                        });
-                        setMsg(`已自动绑定 ${r.boundCount} 名已有系统账号`);
-                        setWecomPreview(null);
-                        await load();
-                      }}
-                      className="px-3 py-1.5 bg-emerald-600 text-white rounded-lg cursor-pointer"
-                    >
-                      一键绑定这 {wecomPreview.autoBindable.length} 个已有账号
-                    </button>
-                  )}
+              <div className="space-y-3 p-3.5 rounded-lg bg-slate-50 border border-slate-200">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div className="bg-white rounded-md border border-slate-200 px-3 py-2">
+                    <div className="text-[11px] text-slate-500">共拉取企微成员</div>
+                    <div className="text-base font-semibold text-slate-900 tabular-nums mt-0.5">
+                      {wecomPreview.totalFetched} 人
+                    </div>
+                  </div>
+                  <div className="bg-white rounded-md border border-slate-200 px-3 py-2">
+                    <div className="text-[11px] text-slate-500">已绑定系统账号</div>
+                    <div className="text-base font-semibold text-emerald-700 tabular-nums mt-0.5">
+                      {wecomPreview.alreadyBoundCount} 人
+                    </div>
+                  </div>
+                  <div className="bg-white rounded-md border border-slate-200 px-3 py-2">
+                    <div className="text-[11px] text-slate-500">可自动匹配绑定</div>
+                    <div className="text-base font-semibold text-indigo-700 tabular-nums mt-0.5">
+                      {wecomPreview.autoBindable.length} 人
+                    </div>
+                  </div>
+                  <div className="bg-white rounded-md border border-slate-200 px-3 py-2">
+                    <div className="text-[11px] text-slate-500">待建档 / 疑似移出</div>
+                    <div className="text-base font-semibold text-amber-700 tabular-nums mt-0.5">
+                      {wecomPreview.pendingImport.length} / {wecomPreview.possiblyResigned.length} 人
+                    </div>
+                  </div>
                 </div>
-                {wecomPreview.pendingImport.length > 0 && (
-                  <div className="text-[11px] text-slate-600">
-                    待建档企微成员：{wecomPreview.pendingImport.map((x: any) => `${x.wxName}(${x.userid})`).join('、')}
+
+                {wecomPreview.autoBindable.length > 0 && (
+                  <div className="bg-white rounded-md border border-emerald-200 p-2.5 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium text-emerald-800">
+                        可自动匹配绑定已有系统账号（{wecomPreview.autoBindable.length} 人）
+                      </span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const r = await apiFetch<{ boundCount: number }>('/api/wecom/sync/apply', {
+                            method: 'POST',
+                            body: JSON.stringify({ bindings: wecomPreview.autoBindable }),
+                          });
+                          setMsg(`已自动绑定 ${r.boundCount} 名已有系统账号`);
+                          setWecomPreview(null);
+                          await load();
+                        }}
+                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg cursor-pointer"
+                      >
+                        一键绑定这 {wecomPreview.autoBindable.length} 个已有账号
+                      </button>
+                    </div>
+                    <div className="max-h-44 overflow-y-auto flex flex-wrap gap-1.5 text-[11px]">
+                      {wecomPreview.autoBindable.map((x: any) => (
+                        <span
+                          key={x.userId}
+                          className="px-2 py-1 rounded bg-emerald-50 text-emerald-800 border border-emerald-200"
+                        >
+                          {x.displayName} ({x.username}) ← {x.userid} · {x.matchBy}
+                        </span>
+                      ))}
+                    </div>
                   </div>
                 )}
-                {wecomPreview.possiblyResigned.length > 0 && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-rose-700 bg-rose-50 p-2 rounded border border-rose-200">
-                    <span>
-                      以下已绑定账号不在所选部门中：{wecomPreview.possiblyResigned.map((x: any) => `${x.displayName}(${x.wecomUserid})`).join('、')}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const r = await apiFetch<{ deactivatedCount: number }>('/api/wecom/sync/apply', {
+
+                {wecomPreview.pendingImport.length > 0 && (
+                  <WecomPendingImportTable
+                    members={wecomPreview.pendingImport}
+                    departments={wecomDepts}
+                    businessLines={businessLines}
+                    benchmarks={benchmarks}
+                    busy={wecomBusy}
+                    onImport={async (items) => {
+                      setWecomBusy(true);
+                      try {
+                        const r = await apiFetch<{ importedCount: number }>('/api/wecom/sync/apply', {
                           method: 'POST',
-                          body: JSON.stringify({
-                            deactivations: wecomPreview.possiblyResigned.map((x: any) => x.userId),
-                          }),
+                          body: JSON.stringify({ imports: items }),
                         });
-                        setMsg(`已停用 ${r.deactivatedCount} 个离职/移出账号`);
-                        setWecomPreview(null);
+                        setMsg(
+                          `已成功导入建档并绑定企微 ${r.importedCount} 名成员（登录名=企微账号，初始密码 Erp@2026）`
+                        );
+                        if (wecomForm.syncDeptIds.length > 0) {
+                          const refreshed = await apiFetch('/api/wecom/sync/preview', {
+                            method: 'POST',
+                            body: JSON.stringify({ deptIds: wecomForm.syncDeptIds }),
+                          });
+                          setWecomPreview(refreshed);
+                        } else {
+                          setWecomPreview(null);
+                        }
                         await load();
-                      }}
-                      className="px-2.5 py-1 bg-rose-600 text-white rounded cursor-pointer"
-                    >
-                      批量停用登录
-                    </button>
+                      } finally {
+                        setWecomBusy(false);
+                      }
+                    }}
+                  />
+                )}
+
+                {wecomPreview.possiblyResigned.length > 0 && (
+                  <div className="bg-rose-50 rounded-md border border-rose-200 p-2.5 space-y-2 text-[11px] text-rose-700">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium">
+                        以下已绑定账号不在当前所选同步部门中（{wecomPreview.possiblyResigned.length} 人）：
+                      </span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const r = await apiFetch<{ deactivatedCount: number }>('/api/wecom/sync/apply', {
+                            method: 'POST',
+                            body: JSON.stringify({
+                              deactivations: wecomPreview.possiblyResigned.map((x: any) => x.userId),
+                            }),
+                          });
+                          setMsg(`已停用 ${r.deactivatedCount} 个离职/移出账号`);
+                          setWecomPreview(null);
+                          await load();
+                        }}
+                        className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded cursor-pointer"
+                      >
+                        批量停用登录
+                      </button>
+                    </div>
+                    <div className="max-h-44 overflow-y-auto flex flex-wrap gap-1.5">
+                      {wecomPreview.possiblyResigned.map((x: any) => (
+                        <span
+                          key={x.userId}
+                          className="px-2 py-0.5 rounded bg-white text-rose-700 border border-rose-200"
+                        >
+                          {x.displayName} ({x.wecomUserid})
+                        </span>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>

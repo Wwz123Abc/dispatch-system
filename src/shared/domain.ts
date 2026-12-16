@@ -220,3 +220,58 @@ export function formatWeekCodeRange(weekCode: string): string {
     `${String(d.getUTCMonth() + 1).padStart(2, '0')}/${String(d.getUTCDate()).padStart(2, '0')}`;
   return `${fmt(monday)} ~ ${fmt(sunday)}`;
 }
+
+export const DEFAULT_STAGE_RATIOS: Record<string, number> = {
+  // 技术研发类（6 阶段，合计 100%）
+  需求调研与方案设计: 15,
+  项目立项与审批: 5,
+  方案验证: 20,
+  样机设计与交付: 35,
+  样机验证: 20,
+  项目归档: 5,
+  // 产品设计类（7 阶段，合计 100%）
+  售前方案对接: 10,
+  研发与设计: 30,
+  生产制造与调试支持: 20,
+  客户现场调试: 20,
+  项目验收交付: 10,
+  后期维保维修: 5,
+  项目闭环归档: 5,
+};
+
+export interface StageAllocationItem {
+  stageName: string;
+  hoursRatio: number;
+  costRatio: number;
+}
+
+export function buildDefaultStageAllocations(stageNames: string[]): StageAllocationItem[] {
+  if (stageNames.length === 0) return [];
+  const raw = stageNames.map((name) => Number(DEFAULT_STAGE_RATIOS[name] ?? 0));
+  const rawSum = raw.reduce((s, v) => s + v, 0);
+  if (raw.every((v) => v > 0) && Math.abs(rawSum - 100) < 0.01) {
+    return stageNames.map((stageName, i) => ({
+      stageName,
+      hoursRatio: raw[i],
+      costRatio: raw[i],
+    }));
+  }
+
+  let ratios: number[];
+  if (rawSum > 0) {
+    ratios = raw.map((v) => Math.round(((v > 0 ? v : 10) / (rawSum + raw.filter((x) => x <= 0).length * 10)) * 1000) / 10);
+  } else {
+    const avg = Math.round((100 / stageNames.length) * 10) / 10;
+    ratios = stageNames.map(() => avg);
+  }
+  const diff = Math.round((100 - ratios.reduce((s, v) => s + v, 0)) * 10) / 10;
+  if (diff !== 0) {
+    const maxIdx = ratios.reduce((best, val, idx, arr) => (val > arr[best] ? idx : best), 0);
+    ratios[maxIdx] = Math.max(0, Math.round((ratios[maxIdx] + diff) * 10) / 10);
+  }
+  return stageNames.map((stageName, i) => ({
+    stageName,
+    hoursRatio: ratios[i],
+    costRatio: ratios[i],
+  }));
+}

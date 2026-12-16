@@ -126,6 +126,9 @@ export function initSchema(targetDb: DatabaseSync = db): void {
       stage_order INTEGER NOT NULL,
       stage_name TEXT NOT NULL,
       planned_hours REAL NOT NULL DEFAULT 0,
+      hours_ratio REAL NOT NULL DEFAULT 0,
+      cost_ratio REAL NOT NULL DEFAULT 0,
+      planned_cost REAL NOT NULL DEFAULT 0,
       plan_start_date TEXT DEFAULT '',
       plan_end_date TEXT DEFAULT '',
       entered_at TEXT DEFAULT '',
@@ -617,6 +620,18 @@ export function initSchema(targetDb: DatabaseSync = db): void {
     targetDb.exec(`ALTER TABLE timesheets ADD COLUMN approval_trigger_reason TEXT DEFAULT '';`);
   }
   targetDb.exec(`UPDATE timesheets SET status = '待审' WHERE status = '初审通过';`);
+
+  // 1.5b 为旧库 project_stages 补充阶段节点工时占比、成本占比与阶段预算成本列
+  const psCols = targetDb.prepare(`PRAGMA table_info(project_stages)`).all() as { name: string }[];
+  if (!psCols.some((c) => c.name === 'hours_ratio')) {
+    targetDb.exec(`ALTER TABLE project_stages ADD COLUMN hours_ratio REAL NOT NULL DEFAULT 0;`);
+  }
+  if (!psCols.some((c) => c.name === 'cost_ratio')) {
+    targetDb.exec(`ALTER TABLE project_stages ADD COLUMN cost_ratio REAL NOT NULL DEFAULT 0;`);
+  }
+  if (!psCols.some((c) => c.name === 'planned_cost')) {
+    targetDb.exec(`ALTER TABLE project_stages ADD COLUMN planned_cost REAL NOT NULL DEFAULT 0;`);
+  }
 
   // 1.6 确保 template_sets 包含所有既有模板系列及默认 A/B/C 三套
   const insTplSet = targetDb.prepare(

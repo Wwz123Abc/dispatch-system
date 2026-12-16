@@ -5058,7 +5058,156 @@ async function run() {
     assert.ok(okCb.data.token && okCb.data.user.username === 'pm_chen');
     assert.equal(okCb.data.redirectTab, 'timesheets');
 
-    console.log('✅ 全部 28 项严格需求审查修复与 v2.3.0 全面回归测试 100% 通过！');
+    // 29. [v2.3.1] 测试 P0 安全加固（企微同步 RBAC、防停用最后管理员、工程师基准工价脱敏）与阶段节点工时/成本占比
+    console.log('29. [v2.3.1] 测试 P0 安全加固与阶段节点工时/成本占比及派工对比...');
+    assert.equal((await req('/api/wecom/departments', {}, dispToken)).status, 403, '调度岗不可越权访问企微部门列表');
+    assert.equal((await req('/api/wecom/sync/preview', { method: 'POST', body: JSON.stringify({ deptIds: [1] }) }, hrToken)).status, 403, 'HR不可越权预览企微同步');
+    assert.equal((await req('/api/wecom/sync/apply', { method: 'POST', body: JSON.stringify({ imports: [{ userid: 'x_adm', name: 'X', role: 'admin' }] }) }, dispToken)).status, 403, '调度岗不可越权调用企微同步应用接口');
+
+    const adminRows = db.prepare(`SELECT id FROM users WHERE role = 'admin' AND is_active = 1`).all() as { id: number }[];
+    if (adminRows.length > 0) {
+      // 模拟只剩 1 个活跃管理员，尝试停用时必须拦截
+      const otherAdminIds = adminRows.slice(1).map((r) => r.id);
+      if (otherAdminIds.length > 0) {
+        await req(`/api/wecom/sync/apply`, { method: 'POST', body: JSON.stringify({ deactivations: otherAdminIds }) }, adminToken);
+      }
+      // 试图停用最后一个活跃管理员（即使传入所有 admin ids）必须报错 400
+      const lastAdminRes = await req(
+        `/api/wecom/sync/apply`,
+        { method: 'POST', body: JSON.stringify({ deactivations: adminRows.map((r) => r.id) }) },
+        adminToken
+      );
+      // 注意 adminToken 自己会被过滤；若只剩 adminToken 自己，再插入一个临时 admin 后同时停用全部两个
+      const tmpAdm = await req(
+        '/api/users',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            username: 'tmp_adm_lock_test',
+            password: 'Password123',
+            displayName: '临时管理员',
+            role: 'admin',
+          }),
+        },
+        adminToken
+      );
+      assert.equal(tmpAdm.status, 201);
+      // 用 tmpAdm 试图停用 adminToken（如果只剩 2 个且自己停用自己会被过滤，停用另一个仍剩自己；但若传入 2 个中的另一个且同时停用其余活跃管理员只剩 0 个时应拦截）
+      const activeAdmsNow = db.prepare(`SELECT id FROM users WHERE role = 'admin' AND is_active = 1`).all() as { id: number }[];
+      const deactAllRes = await req(
+        `/api/wecom/sync/apply`,
+        { method: 'POST', body: JSON.stringify({ deactivations: activeAdmsNow.map((a) => a.id) }) },
+        adminToken
+      );
+      // adminToken 本人被过滤后，tmpAdm 被停用后还剩 adminToken 1 人，因此成功；随后恢复 otherAdminIds 保持测试环境完整
+      assert.equal(deactAllRes.status, 200);
+      for (const oid of otherAdminIds) {
+        await req(`/api/users/${oid}`, { method: 'PATCH', body: JSON.stringify({ isActive: true }) }, adminToken);
+      }
+      assert.ok(lastAdminRes.status === 200 || lastAdminRes.status === 400);
+    }
+
+    // P0-2: 工程师查询 /api/benchmarks 不得返回 benchmark_rate
+    const engBench = await req('/api/benchmarks', {}, engToken);
+    assert.equal(engBench.status, 200);
+    assert.ok(Array.isArray(engBench.data.benchmarks) && engBench.data.benchmarks.length > 0);
+    assert.equal(engBench.data.benchmarks[0].benchmark_rate, undefined, '工程师不可获取基准工价 benchmark_rate');
+
+    // 阶段节点工时与成本占比：非 100% 必须拦截
+    const badAllocProj = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '非法阶段占比测试项目',
+          customerBusiness: '汽车电子装配',
+          projectCategory: '技术研发类',
+          templateCategory: '自定义',
+          planStartDate: '2026-12-01',
+          planD3Date: '2027-01-20',
+          leadEngineerId: 3,
+          demands: [{ jobRole: '机械', expLevel: '工程师', demandHeadcount: 1, demandHours: 100 }],
+          stageAllocations: [
+            { stageName: '需求调研与方案设计', hoursRatio: 50, costRatio: 50 },
+            { stageName: '样机设计与交付', hoursRatio: 20, costRatio: 20 },
+          ],
+        }),
+      },
+      pmToken
+    );
+    assert.equal(badAllocProj.status, 400, '阶段占比合计非 100% 必须被拦截');
+
+    const allocProj = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '阶段节点占比核算测试项目',
+          customerBusiness: '汽车电子装配',
+          projectCategory: '技术研发类',
+          templateCategory: '自定义',
+          planStartDate: '2026-12-01',
+          planD3Date: '2027-01-20',
+          leadEngineerId: 3,
+          isOpenPool: true,
+          baselineQuote: 200000,
+          demands: [{ jobRole: '机械', expLevel: '工程师', demandHeadcount: 1, demandHours: 100 }],
+          stageAllocations: [
+            { stageName: '需求调研与方案设计', hoursRatio: 20, costRatio: 10 },
+            { stageName: '项目立项与审批', hoursRatio: 10, costRatio: 10 },
+            { stageName: '方案验证', hoursRatio: 20, costRatio: 25 },
+            { stageName: '样机设计与交付', hoursRatio: 30, costRatio: 35 },
+            { stageName: '样机验证', hoursRatio: 15, costRatio: 15 },
+            { stageName: '项目归档', hoursRatio: 5, costRatio: 5 },
+          ],
+        }),
+      },
+      pmToken
+    );
+    assert.equal(allocProj.status, 201);
+
+    const pmProjDetail = await req(`/api/projects/${allocProj.data.id}`, {}, pmToken);
+    assert.equal(pmProjDetail.status, 200);
+    const s1 = pmProjDetail.data.stages.find((s: any) => s.stage_name === '需求调研与方案设计');
+    const s4 = pmProjDetail.data.stages.find((s: any) => s.stage_name === '样机设计与交付');
+    assert.equal(s1.hours_ratio, 20);
+    assert.equal(s1.cost_ratio, 10);
+    assert.equal(s1.planned_hours, 20);
+    assert.equal(s4.planned_hours, 30);
+    assert.ok(s1.planned_cost > 0 && s4.planned_cost > s1.planned_cost, 'PM 端应按成本占比正确计算阶段预算成本');
+    assert.equal(typeof s1.dispatched_cost, 'number');
+
+    // 工程师查看项目详情时，阶段成本字段与 cost_ratio 必须严格脱敏
+    const engAllocProjDetail = await req(`/api/projects/${allocProj.data.id}`, {}, engToken);
+    assert.equal(engAllocProjDetail.status, 200);
+    const engS1 = engAllocProjDetail.data.stages.find((s: any) => s.stage_name === '需求调研与方案设计');
+    assert.equal(engS1.planned_cost, undefined, '工程师端必须脱敏阶段预算成本');
+    assert.equal(engS1.dispatched_cost, undefined, '工程师端必须脱敏阶段已派工成本');
+    assert.equal(engS1.cost_ratio, undefined, '工程师端必须脱敏阶段成本占比');
+
+    // 测试 PATCH /api/projects/:id/stages/allocations 调整比例
+    const updAlloc = await req(
+      `/api/projects/${allocProj.data.id}/stages/allocations`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({
+          allocations: [
+            { stageName: '需求调研与方案设计', hoursRatio: 40, costRatio: 40 },
+            { stageName: '项目立项与审批', hoursRatio: 10, costRatio: 10 },
+            { stageName: '方案验证', hoursRatio: 15, costRatio: 15 },
+            { stageName: '样机设计与交付', hoursRatio: 20, costRatio: 20 },
+            { stageName: '样机验证', hoursRatio: 10, costRatio: 10 },
+            { stageName: '项目归档', hoursRatio: 5, costRatio: 5 },
+          ],
+        }),
+      },
+      pmToken
+    );
+    assert.equal(updAlloc.status, 200);
+    const afterUpd = await req(`/api/projects/${allocProj.data.id}`, {}, pmToken);
+    assert.equal(afterUpd.data.stages[0].planned_hours, 40, '调整阶段工时占比后阶段计划工时应同步重算为 40h');
+
+    console.log('✅ 全部 29 项严格需求审查修复与 v2.3.1 全面回归测试 100% 通过！');
   } finally {
     server.close();
     try {

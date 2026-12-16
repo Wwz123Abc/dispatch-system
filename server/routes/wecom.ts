@@ -328,11 +328,11 @@ wecomRouter.get('/wecom/notify-logs', requireAuth, requireRoles('admin'), (req, 
   res.json({ logs });
 });
 
-// 7. 部门列表与限定部门通讯录同步向导
+// 7. 部门列表与限定部门通讯录同步向导（严格限管理员）
 wecomRouter.get(
   '/wecom/departments',
   requireAuth,
-  requireRoles('admin', 'dispatcher', 'hr'),
+  requireRoles('admin'),
   async (_req, res) => {
     try {
       const departments = await listWecomDepartments();
@@ -346,7 +346,7 @@ wecomRouter.get(
 wecomRouter.post(
   '/wecom/sync/preview',
   requireAuth,
-  requireRoles('admin', 'dispatcher', 'hr'),
+  requireRoles('admin'),
   async (req, res) => {
     const deptIds = Array.isArray(req.body?.deptIds)
       ? req.body.deptIds.map((x: any) => Number(x)).filter((n: number) => Number.isFinite(n) && n > 0)
@@ -440,7 +440,7 @@ wecomRouter.post(
 wecomRouter.post(
   '/wecom/sync/apply',
   requireAuth,
-  requireRoles('admin', 'dispatcher', 'hr'),
+  requireRoles('admin'),
   (req, res) => {
     const { bindings = [], imports = [], deactivations = [] } = req.body || {};
     const nowStr = getLocalDateTimeStr();
@@ -455,12 +455,25 @@ wecomRouter.post(
         const userId = Number(b.userId);
         const uid = String(b.userid || '').trim();
         if (!userId || !uid) continue;
-        db.prepare(`UPDATE users SET wecom_userid = ?, wecom_bound_at = ? WHERE id = ?`).run(
-          uid,
-          nowStr,
-          userId
-        );
-        boundCount += 1;
+        const target = db
+          .prepare(`SELECT id, is_active, wecom_userid FROM users WHERE id = ?`)
+          .get(userId) as { id: number; is_active: number; wecom_userid: string | null } | undefined;
+        if (!target || target.is_active !== 1) {
+          throw new Error(`绑定失败：目标账号 #${userId} 不存在或已停用`);
+        }
+        if (target.wecom_userid && target.wecom_userid.trim() !== '') {
+          throw new Error(`绑定失败：目标账号 #${userId} 已绑定企微账号 ${target.wecom_userid}`);
+        }
+        const conflict = db
+          .prepare(`SELECT id FROM users WHERE LOWER(wecom_userid) = LOWER(?) AND id != ?`)
+          .get(uid, userId) as { id: number } | undefined;
+        if (conflict) {
+          throw new Error(`绑定失败：企微账号 ${uid} 已被其他系统账号绑定`);
+        }
+        const upd = db
+          .prepare(`UPDATE users SET wecom_userid = ?, wecom_bound_at = ? WHERE id = ?`)
+          .run(uid, nowStr, userId);
+        if (upd.changes > 0) boundCount += 1;
       }
 
       for (const imp of Array.isArray(imports) ? imports : []) {
@@ -486,7 +499,7 @@ wecomRouter.post(
         const bench = getLevelBenchmark(expLevel);
         const rate = Number(imp.standardRate) > 0 ? Number(imp.standardRate) : bench.benchmarkRate;
         let engineerId: number | null = null;
-        if (role === 'engineer' || imp.createEngineer !== false) {
+        if (role === 'engineer' || imp.createEngineer === true) {
           const engCode = nextCode('ENG', 'engineers', 'engineer_code');
           const er = db
             .prepare(
@@ -514,13 +527,27 @@ wecomRouter.post(
         importedCount += 1;
       }
 
-      for (const dUserId of Array.isArray(deactivations) ? deactivations : []) {
-        const uid = Number(dUserId);
-        if (!uid || uid === req.user!.userId) continue;
-        db.prepare(
-          `UPDATE users SET is_active = 0, token_version = token_version + 1 WHERE id = ?`
-        ).run(uid);
-        deactivatedCount += 1;
+      const deactIds = Array.from(
+        new Set(
+          (Array.isArray(deactivations) ? deactivations : [])
+            .map((x: any) => Number(x))
+            .filter((n: number) => Number.isFinite(n) && n > 0 && n !== req.user!.userId)
+        )
+      );
+      if (deactIds.length > 0) {
+        const activeAdmins = db
+          .prepare(`SELECT id FROM users WHERE role = 'admin' AND is_active = 1`)
+          .all() as { id: number }[];
+        const remainingAdmins = activeAdmins.filter((a) => !deactIds.includes(a.id));
+        if (remainingAdmins.length < 1) {
+          throw new Error('禁止停用系统中最后一个活跃管理员账号');
+        }
+        for (const uid of deactIds) {
+          const upd = db
+            .prepare(`UPDATE users SET is_active = 0, token_version = token_version + 1 WHERE id = ? AND is_active = 1`)
+            .run(uid);
+          if (upd.changes > 0) deactivatedCount += 1;
+        }
       }
 
       writeAuditLog({

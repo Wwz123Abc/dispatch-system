@@ -428,9 +428,14 @@ authAndMasterRouter.patch(
 );
 
 // ==================== 3. 岗位等级工价与目标利用率配置 ====================
-authAndMasterRouter.get('/benchmarks', requireAuth, (_req, res) => {
+authAndMasterRouter.get('/benchmarks', requireAuth, (req, res) => {
+  const isEngineer = req.user!.role === 'engineer';
   const rows = db
-    .prepare(`SELECT * FROM level_benchmarks ORDER BY benchmark_rate ASC`)
+    .prepare(
+      isEngineer
+        ? `SELECT exp_level, target_utilization, updated_at FROM level_benchmarks ORDER BY benchmark_rate ASC`
+        : `SELECT * FROM level_benchmarks ORDER BY benchmark_rate ASC`
+    )
     .all();
   res.json({ benchmarks: rows });
 });

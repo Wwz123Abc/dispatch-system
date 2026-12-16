@@ -22,10 +22,12 @@ import {
   JOB_ROLES,
   EXP_LEVELS,
   MEMBER_ROLES,
+  buildDefaultStageAllocations,
   getLocalDateStr,
   getLocalDateOffsetStr,
   type ExpLevel,
   type ProjectCategory,
+  type StageAllocationItem,
 } from '../shared/domain';
 
 interface ProjectsPageProps {
@@ -120,6 +122,19 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
     perPersonHours: number;
   };
   const [createDemands, setCreateDemands] = useState<CreateDemandRow[]>([]);
+  const [createStageAllocations, setCreateStageAllocations] = useState<StageAllocationItem[]>(() =>
+    buildDefaultStageAllocations(STAGE_CHAINS['技术研发类'])
+  );
+  const [syncCostWithHours, setSyncCostWithHours] = useState(true);
+  const [showEditStageAlloc, setShowEditStageAlloc] = useState(false);
+  const [editStageAllocs, setEditStageAllocs] = useState<StageAllocationItem[]>([]);
+
+  const getStageNamesForCategory = (cat: ProjectCategory, stList: any[]): string[] => {
+    const matched = (stList || [])
+      .filter((s: any) => s.project_category === cat)
+      .map((s: any) => String(s.stage_name));
+    return matched.length > 0 ? matched : [...(STAGE_CHAINS[cat] || [])];
+  };
 
   const buildDemandRowsForTemplate = (tplName: string, tpls: any[]): CreateDemandRow[] => {
     if (!tplName || tplName === '自定义') return [];
@@ -165,14 +180,15 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
         apiFetch('/api/stage-templates'),
         apiFetch('/api/template-sets'),
         apiFetch('/api/templates'),
-        apiFetch('/api/benchmarks'),
+        canManage ? apiFetch('/api/benchmarks') : Promise.resolve({ benchmarks: [] }),
         canManage ? apiFetch('/api/users/pm-options').catch(() => ({ pms: [] })) : Promise.resolve({ pms: [] }),
       ]);
       setProjects(pRes.projects || []);
       setEngineers(eRes.engineers || []);
       const bls = blRes.businessLines || [];
       setBusinessLines(bls);
-      setStageTemplates(stRes.stageTemplates || []);
+      const stList = stRes.stageTemplates || [];
+      setStageTemplates(stList);
       const pms = pmRes.pms || [];
       setPmOptions(pms);
       const sets = tsRes.templateSets || [];
@@ -282,6 +298,18 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
     const totalHours = payloadDemands.reduce((s, d) => s + d.demandHours, 0);
     const totalHeadcount = payloadDemands.reduce((s, d) => s + d.demandHeadcount, 0);
     const overviewRoles = Array.from(new Set(payloadDemands.map((d) => d.jobRole)));
+    const sumHoursRatio = createStageAllocations.reduce((s, a) => s + Number(a.hoursRatio || 0), 0);
+    const sumCostRatio = createStageAllocations.reduce((s, a) => s + Number(a.costRatio || 0), 0);
+    if (
+      createStageAllocations.length > 0 &&
+      (Math.abs(sumHoursRatio - 100) > 0.2 || Math.abs(sumCostRatio - 100) > 0.2)
+    ) {
+      setToast({
+        type: 'err',
+        text: `各阶段工时占比合计（${sumHoursRatio.toFixed(1)}%）与成本占比合计（${sumCostRatio.toFixed(1)}%）均须等于 100%`,
+      });
+      return;
+    }
     try {
       const res = await apiFetch('/api/projects', {
         method: 'POST',
@@ -291,6 +319,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
           overviewHeadcount: totalHeadcount,
           overviewRoles,
           demands: payloadDemands,
+          stageAllocations: createStageAllocations,
           leadEngineerId: Number(createForm.leadEngineerId),
           pmUserId: createForm.pmUserId ? Number(createForm.pmUserId) : undefined,
         }),
@@ -1285,12 +1314,16 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                   <label className="block text-xs font-medium text-slate-700 mb-1">项目大类 *</label>
                   <select
                     value={createForm.projectCategory}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextCat = e.target.value as ProjectCategory;
                       setCreateForm({
                         ...createForm,
-                        projectCategory: e.target.value as ProjectCategory,
-                      })
-                    }
+                        projectCategory: nextCat,
+                      });
+                      setCreateStageAllocations(
+                        buildDefaultStageAllocations(getStageNamesForCategory(nextCat, stageTemplates))
+                      );
+                    }}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg"
                   >
                     {PROJECT_CATEGORIES.map((c) => (
@@ -1531,6 +1564,165 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                         </span>
                       )}
                     </div>
+                  </div>
+                </div>
+                {/* 阶段节点工时与成本占比配置（紧邻备注上方） */}
+                <div className="sm:col-span-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                    <label className="block text-xs font-medium text-slate-700">
+                      阶段节点工时与成本占比（{createStageAllocations.length} 阶段 · 用于派工阶段匹配对比）
+                    </label>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                      <label className="inline-flex items-center gap-1 text-slate-600 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={syncCostWithHours}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setSyncCostWithHours(checked);
+                            if (checked) {
+                              setCreateStageAllocations((prev) =>
+                                prev.map((a) => ({ ...a, costRatio: a.hoursRatio }))
+                              );
+                            }
+                          }}
+                        />
+                        <span>成本占比跟随工时占比</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const n = createStageAllocations.length;
+                          if (n === 0) return;
+                          const base = Math.round((100 / n) * 10) / 10;
+                          const rem = Math.round((100 - base * n) * 10) / 10;
+                          setCreateStageAllocations((prev) =>
+                            prev.map((a, idx) => {
+                              const v = idx === prev.length - 1 ? Math.round((base + rem) * 10) / 10 : base;
+                              return { ...a, hoursRatio: v, costRatio: v };
+                            })
+                          );
+                        }}
+                        className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
+                      >
+                        均分 100%
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCreateStageAllocations(
+                            buildDefaultStageAllocations(
+                              getStageNamesForCategory(createForm.projectCategory, stageTemplates)
+                            )
+                          )
+                        }
+                        className="px-2 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 cursor-pointer"
+                      >
+                        恢复默认
+                      </button>
+                    </div>
+                  </div>
+                  <div className="border border-slate-200 rounded-xl overflow-x-auto bg-slate-50/40">
+                    <table className="w-full min-w-[540px] text-xs text-left">
+                      <thead className="bg-slate-100/80 text-slate-600 border-b border-slate-200">
+                        <tr>
+                          <th className="px-2.5 py-2">阶段节点</th>
+                          <th className="px-2 py-2 w-28">工时占比 (%)</th>
+                          <th className="px-2.5 py-2 text-right">预计工时</th>
+                          <th className="px-2 py-2 w-28">成本占比 (%)</th>
+                          <th className="px-2.5 py-2 text-right">预计成本</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 bg-white">
+                        {createStageAllocations.map((st, idx) => {
+                          const stHours =
+                            Math.round(((createSummary.hours * Number(st.hoursRatio || 0)) / 100) * 10) / 10;
+                          const stCost = Math.round(
+                            (createSummary.cost * Number(st.costRatio || 0)) / 100
+                          );
+                          return (
+                            <tr key={st.stageName}>
+                              <td className="px-2.5 py-1.5 font-medium text-slate-800">
+                                <span className="text-slate-400 mr-1.5">{idx + 1}.</span>
+                                {st.stageName}
+                              </td>
+                              <td className="px-2 py-1">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={100}
+                                  step="0.5"
+                                  value={st.hoursRatio}
+                                  onChange={(e) => {
+                                    const val = Math.max(0, Math.min(100, Number(e.target.value || 0)));
+                                    setCreateStageAllocations((prev) =>
+                                      prev.map((r, i) =>
+                                        i === idx
+                                          ? {
+                                              ...r,
+                                              hoursRatio: val,
+                                              costRatio: syncCostWithHours ? val : r.costRatio,
+                                            }
+                                          : r
+                                      )
+                                    );
+                                  }}
+                                  className="w-full px-2 py-1 border border-slate-300 rounded tabular-nums bg-white"
+                                />
+                              </td>
+                              <td className="px-2.5 py-1.5 text-right tabular-nums text-slate-700">
+                                {stHours} h
+                              </td>
+                              <td className="px-2 py-1">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={100}
+                                  step="0.5"
+                                  disabled={syncCostWithHours}
+                                  value={st.costRatio}
+                                  onChange={(e) => {
+                                    const val = Math.max(0, Math.min(100, Number(e.target.value || 0)));
+                                    setCreateStageAllocations((prev) =>
+                                      prev.map((r, i) => (i === idx ? { ...r, costRatio: val } : r))
+                                    );
+                                  }}
+                                  className="w-full px-2 py-1 border border-slate-300 rounded tabular-nums bg-white disabled:bg-slate-100 disabled:text-slate-500"
+                                />
+                              </td>
+                              <td className="px-2.5 py-1.5 text-right tabular-nums font-medium text-indigo-700">
+                                {fmtMoney(stCost)}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                    {(() => {
+                      const sumH = Math.round(
+                        createStageAllocations.reduce((s, a) => s + Number(a.hoursRatio || 0), 0) * 10
+                      ) / 10;
+                      const sumC = Math.round(
+                        createStageAllocations.reduce((s, a) => s + Number(a.costRatio || 0), 0) * 10
+                      ) / 10;
+                      const okH = Math.abs(sumH - 100) <= 0.1;
+                      const okC = Math.abs(sumC - 100) <= 0.1;
+                      return (
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-slate-50 border-t border-slate-200 text-[11px]">
+                          <div className="flex flex-wrap items-center gap-3">
+                            <span className={okH ? 'text-emerald-700 font-medium' : 'text-rose-600 font-semibold'}>
+                              工时占比合计：{sumH}% {okH ? '✓' : '（须等于 100%）'}
+                            </span>
+                            <span className={okC ? 'text-emerald-700 font-medium' : 'text-rose-600 font-semibold'}>
+                              成本占比合计：{sumC}% {okC ? '✓' : '（须等于 100%）'}
+                            </span>
+                          </div>
+                          <span className="text-slate-600 tabular-nums">
+                            分配基准：{createSummary.hours} h · {fmtMoney(createSummary.cost)}
+                          </span>
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
                 <div className="sm:col-span-2">
@@ -2019,9 +2211,131 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
               </div>
             )}
 
-            {/* Tab 2: 阶段流转管控（支持本项目自定义增删改排序） */}
+            {/* Tab 2: 阶段流转管控（支持本项目自定义增删改排序 + 节点工时/成本占比对比） */}
             {detailTab === 'stages' && (
               <div className="space-y-4">
+                {canEditProject(detail.project) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200 text-xs">
+                    <span className="text-slate-600">
+                      按各阶段节点工时与成本占比自动分摊项目需求预算，并与派工/报工实时对照。
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!showEditStageAlloc) {
+                          const hasSaved = (detail.stages || []).some(
+                            (st: any) => Number(st.hours_ratio || 0) > 0
+                          );
+                          setEditStageAllocs(
+                            hasSaved
+                              ? (detail.stages || []).map((st: any) => ({
+                                  stageName: st.stage_name,
+                                  hoursRatio: Number(st.hours_ratio || 0),
+                                  costRatio: Number(st.cost_ratio || st.hours_ratio || 0),
+                                }))
+                              : buildDefaultStageAllocations(
+                                  (detail.stages || []).map((st: any) => st.stage_name)
+                                )
+                          );
+                        }
+                        setShowEditStageAlloc((v) => !v);
+                      }}
+                      className="px-2.5 py-1 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-lg font-medium cursor-pointer"
+                    >
+                      {showEditStageAlloc ? '收起占比设置' : '调整阶段工时/成本占比'}
+                    </button>
+                  </div>
+                )}
+
+                {showEditStageAlloc && canEditProject(detail.project) && (
+                  <div className="bg-indigo-50/40 border border-indigo-200 rounded-xl p-3 space-y-2 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {editStageAllocs.map((a, idx) => (
+                        <div
+                          key={a.stageName}
+                          className="bg-white border border-slate-200 rounded-lg px-2.5 py-2 flex items-center justify-between gap-2"
+                        >
+                          <span className="font-medium text-slate-800 truncate">
+                            {idx + 1}. {a.stageName}
+                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-[11px] text-slate-500">工时%</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              step="0.5"
+                              value={a.hoursRatio}
+                              onChange={(e) => {
+                                const val = Math.max(0, Math.min(100, Number(e.target.value || 0)));
+                                setEditStageAllocs((prev) =>
+                                  prev.map((r, i) => (i === idx ? { ...r, hoursRatio: val } : r))
+                                );
+                              }}
+                              className="w-16 px-1.5 py-1 border border-slate-300 rounded tabular-nums"
+                            />
+                            <span className="text-[11px] text-slate-500">成本%</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              step="0.5"
+                              value={a.costRatio}
+                              onChange={(e) => {
+                                const val = Math.max(0, Math.min(100, Number(e.target.value || 0)));
+                                setEditStageAllocs((prev) =>
+                                  prev.map((r, i) => (i === idx ? { ...r, costRatio: val } : r))
+                                );
+                              }}
+                              className="w-16 px-1.5 py-1 border border-slate-300 rounded tabular-nums"
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <span className="text-[11px] text-slate-600">
+                        工时占比合计：
+                        <strong>
+                          {Math.round(
+                            editStageAllocs.reduce((s, a) => s + Number(a.hoursRatio || 0), 0) * 10
+                          ) / 10}
+                          %
+                        </strong>{' '}
+                        · 成本占比合计：
+                        <strong>
+                          {Math.round(
+                            editStageAllocs.reduce((s, a) => s + Number(a.costRatio || 0), 0) * 10
+                          ) / 10}
+                          %
+                        </strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await apiFetch(
+                              `/api/projects/${detail.project.id}/stages/allocations`,
+                              {
+                                method: 'PATCH',
+                                body: JSON.stringify({ allocations: editStageAllocs }),
+                              }
+                            );
+                            setShowEditStageAlloc(false);
+                            await openDetail(detail.project.id);
+                            setToast({ type: 'ok', text: '阶段工时与成本占比已更新并重算阶段预算' });
+                          } catch (err: any) {
+                            setToast({ type: 'err', text: err?.message || '保存占比失败' });
+                          }
+                        }}
+                        className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-medium cursor-pointer"
+                      >
+                        保存并重算阶段预算
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="space-y-2">
                   {detail.stages.map((s: any, idx: number) => (
                     <div
@@ -2033,17 +2347,47 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                       }`}
                     >
                       <div>
-                        <div className="font-semibold text-slate-900">
-                          {s.stage_order}. {s.stage_name}
-                          <span className="ml-2 px-2 py-0.5 rounded bg-white border border-slate-200 font-normal">
+                        <div className="font-semibold text-slate-900 flex flex-wrap items-center gap-2">
+                          <span>
+                            {s.stage_order}. {s.stage_name}
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-white border border-slate-200 font-normal">
                             {s.stage_status}
                           </span>
+                          {Number(s.hours_ratio || 0) > 0 && (
+                            <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-normal text-[11px]">
+                              工时 {s.hours_ratio}%
+                              {user.role !== 'engineer' && s.cost_ratio !== undefined
+                                ? ` / 成本 ${s.cost_ratio}%`
+                                : ''}
+                            </span>
+                          )}
                         </div>
-                        <div className="text-slate-500 mt-1">
-                          计划需求 {s.planned_hours}h · 已派工 {s.dispatched_hours}h · 已报工{' '}
+                        <div className="text-slate-500 mt-1 tabular-nums">
+                          计划工时 {s.planned_hours}h · 已派工 {s.dispatched_hours}h · 已报工{' '}
                           {s.reported_hours}h
                           {s.entered_at && ` · 进入日：${s.entered_at}`}
                         </div>
+                        {user.role !== 'engineer' && s.planned_cost !== undefined && (
+                          <div className="text-slate-600 mt-0.5 tabular-nums text-[11px]">
+                            阶段预算 {fmtMoney(s.planned_cost)} · 已派工成本{' '}
+                            {fmtMoney(s.dispatched_cost || 0)} · 已报工成本{' '}
+                            {fmtMoney(s.reported_cost || 0)}
+                            {Number(s.planned_cost || 0) > 0 && (
+                              <span
+                                className={`ml-2 font-medium ${
+                                  Number(s.cost_variance || 0) > 0
+                                    ? 'text-rose-600'
+                                    : 'text-emerald-700'
+                                }`}
+                              >
+                                {Number(s.cost_variance || 0) > 0
+                                  ? `（超支 +${fmtMoney(s.cost_variance)}）`
+                                  : `（结余 ${fmtMoney(Math.abs(Number(s.cost_variance || 0)))}）`}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                       {canManage && (
                         <div className="flex flex-wrap items-center gap-1.5">

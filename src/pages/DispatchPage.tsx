@@ -61,6 +61,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
   const [projects, setProjects] = useState<any[]>([]);
   const [projectMembers, setProjectMembers] = useState<any[]>([]);
   const [projectStages, setProjectStages] = useState<any[]>([]);
+  const [showAllStageCompare, setShowAllStageCompare] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [coordTarget, setCoordTarget] = useState<any>(null);
   const [coordAction, setCoordAction] = useState('确认放行');
@@ -1172,6 +1173,135 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                   </div>
                 </div>
               )}
+
+              {batchRows.length > 0 && projectStages.length > 0 && user.role !== 'engineer' && (() => {
+                const activeStageNames = new Set(batchRows.map((r) => r.stageName).filter(Boolean));
+                const compareStages = showAllStageCompare
+                  ? projectStages
+                  : projectStages.filter((s: any) => activeStageNames.has(s.stage_name));
+                const displayStages = compareStages.length > 0 ? compareStages : projectStages;
+                return (
+                  <div className="border border-indigo-200 rounded-xl bg-indigo-50/40 p-3 space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-indigo-950">
+                        阶段工时与成本实时匹配对比（已派工 + 本次拟派 vs 阶段预算）
+                      </span>
+                      <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={showAllStageCompare}
+                          onChange={(e) => setShowAllStageCompare(e.target.checked)}
+                        />
+                        <span>显示项目全部 {projectStages.length} 个阶段</span>
+                      </label>
+                    </div>
+                    <div className="overflow-x-auto bg-white rounded-lg border border-indigo-100">
+                      <table className="w-full min-w-[680px] text-[11px] text-left">
+                        <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                          <tr>
+                            <th className="px-2.5 py-1.5">阶段（占比）</th>
+                            <th className="px-2.5 py-1.5 text-right">阶段计划工时</th>
+                            <th className="px-2.5 py-1.5 text-right">已派 + 本次拟派</th>
+                            <th className="px-2.5 py-1.5 text-right">工时盈余 / 超支</th>
+                            <th className="px-2.5 py-1.5 text-right">阶段预算成本</th>
+                            <th className="px-2.5 py-1.5 text-right">已派 + 本次拟派</th>
+                            <th className="px-2.5 py-1.5 text-right">成本结余 / 超支</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {displayStages.map((st: any) => {
+                            const matchingRows = batchRows.filter((r) => r.stageName === st.stage_name);
+                            const pendingH = matchingRows.reduce(
+                              (sum, r) => sum + Number(r.dispatchHours || 0),
+                              0
+                            );
+                            const pendingC = matchingRows.reduce((sum, r) => {
+                              const m = projectMembers.find(
+                                (pm) => String(pm.engineer_id) === r.engineerId
+                              );
+                              const rate = Number(m?.standard_rate || 350);
+                              const hasWk = (r.dispatchDates || []).some((dt: string) => {
+                                const dow = new Date(`${dt}T00:00:00Z`).getUTCDay();
+                                return dow === 0 || dow === 6;
+                              });
+                              return sum + Math.round(Number(r.dispatchHours || 0) * rate * (hasWk ? 1.5 : 1.0));
+                            }, 0);
+                            const planH = Number(st.planned_hours || 0);
+                            const existH = Number(st.dispatched_hours || 0);
+                            const afterH = Math.round((existH + pendingH) * 10) / 10;
+                            const diffH = Math.round((afterH - planH) * 10) / 10;
+
+                            const planC = Math.round(Number(st.planned_cost || 0));
+                            const existC = Math.round(Number(st.dispatched_cost || 0));
+                            const afterC = existC + pendingC;
+                            const diffC = afterC - planC;
+
+                            return (
+                              <tr key={st.id} className={pendingH > 0 ? 'bg-indigo-50/30' : ''}>
+                                <td className="px-2.5 py-1.5 font-medium text-slate-800">
+                                  {st.stage_order}. {st.stage_name}
+                                  {Number(st.hours_ratio || 0) > 0 && (
+                                    <span className="ml-1.5 text-[10px] text-indigo-600 font-normal">
+                                      ({st.hours_ratio}% / {st.cost_ratio ?? st.hours_ratio}%)
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="px-2.5 py-1.5 text-right tabular-nums text-slate-700">
+                                  {planH}h
+                                </td>
+                                <td className="px-2.5 py-1.5 text-right tabular-nums">
+                                  {existH}h + <strong className="text-indigo-700">{pendingH}h</strong> ={' '}
+                                  <strong>{afterH}h</strong>
+                                </td>
+                                <td className="px-2.5 py-1.5 text-right tabular-nums">
+                                  {planH > 0 ? (
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded font-medium ${
+                                        diffH > 0
+                                          ? 'bg-rose-50 text-rose-700'
+                                          : 'bg-emerald-50 text-emerald-700'
+                                      }`}
+                                    >
+                                      {diffH > 0 ? `超 +${diffH}h` : `余 ${Math.abs(diffH)}h`}
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-400">未设预算</span>
+                                  )}
+                                </td>
+                                <td className="px-2.5 py-1.5 text-right tabular-nums text-slate-700">
+                                  {fmtMoney(planC)}
+                                </td>
+                                <td className="px-2.5 py-1.5 text-right tabular-nums">
+                                  {fmtMoney(existC)} +{' '}
+                                  <strong className="text-indigo-700">{fmtMoney(pendingC)}</strong> ={' '}
+                                  <strong>{fmtMoney(afterC)}</strong>
+                                </td>
+                                <td className="px-2.5 py-1.5 text-right tabular-nums">
+                                  {planC > 0 ? (
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded font-medium ${
+                                        diffC > 0
+                                          ? 'bg-rose-50 text-rose-700'
+                                          : 'bg-emerald-50 text-emerald-700'
+                                      }`}
+                                    >
+                                      {diffC > 0
+                                        ? `超支 +${fmtMoney(diffC)}`
+                                        : `结余 ${fmtMoney(Math.abs(diffC))}`}
+                                    </span>
+                                  ) : (
+                                    <span className="text-slate-400">未设预算</span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {batchRows.length > 0 && (
                 <div className="border border-slate-200 rounded-xl overflow-x-auto">

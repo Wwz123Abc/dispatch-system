@@ -120,7 +120,58 @@ export interface WecomDepartment {
   order: number;
 }
 
+function isDemoWecomFallback(): boolean {
+  if (process.env.ERS_DEMO_MODE !== 'true') return false;
+  const cfg = getWecomConfig();
+  return !cfg.corp_id.trim() || !cfg.app_secret.trim();
+}
+
+const DEMO_WECOM_DEPARTMENTS: WecomDepartment[] = [
+  { id: 2, name: 'Colibri Group', parentid: 1, order: 10000 },
+  { id: 10, name: '深圳科瑞研发中心', parentid: 2, order: 9000 },
+  { id: 20, name: '苏州科瑞', parentid: 2, order: 8000 },
+  { id: 30, name: '成都鹰诺', parentid: 2, order: 7000 },
+  { id: 40, name: '集团总部职能', parentid: 2, order: 6000 },
+  { id: 101, name: '新能源装备事业部', parentid: 10, order: 9500 },
+  { id: 102, name: '3C自动化事业部', parentid: 10, order: 9000 },
+  { id: 103, name: '半导体封装事业部', parentid: 10, order: 8500 },
+  { id: 104, name: '平台软件与视觉部', parentid: 10, order: 8000 },
+  { id: 1011, name: '锂电机械设计一组', parentid: 101, order: 9000 },
+  { id: 1012, name: '锂电机械设计二组', parentid: 101, order: 8500 },
+  { id: 1013, name: '锂电电气控制组', parentid: 101, order: 8000 },
+  { id: 1021, name: '3C精密机构组', parentid: 102, order: 9000 },
+  { id: 1022, name: '3C测试验证组', parentid: 102, order: 8500 },
+  { id: 1031, name: '固晶邦定机械组', parentid: 103, order: 9000 },
+  { id: 1032, name: '半导体运动控制组', parentid: 103, order: 8500 },
+  { id: 1041, name: '视觉算法组', parentid: 104, order: 9000 },
+  { id: 1042, name: '运动控制软件组', parentid: 104, order: 8500 },
+  { id: 1043, name: '工业信息化组', parentid: 104, order: 8000 },
+  { id: 201, name: '苏州研发工程部', parentid: 20, order: 9000 },
+  { id: 2011, name: '苏州机械设计组', parentid: 201, order: 9000 },
+  { id: 2012, name: '苏州电气自动化组', parentid: 201, order: 8500 },
+  { id: 301, name: '成都精密治具研发部', parentid: 30, order: 9000 },
+  { id: 401, name: '人力资源管理部', parentid: 40, order: 9000 },
+  { id: 402, name: 'IT信息管理部', parentid: 40, order: 8500 },
+];
+
+const DEMO_WECOM_USERS: WecomMemberBasic[] = [
+  { userid: 'linzhiyuan', name: '林致远', department: [101, 1011] },
+  { userid: 'suwanqing', name: '苏婉清', department: [103, 1032] },
+  { userid: 'zhouhaoran', name: '周浩然', department: [101, 1012] },
+  { userid: 'xusiqi', name: '许思琪', department: [104, 1041] },
+  { userid: 'pm_chen', name: '陈峰', department: [101] },
+  { userid: 'dispatcher', name: '王敏', department: [10] },
+  { userid: 'zhangminghao', name: '张明浩', department: [1013] },
+  { userid: 'liuyuting', name: '刘雨婷', department: [1042] },
+  { userid: 'chenzexi', name: '陈泽西', department: [1021] },
+  { userid: 'huangjiawei', name: '黄家伟', department: [2011] },
+  { userid: 'wuhongyu', name: '吴宏宇', department: [301] },
+];
+
 export async function listWecomDepartments(): Promise<WecomDepartment[]> {
+  if (isDemoWecomFallback()) {
+    return DEMO_WECOM_DEPARTMENTS;
+  }
   const token = await getWecomAccessToken();
   const simpleUrl = `https://qyapi.weixin.qq.com/cgi-bin/department/simplelist?access_token=${encodeURIComponent(
     token
@@ -180,6 +231,20 @@ export interface WecomMemberBasic {
 }
 
 export async function listWecomDepartmentUsers(deptIds: number[]): Promise<WecomMemberBasic[]> {
+  if (isDemoWecomFallback()) {
+    const allowed = new Set<number>(deptIds.length > 0 ? deptIds : [2]);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const d of DEMO_WECOM_DEPARTMENTS) {
+        if (allowed.has(d.parentid) && !allowed.has(d.id)) {
+          allowed.add(d.id);
+          changed = true;
+        }
+      }
+    }
+    return DEMO_WECOM_USERS.filter((u) => u.department.some((did) => allowed.has(did)));
+  }
   const token = await getWecomAccessToken();
   const seen = new Map<string, WecomMemberBasic>();
   const targets = deptIds.length > 0 ? deptIds : [1];
