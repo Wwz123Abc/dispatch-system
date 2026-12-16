@@ -7,7 +7,12 @@ import {
   normalizeWeekCode,
   weekCodeToDateRange,
 } from './helpers.js';
-import { getCurrentWeekCode, type ExpLevel } from '../src/shared/domain.js';
+import {
+  EXP_LEVEL_ORDER,
+  getCurrentWeekCode,
+  normalizeExpLevel,
+  type ExpLevel,
+} from '../src/shared/domain.js';
 
 export interface MasterPlanParams {
   granularity?: 'week' | 'month';
@@ -16,12 +21,7 @@ export interface MasterPlanParams {
   jobRole?: string;
 }
 
-const EXP_RANK: Record<string, number> = {
-  初级: 1,
-  中级: 2,
-  高级: 3,
-  专家: 4,
-};
+const EXP_RANK = EXP_LEVEL_ORDER;
 
 function addDays(dateStr: string, days: number): string {
   const d = new Date(`${dateStr}T00:00:00Z`);
@@ -127,7 +127,7 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
     // 按 (岗位, 等级) 统计已承诺工时（取派工工时与已通过报工的较大值，再加上无派工关联的已通过报工，避免已派工未报工被重复排班）
     const committedByRoleLevelRows = db
       .prepare(
-        `SELECT d.job_role, COALESCE(e.exp_level, '中级') as exp_level,
+        `SELECT d.job_role, COALESCE(e.exp_level, '工程师') as exp_level,
                 COALESCE(SUM(MAX(d.dispatch_hours, COALESCE((
                   SELECT SUM(t.hours) FROM timesheets t
                   WHERE t.dispatch_id = d.id AND t.status = '通过' AND t.work_category = '项目有效工时'
@@ -135,7 +135,7 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
          FROM dispatches d
          LEFT JOIN engineers e ON e.id = d.engineer_id
          WHERE d.project_id = ? AND d.dispatch_status NOT IN ('已撤销', '已顺延')
-         GROUP BY d.job_role, COALESCE(e.exp_level, '中级')`
+         GROUP BY d.job_role, COALESCE(e.exp_level, '工程师')`
       )
       .all(proj.id) as { job_role: string; exp_level: string; sum_h: number }[];
     const unlinkedRepRows = db
@@ -229,7 +229,7 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
       });
     } else {
       const fallbackRole = proj.lead_job_role || '机械';
-      const fallbackLevel = proj.lead_exp_level || '中级';
+      const fallbackLevel = proj.lead_exp_level || '工程师';
       const remainH = Number(Math.max(0, Number(proj.budget_hours || 0) - totalReportedAll).toFixed(2));
       pushSpreadSlices(fallbackRole, fallbackLevel, remainH, true);
     }
@@ -262,7 +262,7 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
   const engWeekMap: Record<string, EngWeekState> = {};
 
   for (const eng of engineers) {
-    const bench = getLevelBenchmark((eng.exp_level || '中级') as ExpLevel);
+    const bench = getLevelBenchmark((eng.exp_level || '工程师') as ExpLevel);
     for (const wc of weekBuckets) {
       let weeklyCap = 0;
       if (eng.status !== '休假') {
@@ -636,7 +636,7 @@ export interface AnnualTrendParams {
   year?: number;
   period?: 'week' | 'month' | 'quarter' | 'year';
   jobRole?: string;
-  seniorFilter?: 'all_senior' | '高级' | '专家';
+  seniorFilter?: 'all_senior' | '高级工程师' | '资深工程师' | '高级' | '专家';
 }
 
 export function buildAnnualDemandActualTrend(params: AnnualTrendParams) {
@@ -646,14 +646,15 @@ export function buildAnnualDemandActualTrend(params: AnnualTrendParams) {
       ? params.period
       : 'month';
   const filterRole = params.jobRole?.trim() || '';
-  const seniorFilter: 'all_senior' | '高级' | '专家' =
-    params.seniorFilter === '高级' || params.seniorFilter === '专家'
-      ? params.seniorFilter
+  const normSenior = normalizeExpLevel(params.seniorFilter);
+  const seniorFilter: 'all_senior' | '高级工程师' | '资深工程师' =
+    normSenior === '高级工程师' || normSenior === '资深工程师'
+      ? normSenior
       : 'all_senior';
 
   const matchesSenior = (level: string) =>
     seniorFilter === 'all_senior'
-      ? level === '高级' || level === '专家'
+      ? level === '高级工程师' || level === '资深工程师'
       : level === seniorFilter;
 
   let bucketKeys: string[] = [];
@@ -745,7 +746,7 @@ export function buildAnnualDemandActualTrend(params: AnnualTrendParams) {
         : [
             {
               job_role: proj.lead_job_role || '机械',
-              exp_level: proj.lead_exp_level || '中级',
+              exp_level: proj.lead_exp_level || '工程师',
               demand_hours: Number(proj.budget_hours || 0),
             },
           ];

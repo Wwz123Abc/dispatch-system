@@ -52,17 +52,38 @@ export const TEMPLATE_SUMMARY: Record<
 export const JOB_ROLES = ['项目工程师', '系统工程师', '机械', '电气', '软件'] as const;
 export type JobRole = (typeof JOB_ROLES)[number];
 
-export const EXP_LEVELS = ['初级', '中级', '高级', '专家'] as const;
+export const EXP_LEVELS = ['助理工程师', '工程师', '高级工程师', '资深工程师'] as const;
 export type ExpLevel = (typeof EXP_LEVELS)[number];
+
+export const LEGACY_EXP_LEVEL_MAP: Record<string, ExpLevel> = {
+  初级: '助理工程师',
+  中级: '工程师',
+  高级: '高级工程师',
+  专家: '资深工程师',
+};
+
+export const EXP_LEVEL_ORDER: Record<string, number> = {
+  助理工程师: 1,
+  工程师: 2,
+  高级工程师: 3,
+  资深工程师: 4,
+};
+
+export function normalizeExpLevel(raw: unknown): ExpLevel | null {
+  const s = String(raw || '').trim();
+  if ((EXP_LEVELS as readonly string[]).includes(s)) return s as ExpLevel;
+  if (s in LEGACY_EXP_LEVEL_MAP) return LEGACY_EXP_LEVEL_MAP[s];
+  return null;
+}
 
 export const DEFAULT_LEVEL_CONFIG: Record<
   ExpLevel,
   { benchmarkRate: number; targetUtilization: number }
 > = {
-  初级: { benchmarkRate: 300, targetUtilization: 0.9 },
-  中级: { benchmarkRate: 350, targetUtilization: 0.8 },
-  高级: { benchmarkRate: 400, targetUtilization: 0.7 },
-  专家: { benchmarkRate: 450, targetUtilization: 0.6 },
+  助理工程师: { benchmarkRate: 300, targetUtilization: 0.9 },
+  工程师: { benchmarkRate: 350, targetUtilization: 0.8 },
+  高级工程师: { benchmarkRate: 400, targetUtilization: 0.7 },
+  资深工程师: { benchmarkRate: 450, targetUtilization: 0.6 },
 };
 
 export const ENGINEER_STATUSES = [

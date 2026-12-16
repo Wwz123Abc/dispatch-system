@@ -17,7 +17,14 @@ import {
   listBackupSnapshots,
   resolveBackupFilePath,
 } from '../backup.js';
-import { getLocalDateStr, getLocalDateTimeStr, type UserRole } from '../../src/shared/domain.js';
+import {
+  DEFAULT_LEVEL_CONFIG,
+  getLocalDateStr,
+  getLocalDateTimeStr,
+  normalizeExpLevel,
+  type ExpLevel,
+  type UserRole,
+} from '../../src/shared/domain.js';
 
 export const authAndMasterRouter = Router();
 
@@ -426,8 +433,12 @@ authAndMasterRouter.put(
     db.exec('BEGIN');
     try {
       for (const item of items) {
+        const normLvl = normalizeExpLevel(item.exp_level);
+        if (!normLvl) {
+          throw new Error(`无效经验等级：${item.exp_level || ''}`);
+        }
         stmt.run(
-          item.exp_level,
+          normLvl,
           Number(item.benchmark_rate),
           Number(item.target_utilization)
         );
@@ -449,8 +460,27 @@ authAndMasterRouter.put(
   }
 );
 
+function getLevelRateMap(): Record<string, number> {
+  const map: Record<string, number> = {
+    助理工程师: DEFAULT_LEVEL_CONFIG.助理工程师.benchmarkRate,
+    工程师: DEFAULT_LEVEL_CONFIG.工程师.benchmarkRate,
+    高级工程师: DEFAULT_LEVEL_CONFIG.高级工程师.benchmarkRate,
+    资深工程师: DEFAULT_LEVEL_CONFIG.资深工程师.benchmarkRate,
+  };
+  const rows = db.prepare(`SELECT exp_level, benchmark_rate FROM level_benchmarks`).all() as {
+    exp_level: string;
+    benchmark_rate: number;
+  }[];
+  for (const r of rows) {
+    if (Number(r.benchmark_rate) > 0) map[r.exp_level] = Number(r.benchmark_rate);
+  }
+  return map;
+}
+
 // ==================== 4. 项目岗位标准模板库 (支持自由新建/重命名/删除整套模板) ====================
-authAndMasterRouter.get('/template-sets', requireAuth, (_req, res) => {
+authAndMasterRouter.get('/template-sets', requireAuth, (req, res) => {
+  const hideFinancials = req.user!.role === 'engineer';
+  const rateMap = getLevelRateMap();
   const rows = db
     .prepare(
       `SELECT ts.*,
@@ -461,7 +491,21 @@ authAndMasterRouter.get('/template-sets', requireAuth, (_req, res) => {
        FROM template_sets ts
        ORDER BY ts.sort_order ASC, ts.id ASC`
     )
-    .all();
+    .all() as Record<string, any>[];
+  if (!hideFinancials) {
+    const allTpls = db
+      .prepare(`SELECT template_category, exp_level, standard_hours FROM role_templates`)
+      .all() as { template_category: string; exp_level: string; standard_hours: number }[];
+    const costByCat = new Map<string, number>();
+    for (const t of allTpls) {
+      const rate = rateMap[t.exp_level] ?? DEFAULT_LEVEL_CONFIG.工程师.benchmarkRate;
+      const prev = costByCat.get(t.template_category) || 0;
+      costByCat.set(t.template_category, prev + Number(t.standard_hours || 0) * rate);
+    }
+    for (const r of rows) {
+      r.estimated_cost = Math.round(costByCat.get(r.name) || 0);
+    }
+  }
   res.json({ templateSets: rows });
 });
 
@@ -674,14 +718,34 @@ authAndMasterRouter.delete(
 
 authAndMasterRouter.get('/templates', requireAuth, (req, res) => {
   const { templateCategory } = req.query;
-  const rows = templateCategory
+  const hideFinancials = req.user!.role === 'engineer';
+  const rateMap = getLevelRateMap();
+  const rows = (templateCategory
     ? db
         .prepare(
           `SELECT * FROM role_templates WHERE template_category = ? ORDER BY id ASC`
         )
         .all(String(templateCategory))
-    : db.prepare(`SELECT * FROM role_templates ORDER BY template_category, id ASC`).all();
-  res.json({ templates: rows });
+    : db.prepare(`SELECT * FROM role_templates ORDER BY template_category, id ASC`).all()) as Record<
+    string,
+    any
+  >[];
+  const enriched = rows.map((r) => {
+    const hc = Math.max(1, Number(r.standard_headcount || 1));
+    const hrs = Number(r.standard_hours || 0);
+    const perPerson = Math.round((hrs / hc) * 10) / 10;
+    if (hideFinancials) {
+      return { ...r, per_person_hours: perPerson };
+    }
+    const rate = rateMap[r.exp_level] ?? DEFAULT_LEVEL_CONFIG.工程师.benchmarkRate;
+    return {
+      ...r,
+      per_person_hours: perPerson,
+      benchmark_rate: rate,
+      estimated_cost: Math.round(hrs * rate),
+    };
+  });
+  res.json({ templates: enriched });
 });
 
 authAndMasterRouter.post(
@@ -699,10 +763,17 @@ authAndMasterRouter.post(
       standardHours,
       notes,
     } = req.body || {};
-    if (!templateCategory || !stageName || !jobRole || !expLevel) {
-      res.status(400).json({ error: '模板类别、阶段、岗位、等级为必填项' });
+    if (!templateCategory || !jobRole || !expLevel) {
+      res.status(400).json({ error: '模板类别、岗位、等级为必填项' });
       return;
     }
+    const normLevel = normalizeExpLevel(expLevel);
+    if (!normLevel) {
+      res.status(400).json({ error: '经验等级必须为：助理工程师 / 工程师 / 高级工程师 / 资深工程师' });
+      return;
+    }
+    const cleanCat = String(templateCategory).trim();
+    const cleanStage = String(stageName || '全周期').trim() || '全周期';
     const hcVal = standardHeadcount !== undefined ? Number(standardHeadcount) : 1;
     const hrVal = standardHours !== undefined ? Number(standardHours) : 0;
     if (!Number.isFinite(hcVal) || hcVal < 1) {
@@ -713,9 +784,22 @@ authAndMasterRouter.post(
       res.status(400).json({ error: '标准工时必须为非负数字' });
       return;
     }
+    const dupRow = db
+      .prepare(
+        `SELECT id FROM role_templates WHERE template_category = ? AND job_role = ? AND exp_level = ?`
+      )
+      .get(cleanCat, String(jobRole).trim(), normLevel);
+    if (dupRow) {
+      res.status(400).json({ error: `模板「${cleanCat}」已存在 ${jobRole}-${normLevel}，请直接修改原行` });
+      return;
+    }
+    const tplSet = db
+      .prepare(`SELECT default_project_category FROM template_sets WHERE name = ?`)
+      .get(cleanCat) as { default_project_category: string } | undefined;
+    const resolvedProjCat = projectCategory || tplSet?.default_project_category || '技术研发类';
     db.prepare(
       `INSERT OR IGNORE INTO template_sets (name, default_project_category) VALUES (?, ?)`
-    ).run(String(templateCategory).trim(), projectCategory || '技术研发类');
+    ).run(cleanCat, resolvedProjCat);
 
     const r = db
       .prepare(
@@ -724,24 +808,88 @@ authAndMasterRouter.post(
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
-        String(templateCategory).trim(),
-        projectCategory || '技术研发类',
-        stageName,
-        jobRole,
-        expLevel,
-        Number(standardHeadcount || 1),
-        Number(standardHours || 0),
+        cleanCat,
+        resolvedProjCat,
+        cleanStage,
+        String(jobRole).trim(),
+        normLevel,
+        hcVal,
+        hrVal,
         notes || ''
       );
     writeAuditLog({
       module: '岗位模板库',
       action: '新增模板明细行',
-      targetCode: String(templateCategory).trim(),
-      detail: `模板「${templateCategory}」新增明细：${stageName} / ${jobRole}-${expLevel} (${standardHeadcount || 1}人, ${standardHours || 0}h)`,
+      targetCode: cleanCat,
+      detail: `模板「${cleanCat}」新增明细：${jobRole}-${normLevel} (${hcVal}人, ${hrVal}h)`,
       operatorName: req.user!.displayName,
       operatorRole: req.user!.role,
     });
     res.status(201).json({ id: Number(r.lastInsertRowid) });
+  }
+);
+
+authAndMasterRouter.patch(
+  '/templates/:id',
+  requireAuth,
+  requireRoles('admin'),
+  (req, res) => {
+    const id = Number(req.params.id);
+    const existing = db
+      .prepare(`SELECT * FROM role_templates WHERE id = ?`)
+      .get(id) as Record<string, any> | undefined;
+    if (!existing) {
+      res.status(404).json({ error: '模板明细行不存在' });
+      return;
+    }
+    const nextJobRole = String(req.body?.jobRole ?? existing.job_role).trim();
+    const nextExpLevel = normalizeExpLevel(req.body?.expLevel ?? existing.exp_level);
+    const hcVal =
+      req.body?.standardHeadcount !== undefined
+        ? Number(req.body.standardHeadcount)
+        : Number(existing.standard_headcount);
+    const hrVal =
+      req.body?.standardHours !== undefined
+        ? Number(req.body.standardHours)
+        : Number(existing.standard_hours);
+    const nextNotes = req.body?.notes !== undefined ? String(req.body.notes) : existing.notes || '';
+    if (!nextJobRole || !nextExpLevel) {
+      res.status(400).json({ error: '岗位不能为空，且经验等级必须为：助理工程师 / 工程师 / 高级工程师 / 资深工程师' });
+      return;
+    }
+    if (!Number.isFinite(hcVal) || hcVal < 1) {
+      res.status(400).json({ error: '标准人数必须为大于等于 1 的数字' });
+      return;
+    }
+    if (!Number.isFinite(hrVal) || hrVal < 0) {
+      res.status(400).json({ error: '标准工时必须为非负数字' });
+      return;
+    }
+    if (nextJobRole !== existing.job_role || nextExpLevel !== existing.exp_level) {
+      const dup = db
+        .prepare(
+          `SELECT id FROM role_templates WHERE template_category = ? AND job_role = ? AND exp_level = ? AND id != ?`
+        )
+        .get(existing.template_category, nextJobRole, nextExpLevel, id);
+      if (dup) {
+        res.status(400).json({ error: `该模板已存在 ${nextJobRole}-${nextExpLevel}` });
+        return;
+      }
+    }
+    db.prepare(
+      `UPDATE role_templates
+       SET job_role = ?, exp_level = ?, standard_headcount = ?, standard_hours = ?, notes = ?
+       WHERE id = ?`
+    ).run(nextJobRole, nextExpLevel, hcVal, hrVal, nextNotes, id);
+    writeAuditLog({
+      module: '岗位模板库',
+      action: '修改模板明细行',
+      targetCode: existing.template_category,
+      detail: `模板「${existing.template_category}」修改明细 #${id}：${nextJobRole}-${nextExpLevel} (${hcVal}人, ${hrVal}h)`,
+      operatorName: req.user!.displayName,
+      operatorRole: req.user!.role,
+    });
+    res.json({ ok: true });
   }
 );
 
@@ -1027,6 +1175,11 @@ authAndMasterRouter.post(
       res.status(400).json({ error: '姓名、岗位、等级、资源类型为必填项' });
       return;
     }
+    const normExpLevel = normalizeExpLevel(expLevel);
+    if (!normExpLevel) {
+      res.status(400).json({ error: '经验等级必须为：助理工程师 / 工程师 / 高级工程师 / 资深工程师' });
+      return;
+    }
     if (!['CORE', 'FLOAT'].includes(resourceType)) {
       res.status(400).json({ error: '资源类型必须为 CORE 或 FLOAT' });
       return;
@@ -1045,7 +1198,7 @@ authAndMasterRouter.post(
     const code =
       String(engineerCode || '').trim() ||
       nextCode('ENG', 'engineers', 'engineer_code');
-    const benchmark = getLevelBenchmark(expLevel);
+    const benchmark = getLevelBenchmark(normExpLevel);
     const rate =
       standardRate !== undefined && standardRate !== ''
         ? Number(standardRate)
@@ -1094,7 +1247,7 @@ authAndMasterRouter.post(
           code,
           String(name).trim(),
           jobRole,
-          expLevel,
+          normExpLevel,
           resourceType,
           resourceType === 'CORE' ? String(homeBusiness).trim() : '',
           warnThr,
@@ -1201,6 +1354,12 @@ authAndMasterRouter.put(
       res.status(400).json({ error: `无效入职日期：${hireDate}` });
       return;
     }
+    const nextExpLevel =
+      expLevel !== undefined ? normalizeExpLevel(expLevel) : existing.exp_level;
+    if (!nextExpLevel) {
+      res.status(400).json({ error: '经验等级必须为：助理工程师 / 工程师 / 高级工程师 / 资深工程师' });
+      return;
+    }
 
     db.prepare(
       `UPDATE engineers
@@ -1211,7 +1370,7 @@ authAndMasterRouter.put(
     ).run(
       name ?? existing.name,
       jobRole ?? existing.job_role,
-      expLevel ?? existing.exp_level,
+      nextExpLevel,
       nextType,
       nextType === 'CORE' ? String(nextHome).trim() : '',
       coreWarningThreshold ?? existing.core_warning_threshold,
@@ -1435,7 +1594,7 @@ authAndMasterRouter.get(
       'ENG-101',
       '张示例',
       '机械',
-      '高级',
+      '高级工程师',
       'CORE',
       '新能源锂电产线',
       '0.3',
@@ -1450,7 +1609,7 @@ authAndMasterRouter.get(
       '',
       '李浮动',
       '软件',
-      '中级',
+      '工程师',
       'FLOAT',
       '',
       '0.3',
@@ -1493,7 +1652,6 @@ authAndMasterRouter.post(
     }
 
     const validRoles = new Set(['项目工程师', '系统工程师', '机械', '电气', '软件']);
-    const validLevels = new Set(['初级', '中级', '高级', '专家']);
     const validStatuses = new Set(['在岗', '出差', '待派中', '项目占用中', '休假']);
 
     let inserted = 0;
@@ -1511,7 +1669,8 @@ authAndMasterRouter.post(
         const rawCode = cols[0] || '';
         const name = cols[1] || '';
         const jobRole = cols[2] || '';
-        const expLevel = cols[3] || '';
+        const rawLevel = cols[3] || '';
+        const expLevel = normalizeExpLevel(rawLevel) || '';
         const rawResType = (cols[4] || '').toUpperCase();
         const resourceType =
           rawResType === 'CORE' || cols[4] === 'Core核心'
@@ -1532,7 +1691,7 @@ authAndMasterRouter.post(
         const contact = cols[11] || '';
         const notes = cols[12] || '';
 
-        if (!name || !jobRole || !expLevel || !resourceType) {
+        if (!name || !jobRole || !rawLevel || !resourceType) {
           errors.push(`第 ${i + 1} 行：姓名、主岗位、经验等级、资源类型(CORE/FLOAT)为必填`);
           continue;
         }
@@ -1540,8 +1699,8 @@ authAndMasterRouter.post(
           errors.push(`第 ${i + 1} 行：主岗位「${jobRole}」无效`);
           continue;
         }
-        if (!validLevels.has(expLevel)) {
-          errors.push(`第 ${i + 1} 行：经验等级「${expLevel}」无效`);
+        if (!expLevel) {
+          errors.push(`第 ${i + 1} 行：经验等级「${rawLevel}」无效（应为：助理工程师/工程师/高级工程师/资深工程师）`);
           continue;
         }
         if (resourceType === 'CORE' && !homeBusiness) {

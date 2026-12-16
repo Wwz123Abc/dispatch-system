@@ -4316,7 +4316,7 @@ async function run() {
     const gapsA = mpCheck.data.gaps.filter((g: any) => g.projectId === mpProjA).map((g: any) => `${g.expLevel}:${g.gapHours}`).sort();
     const gapsB = mpCheck.data.gaps.filter((g: any) => g.projectId === mpProjB).map((g: any) => `${g.expLevel}:${g.gapHours}`).sort();
     assert.deepEqual(gapsA, gapsB, '主计划同岗位不同等级剩余需求不应受需求录入顺序影响');
-    assert.ok(gapsA.includes('专家:10') && gapsA.includes('初级:20'), `专家投入应精确抵扣专家需求: ${JSON.stringify(gapsA)}`);
+    assert.ok(gapsA.includes('资深工程师:10') && gapsA.includes('助理工程师:20'), `资深工程师投入应精确抵扣资深工程师需求: ${JSON.stringify(gapsA)}`);
 
     // (9) #13 0% Core 阈值保存与触发告警
     const zeroThrEng = await req(
@@ -4817,7 +4817,173 @@ async function run() {
     assert.equal(archivedRow.status, '归档');
     assert.equal(archivedRow.is_open_pool, 0);
 
-    console.log('✅ 全部 26 项严格需求审查修复与 v2.1.5 全面回归测试 100% 通过！');
+    console.log('27. [v2.2.2] 测试岗位模板扁平化、立项可视化配置成本估算与选人进组匹配对照...');
+    const flatTplsRes = await req('/api/templates', {}, adminToken);
+    assert.equal(flatTplsRes.status, 200);
+    const cTpls = flatTplsRes.data.templates.filter((t: any) => t.template_category === 'C类-复制类');
+    assert.ok(cTpls.length > 0 && cTpls.every((t: any) => t.stage_name === '全周期'), 'C类模板应全部扁平化为全周期');
+    const cSumHours = cTpls.reduce((s: number, t: any) => s + Number(t.standard_hours || 0), 0);
+    assert.equal(cSumHours, 128, 'C类模板扁平化后总工时应保持 128h');
+
+    // 立项直接传入自定义 demands 明细（周浩然 eng5 为 机械·中级 ¥350/h）
+    const customProjRes = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'v2.2.2岗位匹配与成本对照验证项目',
+          customerBusiness: '新能源锂电产线',
+          projectCategory: '技术研发类',
+          templateCategory: '自定义',
+          planStartDate: '2026-12-01',
+          planD3Date: '2027-01-20',
+          baselineQuote: 200000,
+          leadEngineerId: 5,
+          demands: [
+            { jobRole: '机械', expLevel: '中级', demandHeadcount: 1, demandHours: 80 },
+            { jobRole: '电气', expLevel: '高级', demandHeadcount: 1, demandHours: 60 },
+            { jobRole: '机械', expLevel: '初级', demandHeadcount: 1, demandHours: 40 },
+          ],
+        }),
+      },
+      pmToken
+    );
+    assert.equal(customProjRes.status, 201);
+    const v222ProjId = customProjRes.data.id;
+
+    const bmRates = Object.fromEntries(
+      (db.prepare(`SELECT exp_level, benchmark_rate FROM level_benchmarks`).all() as any[]).map((r) => [
+        r.exp_level,
+        Number(r.benchmark_rate),
+      ])
+    );
+    const eng5Row = db.prepare(`SELECT standard_rate FROM engineers WHERE id = 5`).get() as any;
+    const p222Init = await req(`/api/projects/${v222ProjId}`, {}, pmToken);
+    assert.equal(p222Init.status, 200);
+    const expectedBudget = Math.round(
+      80 * bmRates['工程师'] + 60 * bmRates['高级工程师'] + 40 * bmRates['助理工程师']
+    );
+    assert.equal(p222Init.data.staffingSummary.budget_labor_cost, expectedBudget, '立项预算人力成本应与当前基准单价汇总一致');
+    const leadMem = p222Init.data.members.find((m: any) => m.engineer_id === 5);
+    assert.equal(leadMem.match_status, '完全匹配', '主责工程师应自动匹配机械-工程师槽位');
+    assert.equal(leadMem.cost_diff, Math.round((Number(eng5Row.standard_rate) - bmRates['工程师']) * 80));
+
+    const elecHighDem = p222Init.data.demands.find((d: any) => d.job_role === '电气' && d.exp_level === '高级工程师');
+    const mechLowDem = p222Init.data.demands.find((d: any) => d.job_role === '机械' && d.exp_level === '助理工程师');
+    assert.ok(elecHighDem && mechLowDem);
+
+    const floatPool = db
+      .prepare(`SELECT id, job_role, exp_level, standard_rate FROM engineers WHERE resource_type = 'FLOAT' AND id != 5 ORDER BY id ASC`)
+      .all() as { id: number; job_role: string; exp_level: string; standard_rate: number }[];
+    assert.ok(floatPool.length >= 3, '应至少有 3 名其他浮动工程师用于选人对照测试');
+    const [fEngA, fEngB, fEngC] = floatPool;
+
+    // 跨岗（若 fEngA 本职不是电气则必为跨岗；若恰好是电气则取非电气）：
+    const crossCandidate = floatPool.find((e) => e.job_role !== '电气') || fEngA;
+    const crossRoleAdd = await req(
+      `/api/projects/${v222ProjId}/members`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: crossCandidate.id,
+          memberRole: '协助工程师',
+          assignedJobRole: '电气',
+          demandId: elecHighDem.id,
+          changeReason: '跨岗支援验证',
+        }),
+      },
+      pmToken
+    );
+    assert.equal(crossRoleAdd.status, 201);
+
+    // 槽位对照（选用另一位浮动工程师绑定到 机械·初级 槽位）
+    const slotCandidate = floatPool.find((e) => e.id !== crossCandidate.id) || fEngB;
+    const addSlotEng = await req(
+      `/api/projects/${v222ProjId}/members`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: slotCandidate.id,
+          memberRole: '协助工程师',
+          assignedJobRole: '机械',
+          demandId: mechLowDem.id,
+          changeReason: '槽位对照验证',
+        }),
+      },
+      pmToken
+    );
+    assert.equal(addSlotEng.status, 201);
+
+    // 计划外增补：第三位浮动工程师不绑定 demandId，传 estimatedHours: 20
+    const unplannedCandidate =
+      floatPool.find((e) => e.id !== crossCandidate.id && e.id !== slotCandidate.id) || fEngC;
+    const unplannedAdd = await req(
+      `/api/projects/${v222ProjId}/members`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: unplannedCandidate.id,
+          memberRole: '协助工程师',
+          assignedJobRole: '软件',
+          demandId: null,
+          estimatedHours: 20,
+          changeReason: '计划外增补验证',
+        }),
+      },
+      pmToken
+    );
+    assert.equal(unplannedAdd.status, 201);
+
+    const p222After = await req(`/api/projects/${v222ProjId}`, {}, pmToken);
+    const memCross = p222After.data.members.find((m: any) => m.engineer_id === crossCandidate.id);
+    if (crossCandidate.job_role !== '电气') {
+      assert.equal(memCross.match_status, '跨岗');
+    }
+    assert.equal(
+      memCross.cost_diff,
+      Math.round((Number(crossCandidate.standard_rate) - bmRates['高级工程师']) * 60),
+      '关联槽位成员成本差异应按实际单价与槽位基准单价差计算'
+    );
+
+    const memSlot = p222After.data.members.find((m: any) => m.engineer_id === slotCandidate.id);
+    if (slotCandidate.job_role === '机械' && ['工程师', '高级工程师', '资深工程师'].includes(slotCandidate.exp_level)) {
+      assert.equal(memSlot.match_status, '高配');
+    }
+    assert.equal(memSlot.cost_diff, Math.round((Number(slotCandidate.standard_rate) - bmRates['助理工程师']) * 40));
+
+    const memUnplanned = p222After.data.members.find((m: any) => m.engineer_id === unplannedCandidate.id);
+    assert.equal(memUnplanned.match_status, '计划外');
+    assert.equal(memUnplanned.cost_diff, Math.round(Number(unplannedCandidate.standard_rate) * 20));
+
+    // 脱敏校验：在组工程师（周浩然 engToken）查看 /api/projects/:id 严禁返回任何成本与单价字段
+    const engView222 = await req(`/api/projects/${v222ProjId}`, {}, engToken);
+    assert.equal(engView222.status, 200);
+    assert.equal(engView222.data.staffingSummary.budget_labor_cost, undefined);
+    assert.equal(engView222.data.staffingSummary.projected_labor_cost, undefined);
+    assert.equal(engView222.data.staffingSummary.labor_cost_diff, undefined);
+    assert.ok(engView222.data.members.every((m: any) => m.cost_diff === undefined && m.standard_rate === undefined));
+    assert.ok(engView222.data.demands.every((d: any) => d.budget_cost === undefined && d.benchmark_rate === undefined));
+
+    // v2.2.3 新职级新增档案与旧称呼兼容校验
+    const newLevelEng = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '新职级验证工程师',
+          jobRole: '软件',
+          expLevel: '资深工程师',
+          resourceType: 'FLOAT',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(newLevelEng.status, 201);
+    const createdEngRow = db.prepare(`SELECT exp_level, standard_rate FROM engineers WHERE id = ?`).get(newLevelEng.data.id) as any;
+    assert.equal(createdEngRow.exp_level, '资深工程师');
+    assert.equal(createdEngRow.standard_rate, bmRates['资深工程师']);
+
+    console.log('✅ 全部 27 项严格需求审查修复与 v2.2.3 全面回归测试 100% 通过！');
   } finally {
     server.close();
     try {

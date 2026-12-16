@@ -1,5 +1,5 @@
 import { db } from './db.js';
-import { DEFAULT_LEVEL_CONFIG, type ExpLevel } from '../src/shared/domain.js';
+import { DEFAULT_LEVEL_CONFIG, normalizeExpLevel, type ExpLevel } from '../src/shared/domain.js';
 
 export function nextCode(prefix: string, table: string, _column: string): string {
   const row = db
@@ -120,11 +120,12 @@ export function getLevelBenchmark(expLevel: string): {
   benchmarkRate: number;
   targetUtilization: number;
 } {
+  const normalized = normalizeExpLevel(expLevel) || '工程师';
   const row = db
     .prepare(
       `SELECT benchmark_rate, target_utilization FROM level_benchmarks WHERE exp_level = ?`
     )
-    .get(expLevel) as
+    .get(normalized) as
     | { benchmark_rate: number; target_utilization: number }
     | undefined;
   if (row) {
@@ -134,7 +135,7 @@ export function getLevelBenchmark(expLevel: string): {
     };
   }
   const fallback =
-    DEFAULT_LEVEL_CONFIG[expLevel as ExpLevel] || DEFAULT_LEVEL_CONFIG['中级'];
+    DEFAULT_LEVEL_CONFIG[normalized] || DEFAULT_LEVEL_CONFIG['工程师'];
   return fallback;
 }
 

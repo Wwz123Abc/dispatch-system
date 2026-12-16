@@ -163,7 +163,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
       engineerId: member ? String(member.engineer_id) : '',
       stageName: stageName || '',
       jobRole: member?.assigned_job_role || '机械',
-      expLevel: member?.exp_level || '中级',
+      expLevel: member?.exp_level || '工程师',
       dispatchHours: 8,
       dispatchDates: weekDays.slice(0, 5).map((d) => d.date),
       customDateInput: '',

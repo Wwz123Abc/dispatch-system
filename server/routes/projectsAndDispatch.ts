@@ -15,11 +15,14 @@ import {
   ensureWeeklyQuotaRow,
 } from '../helpers.js';
 import {
+  DEFAULT_LEVEL_CONFIG,
+  EXP_LEVEL_ORDER,
   STAGE_CHAINS,
   TEMPLATE_SUMMARY,
   getCurrentWeekCode,
   getLocalDateStr,
   getLocalDateTimeStr,
+  normalizeExpLevel,
   type ProjectCategory,
   type TemplateCategory,
 } from '../../src/shared/domain.js';
@@ -152,7 +155,21 @@ function syncProjectStageDemandHours(projectId: number): void {
     )
     .all(projectId) as { stage_name: string; hrs: number }[];
 
+  const firstStage = db
+    .prepare(
+      `SELECT stage_name FROM project_stages WHERE project_id = ? ORDER BY stage_order ASC LIMIT 1`
+    )
+    .get(projectId) as { stage_name: string } | undefined;
+
   for (const r of rows) {
+    if (r.stage_name === '全周期') {
+      if (firstStage) {
+        db.prepare(
+          `UPDATE project_stages SET planned_hours = planned_hours + ? WHERE project_id = ? AND stage_name = ?`
+        ).run(Number(r.hrs || 0), projectId, firstStage.stage_name);
+      }
+      continue;
+    }
     const validStage = mapStageToProjectCategory(r.stage_name, proj.project_category, projectId);
     db.prepare(
       `UPDATE project_stages SET planned_hours = planned_hours + ? WHERE project_id = ? AND stage_name = ?`
@@ -378,6 +395,214 @@ projectsAndDispatchRouter.get('/projects', requireAuth, (req, res) => {
   res.json({ projects: enriched });
 });
 
+function getBenchmarkRateMap(): Record<string, number> {
+  const map: Record<string, number> = {
+    助理工程师: DEFAULT_LEVEL_CONFIG.助理工程师.benchmarkRate,
+    工程师: DEFAULT_LEVEL_CONFIG.工程师.benchmarkRate,
+    高级工程师: DEFAULT_LEVEL_CONFIG.高级工程师.benchmarkRate,
+    资深工程师: DEFAULT_LEVEL_CONFIG.资深工程师.benchmarkRate,
+  };
+  const rows = db.prepare(`SELECT exp_level, benchmark_rate FROM level_benchmarks`).all() as {
+    exp_level: string;
+    benchmark_rate: number;
+  }[];
+  for (const r of rows) {
+    if (Number(r.benchmark_rate) > 0) map[r.exp_level] = Number(r.benchmark_rate);
+  }
+  return map;
+}
+
+function buildProjectStaffingComparison(
+  project: Record<string, any>,
+  members: Record<string, any>[],
+  demands: Record<string, any>[],
+  hideFinancials: boolean
+) {
+  const rateMap = getBenchmarkRateMap();
+  const demandMap = new Map<number, Record<string, any>>();
+  for (const d of demands) {
+    demandMap.set(Number(d.id), d);
+  }
+
+  // 记录每个槽位已入组人数（按 id 顺序前 demand_headcount 个为在编，超出为超编）
+  const slotMemberCounters = new Map<number, number>();
+  const slotAssignedCost = new Map<number, number>();
+
+  let filledHeadcount = 0;
+  let unplannedHeadcount = 0;
+  let mismatchCount = 0;
+  let totalInTeamEstimatedCost = 0;
+  let totalUnplannedCost = 0;
+
+  const enrichedMembers = members.map((m) => {
+    if (m.member_status !== '在组') {
+      return {
+        ...m,
+        match_status: '已退出',
+        match_detail: '',
+      };
+    }
+
+    const engRole = String(m.engineer_job_role || m.assigned_job_role || '');
+    const engLevel = String(m.exp_level || '工程师');
+    const actualRate = Number(m.standard_rate || rateMap[engLevel] || DEFAULT_LEVEL_CONFIG.工程师.benchmarkRate);
+    const linkedDemand = m.demand_id ? demandMap.get(Number(m.demand_id)) : undefined;
+
+    let matchStatus = '计划外';
+    let matchDetail = '计划外增补';
+    let slotHours = Number(m.estimated_hours || 0);
+    let slotBudgetCost = 0;
+    let memberEstimatedCost = Math.round(actualRate * slotHours);
+    let costDiff = memberEstimatedCost;
+
+    if (linkedDemand) {
+      const dId = Number(linkedDemand.id);
+      const prevCnt = slotMemberCounters.get(dId) || 0;
+      const nextCnt = prevCnt + 1;
+      slotMemberCounters.set(dId, nextCnt);
+
+      const reqHc = Math.max(1, Number(linkedDemand.demand_headcount || 1));
+      const reqRole = String(linkedDemand.job_role);
+      const reqLevel = String(linkedDemand.exp_level);
+      const reqRate = rateMap[reqLevel] ?? DEFAULT_LEVEL_CONFIG.工程师.benchmarkRate;
+      const perPersonHrs = Number(linkedDemand.demand_hours || 0) / reqHc;
+
+      if (nextCnt > reqHc) {
+        matchStatus = '超编';
+        matchDetail = `槽位 ${reqRole}·${reqLevel} 已满编 (${reqHc}人)，此人为超编增补`;
+        mismatchCount += 1;
+        slotHours = Number(m.estimated_hours || perPersonHrs || 0);
+        slotBudgetCost = 0;
+        memberEstimatedCost = Math.round(actualRate * slotHours);
+        costDiff = memberEstimatedCost;
+        totalUnplannedCost += memberEstimatedCost;
+      } else {
+        filledHeadcount += 1;
+        if (engRole !== reqRole) {
+          matchStatus = '跨岗';
+          matchDetail = `要求 ${reqRole}·${reqLevel} → 实选 ${engRole}·${engLevel}`;
+          mismatchCount += 1;
+        } else {
+          const engOrd = EXP_LEVEL_ORDER[engLevel] ?? 2;
+          const reqOrd = EXP_LEVEL_ORDER[reqLevel] ?? 2;
+          if (engOrd === reqOrd) {
+            matchStatus = '完全匹配';
+            matchDetail = `符合 ${reqRole}·${reqLevel}`;
+          } else if (engOrd > reqOrd) {
+            matchStatus = '高配';
+            matchDetail = `要求 ${reqRole}·${reqLevel} → 实选 ${engRole}·${engLevel}（高配）`;
+            mismatchCount += 1;
+          } else {
+            matchStatus = '低配';
+            matchDetail = `要求 ${reqRole}·${reqLevel} → 实选 ${engRole}·${engLevel}（低配）`;
+            mismatchCount += 1;
+          }
+        }
+        slotHours = perPersonHrs;
+        slotBudgetCost = Math.round(reqRate * perPersonHrs);
+        memberEstimatedCost = Math.round(actualRate * perPersonHrs);
+        costDiff = memberEstimatedCost - slotBudgetCost;
+        slotAssignedCost.set(dId, (slotAssignedCost.get(dId) || 0) + memberEstimatedCost);
+      }
+      totalInTeamEstimatedCost += memberEstimatedCost;
+    } else {
+      unplannedHeadcount += 1;
+      mismatchCount += 1;
+      totalUnplannedCost += memberEstimatedCost;
+      totalInTeamEstimatedCost += memberEstimatedCost;
+    }
+
+    if (hideFinancials) {
+      const { standard_rate: _sr, ...safeM } = m;
+      return {
+        ...safeM,
+        match_status: matchStatus,
+        match_detail: matchDetail,
+      };
+    }
+
+    return {
+      ...m,
+      match_status: matchStatus,
+      match_detail: matchDetail,
+      slot_hours: Math.round(slotHours * 10) / 10,
+      slot_budget_cost: slotBudgetCost,
+      member_estimated_cost: memberEstimatedCost,
+      cost_diff: costDiff,
+    };
+  });
+
+  let totalDemandHeadcount = 0;
+  let totalBudgetCost = 0;
+  let totalVacancyBudgetCost = 0;
+
+  const enrichedDemands = demands.map((d) => {
+    const dId = Number(d.id);
+    const reqHc = Math.max(1, Number(d.demand_headcount || 1));
+    const reqHrs = Number(d.demand_hours || 0);
+    const perPersonHrs = Math.round((reqHrs / reqHc) * 10) / 10;
+    const assignedTotal = slotMemberCounters.get(dId) || 0;
+    const inQuotaCount = Math.min(reqHc, assignedTotal);
+    const reqRate = rateMap[String(d.exp_level)] ?? DEFAULT_LEVEL_CONFIG.工程师.benchmarkRate;
+    const budgetCost = Math.round(reqHrs * reqRate);
+    const vacancyCount = Math.max(0, reqHc - inQuotaCount);
+    const vacancyCost = Math.round(vacancyCount * (reqHrs / reqHc) * reqRate);
+    const assignedCost = slotAssignedCost.get(dId) || 0;
+    const projectedSlotCost = assignedCost + vacancyCost;
+
+    totalDemandHeadcount += reqHc;
+    totalBudgetCost += budgetCost;
+    totalVacancyBudgetCost += vacancyCost;
+
+    if (hideFinancials) {
+      return {
+        ...d,
+        per_person_hours: perPersonHrs,
+        assigned_count: assignedTotal,
+      };
+    }
+
+    return {
+      ...d,
+      per_person_hours: perPersonHrs,
+      benchmark_rate: reqRate,
+      budget_cost: budgetCost,
+      assigned_count: assignedTotal,
+      assigned_cost: assignedCost,
+      projected_cost: projectedSlotCost,
+      cost_diff: projectedSlotCost - budgetCost,
+    };
+  });
+
+  const projectedLaborCost = totalInTeamEstimatedCost + totalVacancyBudgetCost;
+  const laborCostDiff = projectedLaborCost - totalBudgetCost;
+  const baselineQuote = Number(project.baseline_quote || 0);
+
+  const staffingSummary = hideFinancials
+    ? {
+        total_demand_headcount: totalDemandHeadcount,
+        filled_headcount: filledHeadcount,
+        unplanned_headcount: unplannedHeadcount,
+        mismatch_count: mismatchCount,
+      }
+    : {
+        total_demand_headcount: totalDemandHeadcount,
+        filled_headcount: filledHeadcount,
+        unplanned_headcount: unplannedHeadcount,
+        mismatch_count: mismatchCount,
+        budget_labor_cost: totalBudgetCost,
+        projected_labor_cost: projectedLaborCost,
+        unplanned_labor_cost: totalUnplannedCost,
+        labor_cost_diff: laborCostDiff,
+        labor_cost_diff_pct:
+          totalBudgetCost > 0 ? Math.round((laborCostDiff / totalBudgetCost) * 1000) / 10 : 0,
+        quote_ratio:
+          baselineQuote > 0 ? Math.round((projectedLaborCost / baselineQuote) * 1000) / 10 : 0,
+      };
+
+  return { enrichedMembers, enrichedDemands, staffingSummary };
+}
+
 projectsAndDispatchRouter.get('/projects/:id', requireAuth, (req, res) => {
   const id = Number(req.params.id);
   const p = db
@@ -403,7 +628,8 @@ projectsAndDispatchRouter.get('/projects/:id', requireAuth, (req, res) => {
   }
   const members = db
     .prepare(
-      `SELECT pm.*, e.engineer_code, e.name as engineer_name, e.resource_type, e.home_business,
+      `SELECT pm.*, e.engineer_code, e.name as engineer_name, e.job_role as engineer_job_role,
+              e.resource_type, e.home_business,
               ${isEngineerViewer ? '' : 'e.standard_rate,'}
               e.status as engineer_status
        FROM project_members pm
@@ -411,7 +637,7 @@ projectsAndDispatchRouter.get('/projects/:id', requireAuth, (req, res) => {
        WHERE pm.project_id = ?
        ORDER BY CASE WHEN pm.member_status = '在组' THEN 0 ELSE 1 END, pm.id ASC`
     )
-    .all(id);
+    .all(id) as Record<string, any>[];
 
   const stages = db
     .prepare(
@@ -434,7 +660,7 @@ projectsAndDispatchRouter.get('/projects/:id', requireAuth, (req, res) => {
     .prepare(
       `SELECT * FROM project_role_demands WHERE project_id = ? ORDER BY id ASC`
     )
-    .all(id);
+    .all(id) as Record<string, any>[];
 
   const qualityRecords = db
     .prepare(
@@ -468,12 +694,16 @@ projectsAndDispatchRouter.get('/projects/:id', requireAuth, (req, res) => {
     : qualityRecords;
   const hideUnjoinedDetails = isEngineerViewer && !isEngineerInTeam;
 
+  const { enrichedMembers, enrichedDemands, staffingSummary } =
+    buildProjectStaffingComparison(p, members, demands, isEngineerViewer);
+
   res.json({
     project: safeProject,
-    members: hideUnjoinedDetails ? [] : members,
+    members: hideUnjoinedDetails ? [] : enrichedMembers,
     stages,
     stageLogs: hideUnjoinedDetails ? [] : stageLogs,
-    demands,
+    demands: hideUnjoinedDetails ? [] : enrichedDemands,
+    staffingSummary: hideUnjoinedDetails ? null : staffingSummary,
     qualityRecords: hideUnjoinedDetails ? [] : safeQualityRecords,
     maintenanceOrders: hideUnjoinedDetails ? [] : maintenanceOrders,
   });
@@ -501,7 +731,10 @@ function applyTemplateToProjectInternal(
   let totalHours = 0;
 
   for (const row of tplRows) {
-    const mappedStage = mapStageToProjectCategory(row.stage_name, targetCategory, projectId);
+    const mappedStage =
+      row.stage_name === '全周期'
+        ? '全周期'
+        : mapStageToProjectCategory(row.stage_name, targetCategory, projectId);
     insertDemand.run(
       projectId,
       mappedStage,
@@ -542,22 +775,42 @@ projectsAndDispatchRouter.post(
       pmName,
       isOpenPool,
       applyTemplate,
+      demands: customDemands,
       notes,
     } = req.body || {};
 
     const finalProjectType = String(projectType || '新方案').trim() || '新方案';
+    const hasCustomDemands = Array.isArray(customDemands) && customDemands.length > 0;
+    const finalTemplateCategory = String(templateCategory || (hasCustomDemands ? '自定义' : '')).trim();
 
     if (
       !name ||
       !customerBusiness ||
       !projectCategory ||
-      !templateCategory ||
+      !finalTemplateCategory ||
       !planStartDate ||
       !planD3Date ||
       !leadEngineerId
     ) {
       res.status(400).json({ error: '请填写完整的项目立项必填字段' });
       return;
+    }
+    if (hasCustomDemands) {
+      for (const row of customDemands) {
+        if (!row?.jobRole || !row?.expLevel) {
+          res.status(400).json({ error: '岗位配置明细中存在未选择的岗位或职级' });
+          return;
+        }
+        const hc = Number(row.demandHeadcount);
+        const hrs =
+          row.demandHours !== undefined
+            ? Number(row.demandHours)
+            : Number(row.perPersonHours || 0) * hc;
+        if (!Number.isFinite(hc) || hc < 1 || !Number.isFinite(hrs) || hrs < 0) {
+          res.status(400).json({ error: '岗位配置明细的人数须 >= 1，工时须 >= 0' });
+          return;
+        }
+      }
     }
     if (!isValidIsoDate(planStartDate) || !isValidIsoDate(planD3Date)) {
       res.status(400).json({ error: '计划启动日或计划交付日（D3）日期格式无效' });
@@ -638,18 +891,46 @@ projectsAndDispatchRouter.post(
                 COALESCE(SUM(standard_hours), 0) as hours
          FROM role_templates WHERE template_category = ?`
       )
-      .get(templateCategory) as { headcount: number; hours: number };
+      .get(finalTemplateCategory) as { headcount: number; hours: number };
     const fallbackMeta =
-      TEMPLATE_SUMMARY[templateCategory as TemplateCategory] || { headcount: 1, hours: 0 };
+      TEMPLATE_SUMMARY[finalTemplateCategory as TemplateCategory] || { headcount: 1, hours: 0 };
     const tplMeta = {
       headcount: Number(tplAgg?.headcount || 0) > 0 ? Number(tplAgg.headcount) : fallbackMeta.headcount,
       hours: Number(tplAgg?.hours || 0) > 0 ? Number(tplAgg.hours) : fallbackMeta.hours,
     };
 
+    const customSumHeadcount = hasCustomDemands
+      ? customDemands.reduce((s: number, d: any) => s + Number(d.demandHeadcount || 0), 0)
+      : 0;
+    const customSumHours = hasCustomDemands
+      ? customDemands.reduce((s: number, d: any) => {
+          const hc = Number(d.demandHeadcount || 1);
+          const hrs =
+            d.demandHours !== undefined
+              ? Number(d.demandHours)
+              : Number(d.perPersonHours || 0) * hc;
+          return s + hrs;
+        }, 0)
+      : 0;
+    const customRoles = hasCustomDemands
+      ? Array.from(new Set(customDemands.map((d: any) => String(d.jobRole))))
+      : [];
+
     const finalBudgetHours =
       budgetHours !== undefined && Number(budgetHours) > 0
         ? Number(budgetHours)
+        : hasCustomDemands
+        ? customSumHours
         : tplMeta.hours;
+
+    const resolvedOverviewRoles = hasCustomDemands
+      ? customRoles
+      : Array.isArray(overviewRoles)
+      ? overviewRoles
+      : [leadEng.job_role];
+    const resolvedOverviewHeadcount = hasCustomDemands
+      ? Math.max(1, customSumHeadcount)
+      : Number(overviewHeadcount || tplMeta.headcount);
 
     try {
       db.exec('BEGIN');
@@ -668,10 +949,10 @@ projectsAndDispatchRouter.post(
           String(customerBusiness).trim(),
           projectCategory,
           finalProjectType,
-          templateCategory,
+          finalTemplateCategory,
           stages[0],
-          JSON.stringify(Array.isArray(overviewRoles) ? overviewRoles : [leadEng.job_role]),
-          Number(overviewHeadcount || tplMeta.headcount),
+          JSON.stringify(resolvedOverviewRoles),
+          resolvedOverviewHeadcount,
           overviewLevel || leadEng.exp_level,
           planStartDate,
           planD3Date,
@@ -708,7 +989,7 @@ projectsAndDispatchRouter.post(
 
       // 立项同步建组：自动将主责工程师写入项目组成员表
       const memCode = nextCode('MEM', 'project_members', 'member_code');
-      db.prepare(
+      const memRes = db.prepare(
         `INSERT INTO project_members
           (member_code, project_id, engineer_id, member_role, assigned_job_role, exp_level, join_date, member_status, change_reason)
          VALUES (?, ?, ?, '主责工程师', ?, ?, ?, '在组', '项目立项同步建组')`
@@ -720,10 +1001,41 @@ projectsAndDispatchRouter.post(
         leadEng.exp_level,
         today
       );
+      const leadMemberId = Number(memRes.lastInsertRowid);
 
-      // 可选：立项时自动套用岗位模板
-      if (applyTemplate !== false) {
-        applyTemplateToProjectInternal(projectId, templateCategory);
+      if (hasCustomDemands) {
+        const insDem = db.prepare(
+          `INSERT INTO project_role_demands
+            (project_id, stage_name, job_role, exp_level, demand_headcount, demand_hours, fulfill_status)
+           VALUES (?, '全周期', ?, ?, ?, ?, '待到位')`
+        );
+        for (const d of customDemands) {
+          const hc = Number(d.demandHeadcount || 1);
+          const hrs =
+            d.demandHours !== undefined
+              ? Number(d.demandHours)
+              : Number(d.perPersonHours || 0) * hc;
+          const normLvl = normalizeExpLevel(d.expLevel) || String(d.expLevel).trim();
+          insDem.run(projectId, String(d.jobRole).trim(), normLvl, hc, hrs);
+        }
+        syncProjectStageDemandHours(projectId);
+      } else if (applyTemplate !== false && finalTemplateCategory !== '自定义') {
+        applyTemplateToProjectInternal(projectId, finalTemplateCategory);
+      }
+
+      // 自动为主责工程师匹配一条最吻合的岗位需求槽位
+      const createdDemands = db
+        .prepare(`SELECT id, job_role, exp_level FROM project_role_demands WHERE project_id = ? ORDER BY id ASC`)
+        .all(projectId) as { id: number; job_role: string; exp_level: string }[];
+      const matchedLeadDem =
+        createdDemands.find(
+          (d) => d.job_role === leadEng.job_role && d.exp_level === leadEng.exp_level
+        ) || createdDemands.find((d) => d.job_role === leadEng.job_role);
+      if (matchedLeadDem) {
+        db.prepare(`UPDATE project_members SET demand_id = ? WHERE id = ?`).run(
+          matchedLeadDem.id,
+          leadMemberId
+        );
       }
 
       writeAuditLog({
@@ -1544,11 +1856,32 @@ projectsAndDispatchRouter.post(
   requireRoles('admin', 'pm', 'dispatcher'),
   (req, res) => {
     const projectId = Number(req.params.id);
-    const { engineerId, memberRole, assignedJobRole, changeReason, notes } =
+    const { engineerId, memberRole, assignedJobRole, demandId, estimatedHours, changeReason, notes } =
       req.body || {};
     if (!engineerId || !memberRole || !assignedJobRole) {
       res.status(400).json({ error: '工程师、组内角色、承担岗位为必填项' });
       return;
+    }
+    let resolvedDemandId: number | null = null;
+    if (demandId !== undefined && demandId !== null && String(demandId).trim() !== '') {
+      const dIdNum = Number(demandId);
+      const demCheck = db
+        .prepare(`SELECT id FROM project_role_demands WHERE id = ? AND project_id = ?`)
+        .get(dIdNum, projectId);
+      if (!demCheck) {
+        res.status(400).json({ error: '所选岗位需求槽位不属于当前项目' });
+        return;
+      }
+      resolvedDemandId = dIdNum;
+    }
+    let resolvedEstHours: number | null = null;
+    if (estimatedHours !== undefined && estimatedHours !== null && String(estimatedHours).trim() !== '') {
+      const estNum = Number(estimatedHours);
+      if (!Number.isFinite(estNum) || estNum < 0) {
+        res.status(400).json({ error: '预估投入工时必须为非负数字' });
+        return;
+      }
+      resolvedEstHours = estNum;
     }
     const projCheck = db.prepare(`SELECT * FROM projects WHERE id = ?`).get(projectId) as
       | Record<string, any>
@@ -1596,8 +1929,8 @@ projectsAndDispatchRouter.post(
     const r = db
       .prepare(
         `INSERT INTO project_members
-          (member_code, project_id, engineer_id, member_role, assigned_job_role, exp_level, join_date, member_status, borrow_request_id, change_reason, notes)
-         VALUES (?, ?, ?, ?, ?, ?, ?, '在组', ?, ?, ?)`
+          (member_code, project_id, engineer_id, member_role, assigned_job_role, exp_level, join_date, member_status, borrow_request_id, demand_id, estimated_hours, change_reason, notes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, '在组', ?, ?, ?, ?, ?)`
       )
       .run(
         memCode,
@@ -1608,6 +1941,8 @@ projectsAndDispatchRouter.post(
         eng.exp_level,
         today,
         borrowInfo.borrowId || null,
+        resolvedDemandId,
+        resolvedEstHours,
         changeReason ||
           (borrowInfo.approvalCode
             ? `借用审批 ${borrowInfo.approvalCode} 通过入组`
@@ -1641,7 +1976,7 @@ projectsAndDispatchRouter.patch(
   (req, res) => {
     const projectId = Number(req.params.id);
     const memberId = Number(req.params.memberId);
-    const { memberRole, assignedJobRole, memberStatus, changeReason } = req.body || {};
+    const { memberRole, assignedJobRole, memberStatus, demandId, estimatedHours, changeReason } = req.body || {};
 
     const existing = db
       .prepare(`SELECT * FROM project_members WHERE id = ? AND project_id = ?`)
@@ -1693,18 +2028,50 @@ projectsAndDispatchRouter.patch(
         ? existing.exit_date || todayLocal
         : '';
 
+    let nextDemandId: number | null = existing.demand_id ?? null;
+    if (demandId !== undefined) {
+      if (demandId === null || String(demandId).trim() === '') {
+        nextDemandId = null;
+      } else {
+        const dIdNum = Number(demandId);
+        const demCheck = db
+          .prepare(`SELECT id FROM project_role_demands WHERE id = ? AND project_id = ?`)
+          .get(dIdNum, projectId);
+        if (!demCheck) {
+          res.status(400).json({ error: '所选岗位需求槽位不属于当前项目' });
+          return;
+        }
+        nextDemandId = dIdNum;
+      }
+    }
+    let nextEstHours: number | null = existing.estimated_hours ?? null;
+    if (estimatedHours !== undefined) {
+      if (estimatedHours === null || String(estimatedHours).trim() === '') {
+        nextEstHours = null;
+      } else {
+        const estNum = Number(estimatedHours);
+        if (!Number.isFinite(estNum) || estNum < 0) {
+          res.status(400).json({ error: '预估投入工时必须为非负数字' });
+          return;
+        }
+        nextEstHours = estNum;
+      }
+    }
+
     const exitAffectedWeeks = new Set<string>();
     db.exec('BEGIN');
     try {
       db.prepare(
         `UPDATE project_members
-         SET member_role = ?, assigned_job_role = ?, member_status = ?, exit_date = ?, change_reason = ?
+         SET member_role = ?, assigned_job_role = ?, member_status = ?, exit_date = ?, demand_id = ?, estimated_hours = ?, change_reason = ?
          WHERE id = ?`
       ).run(
         memberRole ?? existing.member_role,
         assignedJobRole ?? existing.assigned_job_role,
         nextStatus,
         exitDate,
+        nextDemandId,
+        nextEstHours,
         String(changeReason).trim(),
         memberId
       );
@@ -1861,7 +2228,7 @@ projectsAndDispatchRouter.post(
     const validStage =
       stageName && proj
         ? mapStageToProjectCategory(stageName, proj.project_category, projectId)
-        : stageName || '';
+        : stageName || '全周期';
 
     const r = db
       .prepare(
@@ -1873,7 +2240,7 @@ projectsAndDispatchRouter.post(
         projectId,
         validStage,
         jobRole,
-        expLevel,
+        normalizeExpLevel(expLevel) || expLevel,
         Number(demandHeadcount || 1),
         Number(demandHours || 0),
         fulfillStatus || '待到位',
@@ -1928,7 +2295,7 @@ projectsAndDispatchRouter.patch(
     ).run(
       stageName !== undefined ? stageName : existing.stage_name,
       jobRole ?? existing.job_role,
-      expLevel ?? existing.exp_level,
+      expLevel !== undefined ? normalizeExpLevel(expLevel) || expLevel : existing.exp_level,
       demandHeadcount !== undefined ? Number(demandHeadcount) : existing.demand_headcount,
       demandHours !== undefined ? Number(demandHours) : existing.demand_hours,
       fulfillStatus ?? existing.fulfill_status,
@@ -1965,6 +2332,7 @@ projectsAndDispatchRouter.delete(
       .prepare(`SELECT pm_user_id FROM projects WHERE id = ?`)
       .get(existing.project_id) as Record<string, any> | undefined;
     if (projDem && !assertCanManageProject(req.user!, projDem, res)) return;
+    db.prepare(`UPDATE project_members SET demand_id = NULL WHERE demand_id = ?`).run(demandId);
     db.prepare(`DELETE FROM project_role_demands WHERE id = ?`).run(demandId);
     syncProjectStageDemandHours(existing?.project_id || projectId);
     writeAuditLog({
@@ -3771,8 +4139,9 @@ projectsAndDispatchRouter.get(
         ? periodRaw
         : 'month';
     const jobRole = String(req.query.jobRole || '');
-    const sfRaw = String(req.query.seniorFilter || 'all_senior');
-    const seniorFilter = sfRaw === '高级' || sfRaw === '专家' ? sfRaw : 'all_senior';
+    const sfNorm = normalizeExpLevel(req.query.seniorFilter);
+    const seniorFilter =
+      sfNorm === '高级工程师' || sfNorm === '资深工程师' ? sfNorm : 'all_senior';
     const trend = buildAnnualDemandActualTrend({ year, period, jobRole, seniorFilter });
     res.json(trend);
   }

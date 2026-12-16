@@ -4,6 +4,46 @@
 
 ---
 
+## v2.2.3（经验等级/职级字典全面升级） — 2026-12-16 09:28
+
+**更新类型**：职级体系规范化与旧库无损迁移
+
+1. **全系统升级 4 级经验等级名称**：
+   - 将 [domain.ts](src/shared/domain.ts) 中的 `EXP_LEVELS` 与 `DEFAULT_LEVEL_CONFIG` 统一升级为 **`助理工程师 / 工程师 / 高级工程师 / 资深工程师`**（对应原 初级 / 中级 / 高级 / 专家，保留基准工价 `300 / 350 / 400 / 450` 与目标利用率 `90% / 80% / 70% / 60%`）。
+   - 同步更新 [EngineersPage.tsx](src/pages/EngineersPage.tsx)、[ProjectsPage.tsx](src/pages/ProjectsPage.tsx)、[AdminSettingsPage.tsx](src/pages/AdminSettingsPage.tsx)、[DispatchPage.tsx](src/pages/DispatchPage.tsx)、[MasterPlanPage.tsx](src/pages/MasterPlanPage.tsx) 及 [seed.ts](server/seed.ts) / [initProd.ts](server/initProd.ts)。
+2. **旧库无损自动迁移与向后兼容**：
+   - [db.ts](server/db.ts) 启动迁移自动将 `level_benchmarks`、`engineers`、`role_templates`、`projects`、`project_members`、`project_role_demands`、`dispatches` 中的历史旧职级名称无损映射至新名称。
+   - [authAndMaster.ts](server/routes/authAndMaster.ts)、[projectsAndDispatch.ts](server/routes/projectsAndDispatch.ts)、[masterPlan.ts](server/masterPlan.ts) 与 [helpers.ts](server/helpers.ts) 接入 `normalizeExpLevel()`，确保新增档案、模板编辑、CSV 批量导入与高级别趋势筛选均兼容新旧名称。
+3. **测试与校验**：
+   - 通过 `npx tsc --noEmit`、`npm run build` 及 [verify.ts](server/verify.ts) 全部 27 项 E2E 回归测试。
+
+---
+
+## v2.2.2（岗位模板扁平化、立项成本估算与选人进组匹配对照） — 2026-12-16 09:15
+
+**更新类型**：核心业务体验升级
+
+1. **取消按阶段配人力，全面扁平化为项目级配置**：
+   - [db.ts](server/db.ts)、[seed.ts](server/seed.ts) 与 [initProd.ts](server/initProd.ts) 将 `role_templates` 统一合并为项目级（`stage_name = '全周期'`，同模板同岗位职级人数取峰值、工时累加），并保持 A/B/C 标准包总工时不变（440h / 360h / 128h）。
+   - [AdminSettingsPage.tsx](src/pages/AdminSettingsPage.tsx) 岗位模板库与项目详情「岗位需求」页签同步移除阶段输入框，改为按「岗位 × 职级 × 人数 × 人均工时」配置并实时显示小计工时与基准估算成本，支持在线编辑模板明细行。
+2. **项目立项登记支持可视化展开模板、修改明细并自动算成本**：
+   - [ProjectsPage.tsx](src/pages/ProjectsPage.tsx) 立项弹窗在选择模板后自动展开可编辑「岗位人力与预算成本配置表」，支持随时增删改岗位、职级、人数与人均工时，联动重算小计工时、基准单价、预计总人力成本及占基准报价比例，并由 [projectsAndDispatch.ts](server/routes/projectsAndDispatch.ts) 直接持久化且自动为主责工程师匹配需求槽位。
+3. **选人进组新增岗位需求到位看板与成本差异对照**：
+   - [ProjectsPage.tsx](src/pages/ProjectsPage.tsx) 项目详情「项目组成员」页签新增顶部「岗位需求到位与成本对照看板」；「+ 加入项目组」支持关联需求槽位（自动推荐同岗位未满槽位）或标记「计划外/超编增补（可填预估工时）」，提交前实时预警【完全匹配 / 高配 / 低配 / 跨岗 / 超编 / 计划外】及单人/全项目预估成本差异；继续严格对 `engineer` 角色脱敏所有单价与成本金额。
+4. **测试与校验**：
+   - 通过 `npx tsc --noEmit`、`npm run build` 及 [verify.ts](server/verify.ts) 全部 27 项 E2E 回归测试。
+
+---
+
+## v2.2.1（项目立项卡片精简） — 2026-12-16 08:55
+
+**更新类型**：表单精简优化
+
+1. **移除项目立项登记中的冗余「项目类型」字段**：
+   - 在 [ProjectsPage.tsx](src/pages/ProjectsPage.tsx) 项目立项登记卡片中移除「项目类型」下拉框及对应表单状态，减少立项录入项；后端 [projectsAndDispatch.ts](server/routes/projectsAndDispatch.ts) 保留默认值 `'新方案'` 兼容落库，不影响已有项目数据。
+
+---
+
 ## v2.2.0（全站手机端响应式适配） — 2026-12-15 11:25
 
 **更新类型**：移动端适配优化（保持桌面端交互不变）

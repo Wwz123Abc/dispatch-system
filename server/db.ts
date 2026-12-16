@@ -94,7 +94,7 @@ export function initSchema(targetDb: DatabaseSync = db): void {
       current_stage TEXT NOT NULL,
       overview_roles TEXT NOT NULL DEFAULT '[]',
       overview_headcount INTEGER NOT NULL DEFAULT 1,
-      overview_level TEXT NOT NULL DEFAULT '中级',
+      overview_level TEXT NOT NULL DEFAULT '工程师',
       plan_start_date TEXT NOT NULL,
       plan_d3_date TEXT NOT NULL,
       budget_hours REAL NOT NULL,
@@ -178,6 +178,8 @@ export function initSchema(targetDb: DatabaseSync = db): void {
       exit_date TEXT DEFAULT '',
       member_status TEXT NOT NULL DEFAULT '在组' CHECK (member_status IN ('在组', '已退出')),
       borrow_request_id INTEGER REFERENCES borrow_requests(id),
+      demand_id INTEGER DEFAULT NULL REFERENCES project_role_demands(id) ON DELETE SET NULL,
+      estimated_hours REAL DEFAULT NULL,
       change_reason TEXT NOT NULL DEFAULT '立项初始建组',
       notes TEXT DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
@@ -581,6 +583,112 @@ export function initSchema(targetDb: DatabaseSync = db): void {
       insTplSet.run(row.template_category, '自定义岗位模板', '技术研发类', 10 + idx);
     }
   });
+
+  // 1.7 为旧库 project_members 补充 demand_id / estimated_hours 列
+  const pmCols = targetDb.prepare(`PRAGMA table_info(project_members)`).all() as { name: string }[];
+  if (!pmCols.some((c) => c.name === 'demand_id')) {
+    targetDb.exec(
+      `ALTER TABLE project_members ADD COLUMN demand_id INTEGER DEFAULT NULL REFERENCES project_role_demands(id) ON DELETE SET NULL;`
+    );
+  }
+  if (!pmCols.some((c) => c.name === 'estimated_hours')) {
+    targetDb.exec(`ALTER TABLE project_members ADD COLUMN estimated_hours REAL DEFAULT NULL;`);
+  }
+
+  // 1.7b 平滑升级经验等级（职级）字典：初级->助理工程师、中级->工程师、高级->高级工程师、专家->资深工程师
+  const levelPairs: [string, string][] = [
+    ['初级', '助理工程师'],
+    ['中级', '工程师'],
+    ['高级', '高级工程师'],
+    ['专家', '资深工程师'],
+  ];
+  for (const [oldLvl, newLvl] of levelPairs) {
+    const hasOld = targetDb.prepare(`SELECT 1 FROM level_benchmarks WHERE exp_level = ?`).get(oldLvl);
+    if (hasOld) {
+      const hasNew = targetDb.prepare(`SELECT 1 FROM level_benchmarks WHERE exp_level = ?`).get(newLvl);
+      if (hasNew) {
+        targetDb.prepare(`DELETE FROM level_benchmarks WHERE exp_level = ?`).run(oldLvl);
+      } else {
+        targetDb.prepare(`UPDATE level_benchmarks SET exp_level = ? WHERE exp_level = ?`).run(newLvl, oldLvl);
+      }
+    }
+  }
+  const updateLevelTables = [
+    ['engineers', 'exp_level'],
+    ['role_templates', 'exp_level'],
+    ['projects', 'overview_level'],
+    ['project_members', 'exp_level'],
+    ['project_role_demands', 'exp_level'],
+    ['dispatches', 'exp_level'],
+  ];
+  for (const [tbl, col] of updateLevelTables) {
+    for (const [oldLvl, newLvl] of levelPairs) {
+      targetDb.prepare(`UPDATE ${tbl} SET ${col} = ? WHERE ${col} = ?`).run(newLvl, oldLvl);
+    }
+  }
+
+  // 1.8 平滑扁平化迁移：将旧库中按阶段拆分的 role_templates 合并为项目级（同模板+岗位+职级：人数取MAX、工时取SUM）
+  const unflatRow = targetDb
+    .prepare(
+      `SELECT 1 FROM role_templates
+       WHERE stage_name != '全周期'
+       UNION ALL
+       SELECT 1 FROM (
+         SELECT template_category, job_role, exp_level, COUNT(*) as cnt
+         FROM role_templates
+         GROUP BY template_category, job_role, exp_level
+         HAVING cnt > 1
+       ) LIMIT 1`
+    )
+    .get();
+  if (unflatRow) {
+    targetDb.exec('BEGIN');
+    try {
+      const mergedRows = targetDb
+        .prepare(
+          `SELECT template_category,
+                  MIN(project_category) as project_category,
+                  job_role,
+                  exp_level,
+                  MAX(standard_headcount) as standard_headcount,
+                  SUM(standard_hours) as standard_hours,
+                  MIN(notes) as notes
+           FROM role_templates
+           GROUP BY template_category, job_role, exp_level
+           ORDER BY MIN(id) ASC`
+        )
+        .all() as {
+          template_category: string;
+          project_category: string;
+          job_role: string;
+          exp_level: string;
+          standard_headcount: number;
+          standard_hours: number;
+          notes: string;
+        }[];
+      targetDb.exec(`DELETE FROM role_templates`);
+      const insFlat = targetDb.prepare(
+        `INSERT INTO role_templates
+          (template_category, project_category, stage_name, job_role, exp_level, standard_headcount, standard_hours, notes)
+         VALUES (?, ?, '全周期', ?, ?, ?, ?, ?)`
+      );
+      for (const mr of mergedRows) {
+        insFlat.run(
+          mr.template_category,
+          mr.project_category || '技术研发类',
+          mr.job_role,
+          mr.exp_level,
+          mr.standard_headcount,
+          mr.standard_hours,
+          mr.notes || ''
+        );
+      }
+      targetDb.exec('COMMIT');
+    } catch (err) {
+      targetDb.exec('ROLLBACK');
+      throw err;
+    }
+  }
 
   targetDb.prepare(`INSERT OR IGNORE INTO dingtalk_config (id) VALUES (1)`).run();
 

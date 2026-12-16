@@ -173,7 +173,7 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
   const [loading, setLoading] = useState(true);
   const [trendYear, setTrendYear] = useState<number>(() => new Date().getFullYear());
   const [trendPeriod, setTrendPeriod] = useState<'week' | 'month' | 'quarter' | 'year'>('month');
-  const [seniorFilter, setSeniorFilter] = useState<'all_senior' | '高级' | '专家'>('all_senior');
+  const [seniorFilter, setSeniorFilter] = useState<'all_senior' | '高级工程师' | '资深工程师'>('all_senior');
   const [trendData, setTrendData] = useState<any>(null);
   const [trendLoading, setTrendLoading] = useState(false);
 
@@ -710,9 +710,9 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                     onChange={(e) => setSeniorFilter(e.target.value as any)}
                     className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
                   >
-                    <option value="all_senior">高级别：高级 + 专家</option>
-                    <option value="高级">高级别：仅高级</option>
-                    <option value="专家">高级别：仅专家</option>
+                    <option value="all_senior">高级别：高级工程师 + 资深工程师</option>
+                    <option value="高级工程师">高级别：仅高级工程师</option>
+                    <option value="资深工程师">高级别：仅资深工程师</option>
                   </select>
                 </div>
 
@@ -748,7 +748,7 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
 
                   <TrendLineChart
                     title={`高级别岗位（${
-                      seniorFilter === 'all_senior' ? '高级 + 专家' : seniorFilter
+                      seniorFilter === 'all_senior' ? '高级工程师 + 资深工程师' : seniorFilter
                     }）：${trendYear} 年人力需求 vs 实际投入折线图`}
                     subtitle={`高级别汇总：需求 ${trendData.summary.seniorTotalDemand}h · 实际 ${trendData.summary.seniorTotalActual}h · 派工 ${trendData.summary.seniorTotalDispatched}h`}
                     points={trendData.points.map((p: any) => ({

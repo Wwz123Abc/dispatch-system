@@ -36,12 +36,10 @@ export const AdminSettingsPage: React.FC = () => {
   const [tplFilter, setTplFilter] = useState<string>('ALL');
   const [newTpl, setNewTpl] = useState({
     templateCategory: 'A类-全新研发',
-    projectCategory: '技术研发类',
-    stageName: '方案验证',
     jobRole: '机械',
-    expLevel: '中级',
+    expLevel: '工程师',
     standardHeadcount: 1,
-    standardHours: 24,
+    perPersonHours: 40,
   });
   const [logs, setLogs] = useState<any[]>([]);
   const [logTotal, setLogTotal] = useState(0);
@@ -211,16 +209,73 @@ export const AdminSettingsPage: React.FC = () => {
   const handleAddTemplate = async (e: React.FormEvent) => {
     e.preventDefault();
     setMsg('');
+    const hc = Math.max(1, Number(newTpl.standardHeadcount || 1));
+    const pph = Math.max(0, Number(newTpl.perPersonHours || 0));
+    const totalHours = Math.round(hc * pph * 10) / 10;
     try {
       await apiFetch('/api/templates', {
         method: 'POST',
-        body: JSON.stringify(newTpl),
+        body: JSON.stringify({
+          templateCategory: newTpl.templateCategory,
+          jobRole: newTpl.jobRole,
+          expLevel: newTpl.expLevel,
+          standardHeadcount: hc,
+          standardHours: totalHours,
+        }),
       });
       await load();
       setMsg('模板明细行已添加');
     } catch (err: any) {
       setMsg(err?.message || '添加模板明细失败');
     }
+  };
+
+  const handleEditTemplate = (t: any) => {
+    const curHc = Math.max(1, Number(t.standard_headcount || 1));
+    const curPph =
+      t.per_person_hours !== undefined
+        ? Number(t.per_person_hours)
+        : Math.round((Number(t.standard_hours || 0) / curHc) * 10) / 10;
+    setDialogConfig({
+      title: `编辑模板明细 · ${t.template_category}`,
+      description: `${t.job_role} · ${t.exp_level}（修改人数与人均工时后自动重算总工时与估算成本）`,
+      confirmText: '保存修改',
+      fields: [
+        {
+          key: 'standardHeadcount',
+          label: '标准人数 *',
+          type: 'number',
+          required: true,
+          defaultValue: String(curHc),
+        },
+        {
+          key: 'perPersonHours',
+          label: '人均工时 (h) *',
+          type: 'number',
+          required: true,
+          defaultValue: String(curPph),
+        },
+      ],
+      onConfirm: async (vals) => {
+        setMsg('');
+        const hc = Math.max(1, Number(vals.standardHeadcount || 1));
+        const pph = Math.max(0, Number(vals.perPersonHours || 0));
+        const totalHours = Math.round(hc * pph * 10) / 10;
+        try {
+          await apiFetch(`/api/templates/${t.id}`, {
+            method: 'PATCH',
+            body: JSON.stringify({
+              standardHeadcount: hc,
+              standardHours: totalHours,
+            }),
+          });
+          await load();
+          setMsg(`已更新 ${t.job_role}-${t.exp_level}（${hc}人 / ${totalHours}h）`);
+        } catch (err: any) {
+          setMsg(err?.message || '修改模板明细失败');
+        }
+      },
+    });
   };
 
   const handleDeleteTemplate = async (id: number) => {
@@ -638,7 +693,6 @@ export const AdminSettingsPage: React.FC = () => {
                     setNewTpl((prev) => ({
                       ...prev,
                       templateCategory: s.name,
-                      projectCategory: s.default_project_category || prev.projectCategory,
                     }));
                   }}
                   className="text-left cursor-pointer"
@@ -646,6 +700,7 @@ export const AdminSettingsPage: React.FC = () => {
                   <span className="font-semibold">{s.name}</span>
                   <span className="ml-1.5 text-[11px] text-slate-500 tabular-nums">
                     {s.row_count}行 / {s.total_headcount}人 / {s.total_hours}h
+                    {s.estimated_cost ? ` / 约¥${Number(s.estimated_cost).toLocaleString()}` : ''}
                   </span>
                 </button>
                 <button
@@ -668,10 +723,10 @@ export const AdminSettingsPage: React.FC = () => {
             ))}
           </div>
 
-          {/* 3. 为选中模板添加明细行 */}
+          {/* 3. 为选中模板添加明细行（项目级扁平化：岗位 × 职级 × 人数 × 人均工时） */}
           <form
             onSubmit={handleAddTemplate}
-            className="bg-white p-4 rounded-xl border border-slate-200 grid grid-cols-2 sm:grid-cols-8 gap-2 text-xs"
+            className="bg-white p-4 rounded-xl border border-slate-200 grid grid-cols-2 sm:grid-cols-7 gap-2 text-xs items-center"
           >
             <select
               value={newTpl.templateCategory}
@@ -682,22 +737,6 @@ export const AdminSettingsPage: React.FC = () => {
                 <option key={s.id} value={s.name}>{s.name}</option>
               ))}
             </select>
-            <select
-              value={newTpl.projectCategory}
-              onChange={(e) => setNewTpl({ ...newTpl, projectCategory: e.target.value })}
-              className="px-2 py-2 border border-slate-300 rounded-lg"
-            >
-              {PROJECT_CATEGORIES.map((pc) => (
-                <option key={pc} value={pc}>{pc}</option>
-              ))}
-            </select>
-            <input
-              required
-              value={newTpl.stageName}
-              onChange={(e) => setNewTpl({ ...newTpl, stageName: e.target.value })}
-              placeholder="阶段名称"
-              className="px-2 py-2 border border-slate-300 rounded-lg"
-            />
             <select
               value={newTpl.jobRole}
               onChange={(e) => setNewTpl({ ...newTpl, jobRole: e.target.value })}
@@ -721,19 +760,31 @@ export const AdminSettingsPage: React.FC = () => {
               min="1"
               value={newTpl.standardHeadcount}
               onChange={(e) =>
-                setNewTpl({ ...newTpl, standardHeadcount: Number(e.target.value) })
+                setNewTpl({
+                  ...newTpl,
+                  standardHeadcount: Math.max(1, Number(e.target.value || 1)),
+                })
               }
               placeholder="人数"
               className="px-2 py-2 border border-slate-300 rounded-lg"
             />
             <input
               type="number"
-              min="1"
-              value={newTpl.standardHours}
-              onChange={(e) => setNewTpl({ ...newTpl, standardHours: Number(e.target.value) })}
-              placeholder="标准工时"
+              min="0"
+              step="0.5"
+              value={newTpl.perPersonHours}
+              onChange={(e) =>
+                setNewTpl({
+                  ...newTpl,
+                  perPersonHours: Math.max(0, Number(e.target.value || 0)),
+                })
+              }
+              placeholder="人均工时(h)"
               className="px-2 py-2 border border-slate-300 rounded-lg"
             />
+            <div className="text-[11px] text-slate-600 tabular-nums">
+              小计 {Math.round(newTpl.standardHeadcount * newTpl.perPersonHours * 10) / 10}h
+            </div>
             <button
               type="submit"
               className="inline-flex items-center justify-center gap-1 px-3 py-2 bg-indigo-600 text-white rounded-lg font-medium cursor-pointer"
@@ -747,11 +798,11 @@ export const AdminSettingsPage: React.FC = () => {
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                 <tr>
                   <th className="px-3 py-2.5">模板类别</th>
-                  <th className="px-3 py-2.5">项目大类</th>
-                  <th className="px-3 py-2.5">阶段</th>
-                  <th className="px-3 py-2.5">岗位 / 等级</th>
+                  <th className="px-3 py-2.5">岗位 / 职级</th>
                   <th className="px-3 py-2.5">标准人数</th>
-                  <th className="px-3 py-2.5">标准工时</th>
+                  <th className="px-3 py-2.5">人均工时</th>
+                  <th className="px-3 py-2.5">小计工时</th>
+                  <th className="px-3 py-2.5 text-right">基准估算成本</th>
                   <th className="px-3 py-2.5 text-right">操作</th>
                 </tr>
               </thead>
@@ -761,14 +812,26 @@ export const AdminSettingsPage: React.FC = () => {
                   .map((t) => (
                     <tr key={t.id}>
                       <td className="px-3 py-2 font-medium">{t.template_category}</td>
-                      <td className="px-3 py-2">{t.project_category}</td>
-                      <td className="px-3 py-2">{t.stage_name}</td>
                       <td className="px-3 py-2">
-                        {t.job_role}-{t.exp_level}
+                        {t.job_role} · {t.exp_level}
                       </td>
-                      <td className="px-3 py-2 tabular-nums">{t.standard_headcount}</td>
-                      <td className="px-3 py-2 tabular-nums font-medium">{t.standard_hours}h</td>
-                      <td className="px-3 py-2 text-right">
+                      <td className="px-3 py-2 tabular-nums">{t.standard_headcount} 人</td>
+                      <td className="px-3 py-2 tabular-nums">
+                        {t.per_person_hours ?? Math.round((Number(t.standard_hours || 0) / Math.max(1, Number(t.standard_headcount || 1))) * 10) / 10} h
+                      </td>
+                      <td className="px-3 py-2 tabular-nums font-medium">{t.standard_hours} h</td>
+                      <td className="px-3 py-2 text-right tabular-nums text-indigo-700 font-medium">
+                        {t.estimated_cost !== undefined
+                          ? `¥${Number(t.estimated_cost).toLocaleString()}`
+                          : '-'}
+                      </td>
+                      <td className="px-3 py-2 text-right space-x-3 whitespace-nowrap">
+                        <button
+                          onClick={() => handleEditTemplate(t)}
+                          className="inline-flex items-center gap-0.5 text-indigo-600 hover:underline cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" /> 编辑
+                        </button>
                         <button
                           onClick={() => handleDeleteTemplate(t.id)}
                           className="inline-flex items-center gap-0.5 text-rose-600 hover:underline cursor-pointer"

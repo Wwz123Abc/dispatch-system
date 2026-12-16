@@ -52,10 +52,10 @@ export function seedDatabase(forceReset = false): void {
   const benchStmt = db.prepare(
     `INSERT OR IGNORE INTO level_benchmarks (exp_level, benchmark_rate, target_utilization) VALUES (?, ?, ?)`
   );
-  benchStmt.run('初级', 300, 0.9);
-  benchStmt.run('中级', 350, 0.8);
-  benchStmt.run('高级', 400, 0.7);
-  benchStmt.run('专家', 450, 0.6);
+  benchStmt.run('助理工程师', 300, 0.9);
+  benchStmt.run('工程师', 350, 0.8);
+  benchStmt.run('高级工程师', 400, 0.7);
+  benchStmt.run('资深工程师', 450, 0.6);
 
   // 1b. 默认业务线字典与全局默认阶段模板
   const blStmt = db.prepare(
@@ -84,43 +84,42 @@ export function seedDatabase(forceReset = false): void {
 
   const tplStmt = db.prepare(
     `INSERT INTO role_templates (template_category, project_category, stage_name, job_role, exp_level, standard_headcount, standard_hours, notes)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+     VALUES (?, ?, '全周期', ?, ?, ?, ?, ?)`
   );
-  const aRows: [string, string, string, string, number, number][] = [
-    ['技术研发类', '需求调研与方案设计', '系统工程师', '专家', 1, 40],
-    ['技术研发类', '需求调研与方案设计', '项目工程师', '高级', 1, 32],
-    ['技术研发类', '项目立项与审批', '项目工程师', '中级', 1, 24],
-    ['技术研发类', '方案验证', '机械', '高级', 2, 72],
-    ['技术研发类', '方案验证', '电气', '高级', 1, 48],
-    ['技术研发类', '样机设计与交付', '机械', '中级', 2, 80],
-    ['技术研发类', '样机设计与交付', '电气', '中级', 2, 56],
-    ['技术研发类', '样机设计与交付', '软件', '高级', 2, 48],
-    ['技术研发类', '样机验证', '软件', '中级', 1, 24],
-    ['技术研发类', '项目归档', '项目工程师', '初级', 1, 16],
+  const aRows: [string, string, string, number, number][] = [
+    ['技术研发类', '系统工程师', '资深工程师', 1, 40],
+    ['技术研发类', '项目工程师', '高级工程师', 1, 32],
+    ['技术研发类', '项目工程师', '工程师', 1, 24],
+    ['技术研发类', '项目工程师', '助理工程师', 1, 16],
+    ['技术研发类', '机械', '高级工程师', 2, 72],
+    ['技术研发类', '机械', '工程师', 2, 80],
+    ['技术研发类', '电气', '高级工程师', 1, 48],
+    ['技术研发类', '电气', '工程师', 2, 56],
+    ['技术研发类', '软件', '高级工程师', 2, 48],
+    ['技术研发类', '软件', '工程师', 1, 24],
   ];
-  for (const r of aRows) tplStmt.run('A类-全新研发', r[0], r[1], r[2], r[3], r[4], r[5], 'A类标准包');
+  for (const r of aRows) tplStmt.run('A类-全新研发', r[0], r[1], r[2], r[3], r[4], 'A类标准包');
 
-  const bRows: [string, string, string, string, number, number][] = [
-    ['产品设计类', '售前方案对接', '系统工程师', '高级', 1, 32],
-    ['产品设计类', '研发与设计', '机械', '高级', 2, 80],
-    ['产品设计类', '研发与设计', '电气', '中级', 2, 64],
-    ['产品设计类', '研发与设计', '软件', '中级', 2, 56],
-    ['产品设计类', '生产制造与调试支持', '机械', '初级', 2, 48],
-    ['产品设计类', '客户现场调试', '电气', '高级', 2, 48],
-    ['产品设计类', '项目验收交付', '项目工程师', '中级', 1, 20],
-    ['产品设计类', '后期维保维修', '机械', '初级', 1, 12],
+  const bRows: [string, string, string, number, number][] = [
+    ['产品设计类', '系统工程师', '高级工程师', 1, 32],
+    ['产品设计类', '机械', '高级工程师', 2, 80],
+    ['产品设计类', '机械', '助理工程师', 2, 60],
+    ['产品设计类', '电气', '高级工程师', 2, 48],
+    ['产品设计类', '电气', '工程师', 2, 64],
+    ['产品设计类', '软件', '工程师', 2, 56],
+    ['产品设计类', '项目工程师', '工程师', 1, 20],
   ];
-  for (const r of bRows) tplStmt.run('B类-部分研发', r[0], r[1], r[2], r[3], r[4], r[5], 'B类标准包');
+  for (const r of bRows) tplStmt.run('B类-部分研发', r[0], r[1], r[2], r[3], r[4], 'B类标准包');
 
-  const cRows: [string, string, string, string, number, number][] = [
-    ['产品设计类', '售前方案对接', '项目工程师', '中级', 1, 16],
-    ['产品设计类', '研发与设计', '机械', '中级', 1, 24],
-    ['产品设计类', '研发与设计', '电气', '中级', 1, 20],
-    ['产品设计类', '生产制造与调试支持', '电气', '初级', 1, 24],
-    ['产品设计类', '客户现场调试', '软件', '中级', 2, 32],
-    ['产品设计类', '项目验收交付', '项目工程师', '初级', 1, 12],
+  const cRows: [string, string, string, number, number][] = [
+    ['产品设计类', '项目工程师', '工程师', 1, 16],
+    ['产品设计类', '项目工程师', '助理工程师', 1, 12],
+    ['产品设计类', '机械', '工程师', 1, 24],
+    ['产品设计类', '电气', '工程师', 1, 20],
+    ['产品设计类', '电气', '助理工程师', 1, 24],
+    ['产品设计类', '软件', '工程师', 2, 32],
   ];
-  for (const r of cRows) tplStmt.run('C类-复制类', r[0], r[1], r[2], r[3], r[4], r[5], 'C类标准包');
+  for (const r of cRows) tplStmt.run('C类-复制类', r[0], r[1], r[2], r[3], r[4], 'C类标准包');
 
   // 3. 8 位工程师档案（4 Core + 4 Float）
   const engStmt = db.prepare(
@@ -128,14 +127,14 @@ export function seedDatabase(forceReset = false): void {
       (engineer_code, name, job_role, exp_level, resource_type, home_business, core_warning_threshold, skill_tags, standard_rate, status, hire_date, contact, notes)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
-  const eng1 = Number(engStmt.run('ENG-001', '林致远', '系统工程师', '专家', 'CORE', '新能源锂电产线', 0.3, JSON.stringify(['系统架构', '非标机械', '项目管理']), 460, '项目占用中', '2021-03-15', '13800138001', '锂电核心线专家（个人单价¥460）').lastInsertRowid);
-  const eng2 = Number(engStmt.run('ENG-002', '苏婉清', '电气', '高级', 'CORE', '半导体封装线', 0.3, JSON.stringify(['电气PLC', '运动控制', '现场调试']), 400, '项目占用中', '2022-05-10', '13800138002', '半导体核心电气负责人').lastInsertRowid);
-  const eng3 = Number(engStmt.run('ENG-003', '顾明轩', '机械', '高级', 'CORE', '汽车电子装配', 0.3, JSON.stringify(['非标机械', '机构仿真']), 410, '项目占用中', '2021-11-01', '13800138003', '汽车电子核心机械主设').lastInsertRowid);
-  const eng4 = Number(engStmt.run('ENG-004', '韩泽宇', '软件', '中级', 'CORE', '新能源锂电产线', 0.3, JSON.stringify(['上位机软件', '机器视觉']), 350, '在岗', '2023-02-18', '13800138004', '锂电视觉与上位机核心').lastInsertRowid);
-  const eng5 = Number(engStmt.run('ENG-005', '周浩然', '机械', '中级', 'FLOAT', '', 0.3, JSON.stringify(['非标机械', '现场调试', '维保返修']), 350, '项目占用中', '2023-07-03', '13800138005', '浮动机械主力').lastInsertRowid);
-  const eng6 = Number(engStmt.run('ENG-006', '许思琪', '软件', '高级', 'FLOAT', '', 0.3, JSON.stringify(['上位机软件', '运动控制', '机器视觉']), 400, '待派中', '2022-09-12', '13800138006', '浮动高级软件工程师').lastInsertRowid);
-  const eng7 = Number(engStmt.run('ENG-007', '沈亦辰', '电气', '初级', 'FLOAT', '', 0.3, JSON.stringify(['电气PLC', '现场调试', '维保返修']), 300, '出差', '2024-04-08', '13800138007', '现场调试与维保支援').lastInsertRowid);
-  const eng8 = Number(engStmt.run('ENG-008', '唐若曦', '项目工程师', '中级', 'FLOAT', '', 0.3, JSON.stringify(['项目管理', '现场调试']), 350, '在岗', '2023-08-21', '13800138008', '浮动项目推进与协调').lastInsertRowid);
+  const eng1 = Number(engStmt.run('ENG-001', '林致远', '系统工程师', '资深工程师', 'CORE', '新能源锂电产线', 0.3, JSON.stringify(['系统架构', '非标机械', '项目管理']), 460, '项目占用中', '2021-03-15', '13800138001', '锂电核心线专家（个人单价¥460）').lastInsertRowid);
+  const eng2 = Number(engStmt.run('ENG-002', '苏婉清', '电气', '高级工程师', 'CORE', '半导体封装线', 0.3, JSON.stringify(['电气PLC', '运动控制', '现场调试']), 400, '项目占用中', '2022-05-10', '13800138002', '半导体核心电气负责人').lastInsertRowid);
+  const eng3 = Number(engStmt.run('ENG-003', '顾明轩', '机械', '高级工程师', 'CORE', '汽车电子装配', 0.3, JSON.stringify(['非标机械', '机构仿真']), 410, '项目占用中', '2021-11-01', '13800138003', '汽车电子核心机械主设').lastInsertRowid);
+  const eng4 = Number(engStmt.run('ENG-004', '韩泽宇', '软件', '工程师', 'CORE', '新能源锂电产线', 0.3, JSON.stringify(['上位机软件', '机器视觉']), 350, '在岗', '2023-02-18', '13800138004', '锂电视觉与上位机核心').lastInsertRowid);
+  const eng5 = Number(engStmt.run('ENG-005', '周浩然', '机械', '工程师', 'FLOAT', '', 0.3, JSON.stringify(['非标机械', '现场调试', '维保返修']), 350, '项目占用中', '2023-07-03', '13800138005', '浮动机械主力').lastInsertRowid);
+  const eng6 = Number(engStmt.run('ENG-006', '许思琪', '软件', '高级工程师', 'FLOAT', '', 0.3, JSON.stringify(['上位机软件', '运动控制', '机器视觉']), 400, '待派中', '2022-09-12', '13800138006', '浮动高级软件工程师').lastInsertRowid);
+  const eng7 = Number(engStmt.run('ENG-007', '沈亦辰', '电气', '助理工程师', 'FLOAT', '', 0.3, JSON.stringify(['电气PLC', '现场调试', '维保返修']), 300, '出差', '2024-04-08', '13800138007', '现场调试与维保支援').lastInsertRowid);
+  const eng8 = Number(engStmt.run('ENG-008', '唐若曦', '项目工程师', '工程师', 'FLOAT', '', 0.3, JSON.stringify(['项目管理', '现场调试']), 350, '在岗', '2023-08-21', '13800138008', '浮动项目推进与协调').lastInsertRowid);
 
   // 4. 严格 RBAC 账号（初始密码统一为 Erp@2026）
   const pwd = hashPassword('Erp@2026');
@@ -165,7 +164,7 @@ export function seedDatabase(forceReset = false): void {
 
   const p1 = Number(projStmt.run(
     'PRJ-2026-001', '宁德时代高速叠片视觉研发线', '新能源锂电产线', '技术研发类', '新方案', 'A类-全新研发',
-    '样机设计与交付', JSON.stringify(['系统工程师', '机械', '电气', '软件']), 14, '高级',
+    '样机设计与交付', JSON.stringify(['系统工程师', '机械', '电气', '软件']), 14, '高级工程师',
     '2026-10-15', '2026-12-28', 460, 440, 880000,
     eng1, 3, '项目经理·陈峰', 'GRP-2026-001', '2026-10-15', 0,
     1, 'BRW-0001-101', '', null, 185000, 320000, '进行中', '重点研发项目，跨业务借用了半导体核心电气苏婉清'
@@ -173,7 +172,7 @@ export function seedDatabase(forceReset = false): void {
 
   const p2 = Number(projStmt.run(
     'PRJ-2026-002', '中芯国际晶圆自动上下料产线', '半导体封装线', '产品设计类', '新机调试', 'B类-部分研发',
-    '客户现场调试', JSON.stringify(['项目工程师', '机械', '电气', '软件']), 13, '高级',
+    '客户现场调试', JSON.stringify(['项目工程师', '机械', '电气', '软件']), 13, '高级工程师',
     '2026-11-01', '2026-12-22', 360, 360, 650000,
     eng2, 3, '项目经理·陈峰', 'GRP-2026-002', '2026-11-01', 1,
     0, '', '', null, 140000, 260000, '进行中', '已开放认领池，欢迎浮动软件/电气工程师报名支援'
@@ -181,7 +180,7 @@ export function seedDatabase(forceReset = false): void {
 
   const p3 = Number(projStmt.run(
     'PRJ-2026-003', '比亚迪车载逆变器自动化装配线', '汽车电子装配', '产品设计类', '改造', 'B类-部分研发',
-    '研发与设计', JSON.stringify(['机械', '电气', '软件']), 10, '中级',
+    '研发与设计', JSON.stringify(['机械', '电气', '软件']), 10, '工程师',
     '2026-11-20', '2027-01-15', 340, 360, 520000,
     eng3, 3, '项目经理·陈峰', 'GRP-2026-003', '2026-11-20', 1,
     0, '', '', null, 95000, 210000, '进行中', '开放项目池项目，急需浮动机械/软件支援'
@@ -189,7 +188,7 @@ export function seedDatabase(forceReset = false): void {
 
   const p4 = Number(projStmt.run(
     'PRJ-2026-004', '极氪电池包模组复制交付线', '新能源锂电产线', '产品设计类', '新机调试', 'C类-复制类',
-    '项目验收交付', JSON.stringify(['项目工程师', '机械', '电气']), 7, '中级',
+    '项目验收交付', JSON.stringify(['项目工程师', '机械', '电气']), 7, '工程师',
     '2026-10-08', '2026-11-28', 136, 128, 290000,
     eng5, 3, '项目经理·陈峰', 'GRP-2026-004', '2026-10-08', 0,
     0, '', '2026-11-26', 9.2, 112000, 145000, '已验收', 'D3提前2天准时交付，客户验收评分9.2'
@@ -197,7 +196,7 @@ export function seedDatabase(forceReset = false): void {
 
   const p5 = Number(projStmt.run(
     'PRJ-2026-005', '立讯精密高速视觉检测改造', '消费电子检测', '技术研发类', '改造', 'C类-复制类',
-    '方案验证', JSON.stringify(['系统工程师', '软件']), 5, '中级',
+    '方案验证', JSON.stringify(['系统工程师', '软件']), 5, '工程师',
     '2026-12-01', '2027-01-10', 140, 128, 260000,
     eng6, 3, '项目经理·陈峰', 'GRP-2026-005', '2026-12-01', 1,
     0, '', '', null, 0, 0, '进行中', '新立项项目，部分派工与报工尚待补充'
@@ -290,44 +289,44 @@ export function seedDatabase(forceReset = false): void {
     `INSERT INTO project_members (member_code, project_id, engineer_id, member_role, assigned_job_role, exp_level, join_date, member_status, borrow_request_id, change_reason)
      VALUES (?, ?, ?, ?, ?, ?, ?, '在组', ?, ?)`
   );
-  memStmt.run('MEM-001', p1, eng1, '组长', '系统工程师', '专家', '2026-10-15', null, '立项初始建组');
-  memStmt.run('MEM-002', p1, eng2, '协助工程师', '电气', '高级', '2026-11-10', brw1, 'Core借用审批通过入组');
-  memStmt.run('MEM-003', p1, eng4, '一般成员', '软件', '中级', '2026-10-15', null, '立项初始建组');
-  memStmt.run('MEM-004', p1, eng5, '一般成员', '机械', '中级', '2026-10-18', null, '浮动机械支援入组');
+  memStmt.run('MEM-001', p1, eng1, '组长', '系统工程师', '资深工程师', '2026-10-15', null, '立项初始建组');
+  memStmt.run('MEM-002', p1, eng2, '协助工程师', '电气', '高级工程师', '2026-11-10', brw1, 'Core借用审批通过入组');
+  memStmt.run('MEM-003', p1, eng4, '一般成员', '软件', '工程师', '2026-10-15', null, '立项初始建组');
+  memStmt.run('MEM-004', p1, eng5, '一般成员', '机械', '工程师', '2026-10-18', null, '浮动机械支援入组');
 
-  memStmt.run('MEM-005', p2, eng2, '主责工程师', '电气', '高级', '2026-11-01', null, '立项初始建组');
-  memStmt.run('MEM-006', p2, eng5, '协助工程师', '机械', '中级', '2026-11-05', null, '浮动机械入组');
-  memStmt.run('MEM-007', p2, eng7, '一般成员', '电气', '初级', '2026-11-12', null, '现场调试支援');
+  memStmt.run('MEM-005', p2, eng2, '主责工程师', '电气', '高级工程师', '2026-11-01', null, '立项初始建组');
+  memStmt.run('MEM-006', p2, eng5, '协助工程师', '机械', '工程师', '2026-11-05', null, '浮动机械入组');
+  memStmt.run('MEM-007', p2, eng7, '一般成员', '电气', '助理工程师', '2026-11-12', null, '现场调试支援');
 
-  memStmt.run('MEM-009', p3, eng3, '主责工程师', '机械', '高级', '2026-11-20', null, '立项初始建组');
-  memStmt.run('MEM-010', p3, eng5, '协助工程师', '机械', '中级', '2026-11-22', null, '浮动支援入组');
-  memStmt.run('MEM-011', p3, eng8, '组长', '项目工程师', '中级', '2026-11-20', null, '立项初始建组');
+  memStmt.run('MEM-009', p3, eng3, '主责工程师', '机械', '高级工程师', '2026-11-20', null, '立项初始建组');
+  memStmt.run('MEM-010', p3, eng5, '协助工程师', '机械', '工程师', '2026-11-22', null, '浮动支援入组');
+  memStmt.run('MEM-011', p3, eng8, '组长', '项目工程师', '工程师', '2026-11-20', null, '立项初始建组');
 
-  memStmt.run('MEM-012', p4, eng5, '主责工程师', '机械', '中级', '2026-10-08', null, '立项初始建组');
-  memStmt.run('MEM-013', p4, eng7, '一般成员', '电气', '初级', '2026-10-10', null, '立项初始建组');
+  memStmt.run('MEM-012', p4, eng5, '主责工程师', '机械', '工程师', '2026-10-08', null, '立项初始建组');
+  memStmt.run('MEM-013', p4, eng7, '一般成员', '电气', '助理工程师', '2026-10-10', null, '立项初始建组');
 
-  memStmt.run('MEM-014', p5, eng6, '主责工程师', '软件', '高级', '2026-12-01', null, '立项初始建组');
-  memStmt.run('MEM-015', p5, eng8, '组长', '项目工程师', '中级', '2026-12-01', null, '立项初始建组');
+  memStmt.run('MEM-014', p5, eng6, '主责工程师', '软件', '高级工程师', '2026-12-01', null, '立项初始建组');
+  memStmt.run('MEM-015', p5, eng8, '组长', '项目工程师', '工程师', '2026-12-01', null, '立项初始建组');
 
   // 8. 项目岗位需求表（按一行一岗一等级）
   const demStmt = db.prepare(
     `INSERT INTO project_role_demands (project_id, stage_name, job_role, exp_level, demand_headcount, demand_hours, fulfill_status)
      VALUES (?, ?, ?, ?, ?, ?, ?)`
   );
-  demStmt.run(p1, '需求调研与方案设计', '系统工程师', '专家', 1, 72, '已到位');
-  demStmt.run(p1, '样机设计与交付', '机械', '中级', 2, 160, '已到位');
-  demStmt.run(p1, '样机设计与交付', '电气', '高级', 1, 120, '已到位');
-  demStmt.run(p1, '样机设计与交付', '软件', '中级', 2, 108, '已到位');
+  demStmt.run(p1, '需求调研与方案设计', '系统工程师', '资深工程师', 1, 72, '已到位');
+  demStmt.run(p1, '样机设计与交付', '机械', '工程师', 2, 160, '已到位');
+  demStmt.run(p1, '样机设计与交付', '电气', '高级工程师', 1, 120, '已到位');
+  demStmt.run(p1, '样机设计与交付', '软件', '工程师', 2, 108, '已到位');
 
-  demStmt.run(p2, '研发与设计', '电气', '高级', 1, 140, '已到位');
-  demStmt.run(p2, '客户现场调试', '机械', '中级', 1, 120, '已到位');
-  demStmt.run(p2, '客户现场调试', '软件', '高级', 1, 100, '待到位');
+  demStmt.run(p2, '研发与设计', '电气', '高级工程师', 1, 140, '已到位');
+  demStmt.run(p2, '客户现场调试', '机械', '工程师', 1, 120, '已到位');
+  demStmt.run(p2, '客户现场调试', '软件', '高级工程师', 1, 100, '待到位');
 
-  demStmt.run(p3, '研发与设计', '机械', '高级', 1, 180, '已到位');
-  demStmt.run(p3, '研发与设计', '机械', '中级', 1, 140, '已到位');
+  demStmt.run(p3, '研发与设计', '机械', '高级工程师', 1, 180, '已到位');
+  demStmt.run(p3, '研发与设计', '机械', '工程师', 1, 140, '已到位');
 
-  demStmt.run(p4, '研发与设计', '机械', '中级', 1, 80, '已到位');
-  demStmt.run(p4, '客户现场调试', '电气', '初级', 1, 56, '已到位');
+  demStmt.run(p4, '研发与设计', '机械', '工程师', 1, 80, '已到位');
+  demStmt.run(p4, '客户现场调试', '电气', '助理工程师', 1, 56, '已到位');
 
   // 开放项目池认领申请
   db.prepare(
@@ -363,14 +362,14 @@ export function seedDatabase(forceReset = false): void {
   );
 
   // W49 派工（其中一条已到期 2026-12-04 仍未完成，触发逾期提醒）
-  const d1 = Number(dspStmt.run('DSP-2026-001', '2026-W49', p1, '样机设计与交付', eng1, '系统工程师', '专家', 24, '周计划', '工作日', '', '', 0, '2026-11-30', '2026-12-04', '2026-W49', '已完成', '无需协调', '正常', '', 460).lastInsertRowid);
-  const d2 = Number(dspStmt.run('DSP-2026-002', '2026-W49', p1, '样机设计与交付', eng5, '机械', '中级', 20, '周计划', '工作日', '', '', 0, '2026-11-30', '2026-12-05', '2026-W49', '已派工', '无需协调', '正常', '', 350).lastInsertRowid);
-  const d3 = Number(dspStmt.run('DSP-2026-003', '2026-W49', p2, '客户现场调试', eng2, '电气', '高级', 24, '周计划', '工作日', '', '', 0, '2026-11-30', '2026-12-06', '2026-W49', '已完成', '无需协调', '正常', '', 400).lastInsertRowid);
+  const d1 = Number(dspStmt.run('DSP-2026-001', '2026-W49', p1, '样机设计与交付', eng1, '系统工程师', '资深工程师', 24, '周计划', '工作日', '', '', 0, '2026-11-30', '2026-12-04', '2026-W49', '已完成', '无需协调', '正常', '', 460).lastInsertRowid);
+  const d2 = Number(dspStmt.run('DSP-2026-002', '2026-W49', p1, '样机设计与交付', eng5, '机械', '工程师', 20, '周计划', '工作日', '', '', 0, '2026-11-30', '2026-12-05', '2026-W49', '已派工', '无需协调', '正常', '', 350).lastInsertRowid);
+  const d3 = Number(dspStmt.run('DSP-2026-003', '2026-W49', p2, '客户现场调试', eng2, '电气', '高级工程师', 24, '周计划', '工作日', '', '', 0, '2026-11-30', '2026-12-06', '2026-W49', '已完成', '无需协调', '正常', '', 400).lastInsertRowid);
 
   // W50 派工：周浩然（eng5）同时被派工 P1(16h) + P2(12h) + P3(10h) = 38h > 上限 32h -> 自动超派工待协调！
-  const d4 = Number(dspStmt.run('DSP-2026-004', '2026-W50', p1, '样机设计与交付', eng5, '机械', '中级', 16, '周计划', '工作日', '', '', 0, '2026-12-07', '2026-12-11', '2026-W50', '已派工', '无需协调', '正常', '', 350).lastInsertRowid);
-  const d5 = Number(dspStmt.run('DSP-2026-005', '2026-W50', p2, '客户现场调试', eng5, '机械', '中级', 12, '周计划', '工作日', '', '', 0, '2026-12-07', '2026-12-10', '2026-W50', '已派工', '无需协调', '正常', '', 350).lastInsertRowid);
-  const d6 = Number(dspStmt.run('DSP-2026-006', '2026-W50', p3, '研发与设计', eng5, '机械', '中级', 10, '临时增补', '工作日', '', '', 0, '2026-12-08', '2026-12-11', '2026-W50', '已派工', '无需协调', '异常修订', '客户紧急插单要求出改造BOM', 350).lastInsertRowid);
+  const d4 = Number(dspStmt.run('DSP-2026-004', '2026-W50', p1, '样机设计与交付', eng5, '机械', '工程师', 16, '周计划', '工作日', '', '', 0, '2026-12-07', '2026-12-11', '2026-W50', '已派工', '无需协调', '正常', '', 350).lastInsertRowid);
+  const d5 = Number(dspStmt.run('DSP-2026-005', '2026-W50', p2, '客户现场调试', eng5, '机械', '工程师', 12, '周计划', '工作日', '', '', 0, '2026-12-07', '2026-12-10', '2026-W50', '已派工', '无需协调', '正常', '', 350).lastInsertRowid);
+  const d6 = Number(dspStmt.run('DSP-2026-006', '2026-W50', p3, '研发与设计', eng5, '机械', '工程师', 10, '临时增补', '工作日', '', '', 0, '2026-12-08', '2026-12-11', '2026-W50', '已派工', '无需协调', '异常修订', '客户紧急插单要求出改造BOM', 350).lastInsertRowid);
 
   // 林致远 W50（周六已批加班，倍率 1.5）
   const d7 = Number(db.prepare(
@@ -380,11 +379,11 @@ export function seedDatabase(forceReset = false): void {
        plan_start_date, due_date, report_cycle, dispatch_status, coord_status,
        revision_flag, revision_reason, unit_rate, overtime_multiplier, created_by)
      VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1.5, '项目经理·陈峰')`
-  ).run('DSP-2026-007', '2026-W50', p1, '样机设计与交付', eng1, '系统工程师', '专家', 20, '周计划', '周六加班', '宁德时代样机评审冲刺', '项目经理·陈峰', 1, '2026-12-07', '2026-12-12', '2026-W50', '已派工', '无需协调', '正常', '', 460).lastInsertRowid);
+  ).run('DSP-2026-007', '2026-W50', p1, '样机设计与交付', eng1, '系统工程师', '资深工程师', 20, '周计划', '周六加班', '宁德时代样机评审冲刺', '项目经理·陈峰', 1, '2026-12-07', '2026-12-12', '2026-W50', '已派工', '无需协调', '正常', '', 460).lastInsertRowid);
 
   // 苏婉清 W50
-  const d9 = Number(dspStmt.run('DSP-2026-009', '2026-W50', p2, '客户现场调试', eng2, '电气', '高级', 18, '周计划', '工作日', '', '', 0, '2026-12-07', '2026-12-11', '2026-W50', '已派工', '无需协调', '正常', '', 400).lastInsertRowid);
-  const d10 = Number(dspStmt.run('DSP-2026-010', '2026-W50', p5, '方案验证', eng6, '软件', '高级', 20, '周计划', '工作日', '', '', 0, '2026-12-07', '2026-12-11', '2026-W50', '已派工', '无需协调', '正常', '', 400).lastInsertRowid);
+  const d9 = Number(dspStmt.run('DSP-2026-009', '2026-W50', p2, '客户现场调试', eng2, '电气', '高级工程师', 18, '周计划', '工作日', '', '', 0, '2026-12-07', '2026-12-11', '2026-W50', '已派工', '无需协调', '正常', '', 400).lastInsertRowid);
+  const d10 = Number(dspStmt.run('DSP-2026-010', '2026-W50', p5, '方案验证', eng6, '软件', '高级工程师', 20, '周计划', '工作日', '', '', 0, '2026-12-07', '2026-12-11', '2026-W50', '已派工', '无需协调', '正常', '', 400).lastInsertRowid);
 
   // 同步周浩然的超派工状态
   syncEngineerWeekOverDispatchStatus(eng5, '2026-W50');
