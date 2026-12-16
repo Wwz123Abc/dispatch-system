@@ -56,6 +56,8 @@ export function initSchema(targetDb: DatabaseSync = db): void {
       department TEXT DEFAULT '',
       is_active INTEGER NOT NULL DEFAULT 1,
       token_version INTEGER NOT NULL DEFAULT 1,
+      wecom_userid TEXT DEFAULT NULL,
+      wecom_bound_at TEXT DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
     );
 
@@ -548,6 +550,54 @@ export function initSchema(targetDb: DatabaseSync = db): void {
   if (!userCols.some((c) => c.name === 'token_version')) {
     targetDb.exec(`ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1;`);
   }
+  if (!userCols.some((c) => c.name === 'wecom_userid')) {
+    targetDb.exec(`ALTER TABLE users ADD COLUMN wecom_userid TEXT DEFAULT NULL;`);
+  }
+  if (!userCols.some((c) => c.name === 'wecom_bound_at')) {
+    targetDb.exec(`ALTER TABLE users ADD COLUMN wecom_bound_at TEXT DEFAULT '';`);
+  }
+
+  targetDb.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_wecom_userid
+    ON users(LOWER(wecom_userid))
+    WHERE wecom_userid IS NOT NULL AND wecom_userid != '';
+
+    CREATE TABLE IF NOT EXISTS wecom_config (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      enabled INTEGER NOT NULL DEFAULT 0,
+      corp_id TEXT NOT NULL DEFAULT '',
+      agent_id TEXT NOT NULL DEFAULT '',
+      app_secret TEXT NOT NULL DEFAULT '',
+      base_url TEXT NOT NULL DEFAULT 'http://dispatch.colibri.com.cn:15081',
+      verify_filename TEXT NOT NULL DEFAULT '',
+      verify_content TEXT NOT NULL DEFAULT '',
+      sync_dept_ids TEXT NOT NULL DEFAULT '[]',
+      notify_enabled INTEGER NOT NULL DEFAULT 1,
+      remind_friday_enabled INTEGER NOT NULL DEFAULT 1,
+      remind_friday_hour INTEGER NOT NULL DEFAULT 16,
+      remind_monthend_enabled INTEGER NOT NULL DEFAULT 1,
+      remind_monthend_hour INTEGER NOT NULL DEFAULT 10,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS wecom_notify_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_type TEXT NOT NULL,
+      biz_key TEXT NOT NULL DEFAULT '',
+      receiver_user_id INTEGER DEFAULT NULL,
+      receiver_name TEXT DEFAULT '',
+      wecom_userid TEXT DEFAULT '',
+      title TEXT NOT NULL,
+      content TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT '成功',
+      error_msg TEXT DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_wecom_notify_dedup
+    ON wecom_notify_logs(event_type, biz_key, receiver_user_id);
+  `);
+  targetDb.prepare(`INSERT OR IGNORE INTO wecom_config (id) VALUES (1)`).run();
 
   // 1.4 为旧库 weekly_quotas 补充 sat_project_id / sun_project_id / non_project_reserved_hours 列
   const wqCols = targetDb.prepare(`PRAGMA table_info(weekly_quotas)`).all() as { name: string }[];

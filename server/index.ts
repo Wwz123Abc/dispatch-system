@@ -6,10 +6,12 @@ import cors from 'cors';
 import { initSchema, db } from './db.js';
 import { seedDatabase } from './seed.js';
 import { startBackupScheduler } from './backup.js';
+import { getWecomConfig, startWecomReminderScheduler } from './wecom.js';
 import { authAndMasterRouter } from './routes/authAndMaster.js';
 import { projectsAndDispatchRouter } from './routes/projectsAndDispatch.js';
 import { timesheetsAndSettlementRouter } from './routes/timesheetsAndSettlement.js';
 import { dingtalkRouter } from './routes/dingtalk.js';
+import { wecomRouter } from './routes/wecom.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -40,14 +42,26 @@ export function createApp() {
     res.json({
       envLabel: process.env.ERS_ENV_LABEL || '',
       demoMode: process.env.ERS_DEMO_MODE === 'true',
-      version: 'v2.2.3',
+      version: 'v2.3.0',
     });
+  });
+
+  // 企业微信可信域名归属校验文件动态托管（无需手工改服务器 Nginx）
+  app.get(/^\/(WW_verify_[A-Za-z0-9_-]+\.txt)$/, (req, res) => {
+    const reqName = req.params[0];
+    const cfg = getWecomConfig();
+    if (cfg.verify_filename && cfg.verify_filename === reqName && cfg.verify_content) {
+      res.type('text/plain; charset=utf-8').send(cfg.verify_content);
+      return;
+    }
+    res.status(404).send('Not Found');
   });
 
   app.use('/api', authAndMasterRouter);
   app.use('/api', projectsAndDispatchRouter);
   app.use('/api', dingtalkRouter);
   app.use('/api', timesheetsAndSettlementRouter);
+  app.use('/api', wecomRouter);
 
   const distDir = path.resolve(__dirname, '..', 'dist');
   if (fs.existsSync(distDir)) {
@@ -88,6 +102,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   walTimer.unref();
 
   const backupScheduler = startBackupScheduler();
+  startWecomReminderScheduler();
 
   const shutdown = (sig: string) => {
     console.log(`[ERS Server] Received ${sig}, checkpointing WAL and shutting down...`);

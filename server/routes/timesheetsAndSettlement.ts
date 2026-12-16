@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { db, writeAuditLog } from '../db.js';
 import { requireAuth, requireRoles } from '../auth.js';
+import { notifyTimesheetPendingReview, notifyTimesheetReviewed } from '../wecom.js';
 import {
   nextCode,
   normalizeIsoDate,
@@ -513,6 +514,34 @@ timesheetsAndSettlementRouter.post(
       operatorRole: user.role,
     });
 
+    if (created.status === '待审') {
+      const engRow = db
+        .prepare(`SELECT name FROM engineers WHERE id = ?`)
+        .get(targetEngId) as { name: string } | undefined;
+      let projId: number | null = null;
+      let projName = '';
+      if (dispatchId) {
+        const dp = db
+          .prepare(
+            `SELECT p.id, p.name FROM dispatches d JOIN projects p ON p.id = d.project_id WHERE d.id = ?`
+          )
+          .get(Number(dispatchId)) as { id: number; name: string } | undefined;
+        if (dp) {
+          projId = dp.id;
+          projName = dp.name;
+        }
+      }
+      notifyTimesheetPendingReview({
+        timesheetId: created.id,
+        engineerName: engRow?.name || user.displayName,
+        projectId: projId,
+        projectName: projName,
+        workDate: effectiveWorkDate,
+        hours: Number(hours),
+        reason: created.approvalTriggerReason || '触发审批规则',
+      });
+    }
+
     res.status(201).json(created);
   } catch (err: any) {
     res.status(400).json({ error: err?.message || '报工提交失败' });
@@ -921,6 +950,15 @@ timesheetsAndSettlementRouter.post(
       detail: `报工单 ${existing.timesheet_code}（${existing.hours}h）审批：${targetStatus}`,
       operatorName: user.displayName,
       operatorRole: user.role,
+    });
+    notifyTimesheetReviewed({
+      timesheetId: id,
+      engineerId: Number(existing.engineer_id),
+      decision: targetStatus,
+      workDate: cleanWorkDate,
+      hours: Number(existing.hours || 0),
+      reviewerName: user.displayName,
+      comment: targetStatus === '驳回' ? String(rejectReason || '') : '',
     });
     res.json({ ok: true, status: targetStatus });
   }

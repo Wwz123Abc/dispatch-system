@@ -27,6 +27,11 @@ import {
   type TemplateCategory,
 } from '../../src/shared/domain.js';
 import { buildMasterResourcePlan, buildAnnualDemandActualTrend } from '../masterPlan.js';
+import {
+  notifyBorrowReviewed,
+  notifyBorrowSubmitted,
+  notifyDispatchAssigned,
+} from '../wecom.js';
 
 export const projectsAndDispatchRouter = Router();
 
@@ -2671,6 +2676,17 @@ projectsAndDispatchRouter.post(
       operatorName: req.user!.displayName,
       operatorRole: req.user!.role,
     });
+    const brwToProj = db
+      .prepare(`SELECT name FROM projects WHERE id = ?`)
+      .get(Number(toProjectId)) as { name: string } | undefined;
+    notifyBorrowSubmitted({
+      approvalCode: code,
+      engineerName: eng.name,
+      fromBusiness: eng.home_business || '内部业务',
+      toProjectName: brwToProj?.name || `项目 #${toProjectId}`,
+      startDate,
+      expectedReturnDate,
+    });
     res.status(201).json({ id: Number(r.lastInsertRowid), approvalCode: code });
   }
 );
@@ -2821,6 +2837,21 @@ projectsAndDispatchRouter.post(
     for (const wk of returnedAffectedWeeks) {
       syncEngineerWeekOverDispatchStatus(brw.engineer_id, wk);
     }
+
+    const brwEng = db
+      .prepare(`SELECT name FROM engineers WHERE id = ?`)
+      .get(brw.engineer_id) as { name: string } | undefined;
+    const brwProj = db
+      .prepare(`SELECT name FROM projects WHERE id = ?`)
+      .get(brw.to_project_id) as { name: string } | undefined;
+    notifyBorrowReviewed({
+      approvalCode: brw.approval_code,
+      engineerId: Number(brw.engineer_id),
+      engineerName: brwEng?.name || `工程师 #${brw.engineer_id}`,
+      toProjectName: brwProj?.name || `项目 #${brw.to_project_id}`,
+      decision,
+      reviewerName: req.user!.displayName,
+    });
 
     writeAuditLog({
       module: 'Core跨业务借用',
@@ -3670,6 +3701,15 @@ projectsAndDispatchRouter.post(
         operatorRole: req.user!.role,
       });
 
+      notifyDispatchAssigned({
+        engineerId: inserted.eng.id,
+        projectName: proj.name,
+        weekCode: inserted.weekCode,
+        hours: Number(dispatchHours),
+        jobRole: String(req.body?.jobRole || inserted.eng.job_role || ''),
+        stageName: String(req.body?.stageName || ''),
+      });
+
       res.status(201).json({
         id: inserted.id,
         dispatchCode: inserted.dispatchCode,
@@ -3761,6 +3801,19 @@ projectsAndDispatchRouter.post(
       operatorName: req.user!.displayName,
       operatorRole: req.user!.role,
     });
+
+    for (let i = 0; i < created.length; i++) {
+      const c = created[i];
+      const row = items[i] || {};
+      notifyDispatchAssigned({
+        engineerId: c.engineerId,
+        projectName: proj.name,
+        weekCode: c.weekCode,
+        hours: Number(row.dispatchHours || 0),
+        jobRole: String(row.jobRole || ''),
+        stageName: String(row.stageName || ''),
+      });
+    }
 
     res.status(201).json({
       count: created.length,

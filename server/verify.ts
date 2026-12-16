@@ -9,6 +9,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_PROD_DB = path.resolve(__dirname, '..', 'data', 'ers_platform.sqlite');
 
 async function run() {
+  process.env.ERS_DISABLE_WECOM_SCHEDULER = '1';
+  process.env.ERS_WECOM_MOCK_CODE_PREFIX = 'MOCK_WECOM_';
   let createdTempDb = '';
   let createdTempBackupDir = '';
   if (!process.env.ERS_DB_PATH) {
@@ -1201,7 +1203,7 @@ async function run() {
     // 13a. /api/system/info
     const sysInfoRes = await req('/api/system/info');
     assert.equal(sysInfoRes.status, 200);
-    assert.equal(sysInfoRes.data.version, 'v2.2.0');
+    assert.equal(sysInfoRes.data.version, 'v2.3.0');
     assert.equal(sysInfoRes.data.demoMode, false, '未开启 ERS_DEMO_MODE 时 demoMode 应默认为 false');
 
     // 13b. 管理员立项指定 PM 为 pm_li，pm_chen 不可修改/中止，pm_li 可管理，并支持移交 PM
@@ -3928,7 +3930,7 @@ async function run() {
 
     // (1) #01 demoMode 默认 false
     const sysInfoV211 = await req('/api/system/info');
-    assert.equal(sysInfoV211.data.version, 'v2.2.0');
+    assert.equal(sysInfoV211.data.version, 'v2.3.0');
     assert.equal(sysInfoV211.data.demoMode, false);
 
     // (2) #02 周六 8h 已批加班派工倍率 = 1.5
@@ -4983,7 +4985,80 @@ async function run() {
     assert.equal(createdEngRow.exp_level, '资深工程师');
     assert.equal(createdEngRow.standard_rate, bmRates['资深工程师']);
 
-    console.log('✅ 全部 27 项严格需求审查修复与 v2.2.3 全面回归测试 100% 通过！');
+    console.log('28. [v2.3.0] 测试企业微信集成（域名校验托管、密钥脱敏、白名单扫码/免登、state 防重放、RBAC）...');
+    const nonAdminCfg = await req('/api/wecom/config', {}, pmToken);
+    assert.equal(nonAdminCfg.status, 403, '非管理员不可读取企业微信配置');
+
+    const saveWx = await req(
+      '/api/wecom/config',
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          enabled: true,
+          corpId: 'ww_test_corp',
+          agentId: '1000012',
+          appSecret: 'super_secret_token_999',
+          baseUrl: 'http://dispatch.colibri.com.cn:15081',
+          verifyFilename: 'WW_verify_test123.txt',
+          verifyContent: 'VERIFY_TOKEN_XYZ',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(saveWx.status, 200);
+
+    const verifyFileRes = await fetch(`${baseUrl}/WW_verify_test123.txt`);
+    assert.equal(verifyFileRes.status, 200);
+    assert.equal(await verifyFileRes.text(), 'VERIFY_TOKEN_XYZ', '域名校验文件应返回配置文本');
+
+    const pubSt = await req('/api/wecom/public-status', {});
+    assert.equal(pubSt.status, 200);
+    assert.equal(pubSt.data.ready, true);
+    assert.equal(pubSt.data.appSecret, undefined);
+    assert.equal(pubSt.data.app_secret, undefined);
+
+    const admCfg = await req('/api/wecom/config', {}, adminToken);
+    assert.equal(admCfg.status, 200);
+    assert.equal(admCfg.data.config.hasSecret, true);
+    assert.equal(admCfg.data.config.appSecret, undefined, '管理配置接口不可回显明文 appSecret');
+
+    // 给 pm_chen 绑定企微 userid
+    const pmUserRow = db.prepare(`SELECT id FROM users WHERE username = 'pm_chen'`).get() as { id: number };
+    const bindRes = await req(
+      `/api/users/${pmUserRow.id}`,
+      { method: 'PATCH', body: JSON.stringify({ wecomUserid: 'wx_pm_chen' }) },
+      adminToken
+    );
+    assert.equal(bindRes.status, 200);
+
+    // 未绑定白名单用户拦截
+    const urlRes1 = await req('/api/wecom/auth/url?mode=qr&redirectTab=timesheets', {});
+    assert.equal(urlRes1.status, 200);
+    const strangerCb = await req('/api/wecom/auth/callback', {
+      method: 'POST',
+      body: JSON.stringify({ code: 'MOCK_WECOM_stranger', state: urlRes1.data.state }),
+    });
+    assert.equal(strangerCb.status, 403, '未建档绑定企微账号必须被白名单拦截');
+
+    // state 不可重放
+    const replayCb = await req('/api/wecom/auth/callback', {
+      method: 'POST',
+      body: JSON.stringify({ code: 'MOCK_WECOM_wx_pm_chen', state: urlRes1.data.state }),
+    });
+    assert.equal(replayCb.status, 400, '已消费 state 不可二次重放');
+
+    // 已绑定用户正常登录并透传 redirectTab
+    const urlRes2 = await req('/api/wecom/auth/url?mode=oauth&redirectTab=timesheets', {});
+    assert.equal(urlRes2.status, 200);
+    const okCb = await req('/api/wecom/auth/callback', {
+      method: 'POST',
+      body: JSON.stringify({ code: 'MOCK_WECOM_wx_pm_chen', state: urlRes2.data.state }),
+    });
+    assert.equal(okCb.status, 200);
+    assert.ok(okCb.data.token && okCb.data.user.username === 'pm_chen');
+    assert.equal(okCb.data.redirectTab, 'timesheets');
+
+    console.log('✅ 全部 28 项严格需求审查修复与 v2.3.0 全面回归测试 100% 通过！');
   } finally {
     server.close();
     try {

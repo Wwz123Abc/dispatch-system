@@ -1,0 +1,627 @@
+import { db } from './db.js';
+import { getCurrentMonthCode, getCurrentWeekCode, getLocalDateStr } from '../src/shared/domain.js';
+
+export interface WecomConfigRow {
+  id: number;
+  enabled: number;
+  corp_id: string;
+  agent_id: string;
+  app_secret: string;
+  base_url: string;
+  verify_filename: string;
+  verify_content: string;
+  sync_dept_ids: string;
+  notify_enabled: number;
+  remind_friday_enabled: number;
+  remind_friday_hour: number;
+  remind_monthend_enabled: number;
+  remind_monthend_hour: number;
+  updated_at: string;
+}
+
+export function getWecomConfig(): WecomConfigRow {
+  const row = db.prepare(`SELECT * FROM wecom_config WHERE id = 1`).get() as unknown as
+    | WecomConfigRow
+    | undefined;
+  if (row) return row;
+  db.prepare(`INSERT OR IGNORE INTO wecom_config (id) VALUES (1)`).run();
+  return db.prepare(`SELECT * FROM wecom_config WHERE id = 1`).get() as unknown as WecomConfigRow;
+}
+
+export function isWecomReady(cfg: WecomConfigRow = getWecomConfig()): boolean {
+  return Boolean(
+    cfg.enabled === 1 &&
+      cfg.corp_id.trim() &&
+      cfg.agent_id.trim() &&
+      cfg.app_secret.trim()
+  );
+}
+
+let cachedTokenKey = '';
+let cachedAccessToken = '';
+let cachedTokenExpiresAt = 0;
+
+export async function getWecomAccessToken(forceRefresh = false): Promise<string> {
+  const cfg = getWecomConfig();
+  if (!cfg.corp_id.trim() || !cfg.app_secret.trim()) {
+    throw new Error('企业微信 CorpID 或 AppSecret 尚未配置');
+  }
+  const key = `${cfg.corp_id.trim()}:${cfg.app_secret.trim()}`;
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (
+    !forceRefresh &&
+    cachedTokenKey === key &&
+    cachedAccessToken &&
+    cachedTokenExpiresAt - 300 > nowSec
+  ) {
+    return cachedAccessToken;
+  }
+
+  const url = `https://qyapi.weixin.qq.com/cgi-bin/gettoken?corpid=${encodeURIComponent(
+    cfg.corp_id.trim()
+  )}&corpsecret=${encodeURIComponent(cfg.app_secret.trim())}`;
+  const resp = await fetch(url, { signal: AbortSignal.timeout(6000) });
+  const data = (await resp.json()) as {
+    errcode?: number;
+    errmsg?: string;
+    access_token?: string;
+    expires_in?: number;
+  };
+  if (!resp.ok || data.errcode !== 0 || !data.access_token) {
+    throw new Error(
+      `获取企业微信 access_token 失败 (${data.errcode ?? resp.status}): ${data.errmsg || '未知错误'}`
+    );
+  }
+  cachedTokenKey = key;
+  cachedAccessToken = data.access_token;
+  cachedTokenExpiresAt = nowSec + Number(data.expires_in || 7200);
+  return cachedAccessToken;
+}
+
+export async function getWecomUserIdByCode(code: string): Promise<string> {
+  const cleanCode = String(code || '').trim();
+  if (!cleanCode) throw new Error('缺少授权 code');
+
+  const mockPrefix = process.env.ERS_WECOM_MOCK_CODE_PREFIX;
+  if (mockPrefix && cleanCode.startsWith(mockPrefix)) {
+    const mocked = cleanCode.slice(mockPrefix.length).trim();
+    if (!mocked) throw new Error('Mock code 缺少 userid');
+    return mocked;
+  }
+
+  const token = await getWecomAccessToken();
+  const url = `https://qyapi.weixin.qq.com/cgi-bin/auth/getuserinfo?access_token=${encodeURIComponent(
+    token
+  )}&code=${encodeURIComponent(cleanCode)}`;
+  const resp = await fetch(url, { signal: AbortSignal.timeout(6000) });
+  const data = (await resp.json()) as {
+    errcode?: number;
+    errmsg?: string;
+    userid?: string;
+    UserId?: string;
+    openid?: string;
+  };
+  if (!resp.ok || data.errcode !== 0) {
+    throw new Error(
+      `企微授权换取身份失败 (${data.errcode ?? resp.status}): ${data.errmsg || 'code 无效或已过期'}`
+    );
+  }
+  const uid = String(data.userid || data.UserId || '').trim();
+  if (!uid) {
+    throw new Error('非本企业内部成员（仅获取到 openid，未获取到 userid）');
+  }
+  return uid;
+}
+
+export interface WecomDepartment {
+  id: number;
+  name: string;
+  parentid: number;
+  order: number;
+}
+
+export async function listWecomDepartments(): Promise<WecomDepartment[]> {
+  const token = await getWecomAccessToken();
+  const simpleUrl = `https://qyapi.weixin.qq.com/cgi-bin/department/simplelist?access_token=${encodeURIComponent(
+    token
+  )}`;
+  const resp = await fetch(simpleUrl, { signal: AbortSignal.timeout(6000) });
+  const data = (await resp.json()) as {
+    errcode?: number;
+    errmsg?: string;
+    department_id?: { id: number; parentid: number; order: number }[];
+  };
+  if (resp.ok && data.errcode === 0 && Array.isArray(data.department_id)) {
+    // 尝试补充部门名称（若接口有权限）
+    const fullUrl = `https://qyapi.weixin.qq.com/cgi-bin/department/list?access_token=${encodeURIComponent(
+      token
+    )}`;
+    try {
+      const fResp = await fetch(fullUrl, { signal: AbortSignal.timeout(6000) });
+      const fData = (await fResp.json()) as {
+        errcode?: number;
+        department?: WecomDepartment[];
+      };
+      if (fResp.ok && fData.errcode === 0 && Array.isArray(fData.department)) {
+        return fData.department;
+      }
+    } catch {
+      // ignore fallback to simplelist
+    }
+    return data.department_id.map((d) => ({
+      id: d.id,
+      name: d.id === 1 ? '全公司 / 根部门' : `部门 #${d.id}`,
+      parentid: d.parentid,
+      order: d.order,
+    }));
+  }
+
+  const listUrl = `https://qyapi.weixin.qq.com/cgi-bin/department/list?access_token=${encodeURIComponent(
+    token
+  )}`;
+  const lResp = await fetch(listUrl, { signal: AbortSignal.timeout(6000) });
+  const lData = (await lResp.json()) as {
+    errcode?: number;
+    errmsg?: string;
+    department?: WecomDepartment[];
+  };
+  if (!lResp.ok || lData.errcode !== 0 || !Array.isArray(lData.department)) {
+    throw new Error(
+      `拉取企业微信部门列表失败 (${lData.errcode ?? lResp.status}): ${lData.errmsg || '请确认应用可见范围及通讯录权限'}`
+    );
+  }
+  return lData.department;
+}
+
+export interface WecomMemberBasic {
+  userid: string;
+  name: string;
+  department: number[];
+}
+
+export async function listWecomDepartmentUsers(deptIds: number[]): Promise<WecomMemberBasic[]> {
+  const token = await getWecomAccessToken();
+  const seen = new Map<string, WecomMemberBasic>();
+  const targets = deptIds.length > 0 ? deptIds : [1];
+
+  for (const deptId of targets) {
+    const url = `https://qyapi.weixin.qq.com/cgi-bin/user/simplelist?access_token=${encodeURIComponent(
+      token
+    )}&department_id=${encodeURIComponent(String(deptId))}&fetch_child=1`;
+    const resp = await fetch(url, { signal: AbortSignal.timeout(6000) });
+    const data = (await resp.json()) as {
+      errcode?: number;
+      errmsg?: string;
+      userlist?: { userid: string; name?: string; department?: number[] }[];
+    };
+    if (!resp.ok || data.errcode !== 0) {
+      throw new Error(
+        `拉取部门 #${deptId} 成员失败 (${data.errcode ?? resp.status}): ${data.errmsg || '请确认该部门在应用可见范围内'}`
+      );
+    }
+    for (const u of data.userlist || []) {
+      const uid = String(u.userid || '').trim();
+      if (!uid) continue;
+      if (!seen.has(uid)) {
+        seen.set(uid, {
+          userid: uid,
+          name: String(u.name || uid).trim(),
+          department: Array.isArray(u.department) ? u.department : [deptId],
+        });
+      }
+    }
+  }
+  return Array.from(seen.values());
+}
+
+export interface WecomRecipient {
+  userId?: number | null;
+  displayName?: string;
+  wecomUserid: string;
+}
+
+export async function sendWecomTextCard(params: {
+  toUsers: WecomRecipient[];
+  title: string;
+  description: string;
+  tab: string;
+  eventType: string;
+  bizKey?: string;
+  btntxt?: string;
+}): Promise<{ sentCount: number; failedCount: number }> {
+  const cfg = getWecomConfig();
+  if (!isWecomReady(cfg) || cfg.notify_enabled !== 1) {
+    return { sentCount: 0, failedCount: 0 };
+  }
+  const cleanUsers = params.toUsers.filter((u) => String(u.wecomUserid || '').trim() !== '');
+  if (cleanUsers.length === 0) return { sentCount: 0, failedCount: 0 };
+
+  const baseUrl = (cfg.base_url || 'http://dispatch.colibri.com.cn:15081').replace(/\/+$/, '');
+  const jumpUrl = `${baseUrl}/?tab=${encodeURIComponent(params.tab)}`;
+
+  let token = '';
+  try {
+    token = await getWecomAccessToken();
+  } catch (err: any) {
+    const errMsg = err?.message || '获取 token 失败';
+    for (const u of cleanUsers) {
+      db.prepare(
+        `INSERT INTO wecom_notify_logs (event_type, biz_key, receiver_user_id, receiver_name, wecom_userid, title, content, status, error_msg)
+         VALUES (?, ?, ?, ?, ?, ?, ?, '失败', ?)`
+      ).run(
+        params.eventType,
+        params.bizKey || '',
+        u.userId ?? null,
+        u.displayName || '',
+        u.wecomUserid,
+        params.title,
+        params.description,
+        errMsg
+      );
+    }
+    return { sentCount: 0, failedCount: cleanUsers.length };
+  }
+
+  let sentCount = 0;
+  let failedCount = 0;
+  for (const u of cleanUsers) {
+    try {
+      const resp = await fetch(
+        `https://qyapi.weixin.qq.com/cgi-bin/message/send?access_token=${encodeURIComponent(token)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            touser: u.wecomUserid,
+            msgtype: 'textcard',
+            agentid: Number(cfg.agent_id),
+            textcard: {
+              title: params.title,
+              description: params.description,
+              url: jumpUrl,
+              btntxt: params.btntxt || '进入处理',
+            },
+          }),
+          signal: AbortSignal.timeout(6000),
+        }
+      );
+      const resData = (await resp.json()) as { errcode?: number; errmsg?: string };
+      if (!resp.ok || resData.errcode !== 0) {
+        failedCount += 1;
+        db.prepare(
+          `INSERT INTO wecom_notify_logs (event_type, biz_key, receiver_user_id, receiver_name, wecom_userid, title, content, status, error_msg)
+           VALUES (?, ?, ?, ?, ?, ?, ?, '失败', ?)`
+        ).run(
+          params.eventType,
+          params.bizKey || '',
+          u.userId ?? null,
+          u.displayName || '',
+          u.wecomUserid,
+          params.title,
+          params.description,
+          `${resData.errcode ?? resp.status}: ${resData.errmsg || '发送失败'}`
+        );
+      } else {
+        sentCount += 1;
+        db.prepare(
+          `INSERT INTO wecom_notify_logs (event_type, biz_key, receiver_user_id, receiver_name, wecom_userid, title, content, status, error_msg)
+           VALUES (?, ?, ?, ?, ?, ?, ?, '成功', '')`
+        ).run(
+          params.eventType,
+          params.bizKey || '',
+          u.userId ?? null,
+          u.displayName || '',
+          u.wecomUserid,
+          params.title,
+          params.description
+        );
+      }
+    } catch (err: any) {
+      failedCount += 1;
+      db.prepare(
+        `INSERT INTO wecom_notify_logs (event_type, biz_key, receiver_user_id, receiver_name, wecom_userid, title, content, status, error_msg)
+         VALUES (?, ?, ?, ?, ?, ?, ?, '失败', ?)`
+      ).run(
+        params.eventType,
+        params.bizKey || '',
+        u.userId ?? null,
+        u.displayName || '',
+        u.wecomUserid,
+        params.title,
+        params.description,
+        err?.message || '网络异常'
+      );
+    }
+  }
+  return { sentCount, failedCount };
+}
+
+function getBoundUsersByIds(userIds: number[]): WecomRecipient[] {
+  const valid = userIds.filter((id) => Number.isFinite(id) && id > 0);
+  if (valid.length === 0) return [];
+  const placeholders = valid.map(() => '?').join(',');
+  const rows = db
+    .prepare(
+      `SELECT id, display_name, wecom_userid
+       FROM users
+       WHERE id IN (${placeholders}) AND is_active = 1 AND wecom_userid IS NOT NULL AND wecom_userid != ''`
+    )
+    .all(...valid) as { id: number; display_name: string; wecom_userid: string }[];
+  return rows.map((r) => ({
+    userId: r.id,
+    displayName: r.display_name,
+    wecomUserid: r.wecom_userid,
+  }));
+}
+
+function getBoundUsersByRoles(roles: string[]): WecomRecipient[] {
+  if (roles.length === 0) return [];
+  const placeholders = roles.map(() => '?').join(',');
+  const rows = db
+    .prepare(
+      `SELECT id, display_name, wecom_userid
+       FROM users
+       WHERE role IN (${placeholders}) AND is_active = 1 AND wecom_userid IS NOT NULL AND wecom_userid != ''`
+    )
+    .all(...roles) as { id: number; display_name: string; wecom_userid: string }[];
+  return rows.map((r) => ({
+    userId: r.id,
+    displayName: r.display_name,
+    wecomUserid: r.wecom_userid,
+  }));
+}
+
+function getBoundUsersByEngineerId(engineerId: number): WecomRecipient[] {
+  const rows = db
+    .prepare(
+      `SELECT id, display_name, wecom_userid
+       FROM users
+       WHERE engineer_id = ? AND is_active = 1 AND wecom_userid IS NOT NULL AND wecom_userid != ''`
+    )
+    .all(engineerId) as { id: number; display_name: string; wecom_userid: string }[];
+  return rows.map((r) => ({
+    userId: r.id,
+    displayName: r.display_name,
+    wecomUserid: r.wecom_userid,
+  }));
+}
+
+export function notifyTimesheetPendingReview(params: {
+  timesheetId: number;
+  engineerName: string;
+  projectId: number | null;
+  projectName?: string;
+  workDate: string;
+  hours: number;
+  reason: string;
+}): void {
+  const targets =
+    params.projectId && params.projectId > 0
+      ? (() => {
+          const p = db
+            .prepare(`SELECT pm_user_id FROM projects WHERE id = ?`)
+            .get(params.projectId) as { pm_user_id: number | null } | undefined;
+          return p?.pm_user_id
+            ? getBoundUsersByIds([Number(p.pm_user_id)])
+            : getBoundUsersByRoles(['admin']);
+        })()
+      : getBoundUsersByRoles(['dispatcher', 'admin']);
+
+  if (targets.length === 0) return;
+  const projLabel = params.projectName || (params.projectId ? `项目 #${params.projectId}` : '非项目工时');
+  void sendWecomTextCard({
+    toUsers: targets,
+    title: `工时待审批：${params.engineerName}（${params.hours}h）`,
+    description: `项目：${projLabel}\n日期：${params.workDate}\n触发原因：${params.reason}`,
+    tab: 'timesheets',
+    eventType: 'timesheet_pending',
+    bizKey: `ts_${params.timesheetId}`,
+    btntxt: '立即审批',
+  }).catch(() => {});
+}
+
+export function notifyTimesheetReviewed(params: {
+  timesheetId: number;
+  engineerId: number;
+  decision: string;
+  workDate: string;
+  hours: number;
+  reviewerName: string;
+  comment?: string;
+}): void {
+  const targets = getBoundUsersByEngineerId(params.engineerId);
+  if (targets.length === 0) return;
+  void sendWecomTextCard({
+    toUsers: targets,
+    title: `工时审批${params.decision}（${params.workDate} · ${params.hours}h）`,
+    description: `审批人：${params.reviewerName}\n结果：${params.decision}${
+      params.comment ? `\n说明：${params.comment}` : ''
+    }`,
+    tab: 'timesheets',
+    eventType: 'timesheet_reviewed',
+    bizKey: `ts_rev_${params.timesheetId}`,
+    btntxt: '查看详情',
+  }).catch(() => {});
+}
+
+export function notifyDispatchAssigned(params: {
+  engineerId: number;
+  projectName: string;
+  weekCode: string;
+  hours: number;
+  jobRole: string;
+  stageName?: string;
+}): void {
+  const targets = getBoundUsersByEngineerId(params.engineerId);
+  if (targets.length === 0) return;
+  void sendWecomTextCard({
+    toUsers: targets,
+    title: `新派工任务：${params.projectName}`,
+    description: `派工周次：${params.weekCode}\n承担岗位：${params.jobRole}${
+      params.stageName ? `（${params.stageName}）` : ''
+    }\n计划工时：${params.hours}h`,
+    tab: 'timesheets',
+    eventType: 'dispatch_assigned',
+    bizKey: `disp_${params.engineerId}_${params.weekCode}`,
+    btntxt: '前往报工',
+  }).catch(() => {});
+}
+
+export function notifyBorrowSubmitted(params: {
+  approvalCode: string;
+  engineerName: string;
+  fromBusiness: string;
+  toProjectName: string;
+  startDate: string;
+  expectedReturnDate: string;
+}): void {
+  const targets = getBoundUsersByRoles(['dispatcher', 'admin']);
+  if (targets.length === 0) return;
+  void sendWecomTextCard({
+    toUsers: targets,
+    title: `Core 跨业务借用待审批：${params.engineerName}`,
+    description: `单号：${params.approvalCode}\n归属：${params.fromBusiness} → 目标：${params.toProjectName}\n借用期：${params.startDate} ~ ${params.expectedReturnDate}`,
+    tab: 'dispatch',
+    eventType: 'borrow_submitted',
+    bizKey: params.approvalCode,
+    btntxt: '前往审批',
+  }).catch(() => {});
+}
+
+export function notifyBorrowReviewed(params: {
+  approvalCode: string;
+  engineerId: number;
+  engineerName: string;
+  toProjectName: string;
+  decision: string;
+  reviewerName: string;
+}): void {
+  const targets = getBoundUsersByEngineerId(params.engineerId);
+  if (targets.length === 0) return;
+  void sendWecomTextCard({
+    toUsers: targets,
+    title: `Core 借用审批${params.decision}：${params.toProjectName}`,
+    description: `单号：${params.approvalCode}\n人员：${params.engineerName}\n审批人：${params.reviewerName}`,
+    tab: 'projects',
+    eventType: 'borrow_reviewed',
+    bizKey: `${params.approvalCode}_${params.decision}`,
+    btntxt: '查看项目',
+  }).catch(() => {});
+}
+
+async function runWecomRemindersTick(): Promise<void> {
+  if (process.env.ERS_DISABLE_WECOM_SCHEDULER === '1') return;
+  const cfg = getWecomConfig();
+  if (!isWecomReady(cfg) || cfg.notify_enabled !== 1) return;
+
+  const now = new Date();
+  const dayOfWeek = now.getDay(); // 5 = Friday
+  const hour = now.getHours();
+
+  // 1. 周五下午提醒未补全本周工时的工程师（本周累计 < 32h）
+  if (cfg.remind_friday_enabled === 1 && dayOfWeek === 5 && hour >= Number(cfg.remind_friday_hour || 16)) {
+    const weekCode = getCurrentWeekCode();
+    const bizKey = `friday_${weekCode}`;
+    const engUsers = db
+      .prepare(
+        `SELECT u.id as user_id, u.display_name, u.wecom_userid, u.engineer_id,
+                COALESCE((
+                  SELECT SUM(t.hours) FROM timesheets t
+                  WHERE t.engineer_id = u.engineer_id AND t.week_code = ? AND t.status != '驳回'
+                ), 0) as week_hours
+         FROM users u
+         JOIN engineers e ON e.id = u.engineer_id
+         WHERE u.role = 'engineer' AND u.is_active = 1
+           AND u.wecom_userid IS NOT NULL AND u.wecom_userid != ''
+           AND e.status != '休假'`
+      )
+      .all(weekCode) as {
+      user_id: number;
+      display_name: string;
+      wecom_userid: string;
+      engineer_id: number;
+      week_hours: number;
+    }[];
+
+    for (const eu of engUsers) {
+      if (Number(eu.week_hours || 0) >= 32) continue;
+      const already = db
+        .prepare(
+          `SELECT 1 FROM wecom_notify_logs WHERE event_type = 'friday_remind' AND biz_key = ? AND receiver_user_id = ? LIMIT 1`
+        )
+        .get(bizKey, eu.user_id);
+      if (already) continue;
+      await sendWecomTextCard({
+        toUsers: [{ userId: eu.user_id, displayName: eu.display_name, wecomUserid: eu.wecom_userid }],
+        title: `周五报工提醒（${weekCode}）`,
+        description: `您本周已填报工时 ${Number(eu.week_hours || 0)}h，请在下班前及时补全本周工时记录。`,
+        tab: 'timesheets',
+        eventType: 'friday_remind',
+        bizKey,
+        btntxt: '立即补报',
+      });
+    }
+  }
+
+  // 2. 月底最后 2 天提醒 PM 清理当月待审工时
+  const todayStr = getLocalDateStr();
+  const year = Number(todayStr.slice(0, 4));
+  const month = Number(todayStr.slice(5, 7));
+  const day = Number(todayStr.slice(8, 10));
+  const lastDayOfMonth = new Date(year, month, 0).getDate();
+  if (
+    cfg.remind_monthend_enabled === 1 &&
+    day >= lastDayOfMonth - 1 &&
+    hour >= Number(cfg.remind_monthend_hour || 10)
+  ) {
+    const monthCode = getCurrentMonthCode();
+    const bizKey = `monthend_${monthCode}`;
+    const pmPending = db
+      .prepare(
+        `SELECT u.id as user_id, u.display_name, u.wecom_userid, COUNT(t.id) as pending_cnt
+         FROM timesheets t
+         JOIN projects p ON p.id = t.project_id
+         JOIN users u ON u.id = p.pm_user_id
+         WHERE t.status = '待审'
+           AND substr(t.work_date, 1, 7) = ?
+           AND u.is_active = 1
+           AND u.wecom_userid IS NOT NULL AND u.wecom_userid != ''
+         GROUP BY u.id`
+      )
+      .all(monthCode) as {
+      user_id: number;
+      display_name: string;
+      wecom_userid: string;
+      pending_cnt: number;
+    }[];
+
+    for (const pm of pmPending) {
+      const already = db
+        .prepare(
+          `SELECT 1 FROM wecom_notify_logs WHERE event_type = 'monthend_remind' AND biz_key = ? AND receiver_user_id = ? LIMIT 1`
+        )
+        .get(bizKey, pm.user_id);
+      if (already) continue;
+      await sendWecomTextCard({
+        toUsers: [{ userId: pm.user_id, displayName: pm.display_name, wecomUserid: pm.wecom_userid }],
+        title: `月底待审工时清零提醒（${monthCode}）`,
+        description: `您负责的项目尚有 ${pm.pending_cnt} 笔待审工时，请在月底前及时审批，以免影响项目归档与月度考勤锁账。`,
+        tab: 'timesheets',
+        eventType: 'monthend_remind',
+        bizKey,
+        btntxt: '前往审批',
+      });
+    }
+  }
+}
+
+let schedulerStarted = false;
+export function startWecomReminderScheduler(): void {
+  if (schedulerStarted || process.env.ERS_DISABLE_WECOM_SCHEDULER === '1') return;
+  schedulerStarted = true;
+  setInterval(() => {
+    void runWecomRemindersTick().catch((err) => {
+      console.error('[WeCom Reminder Error]', err);
+    });
+  }, 15 * 60 * 1000);
+}

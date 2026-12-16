@@ -195,7 +195,7 @@ authAndMasterRouter.get(
   (_req, res) => {
     const rows = db
       .prepare(
-        `SELECT u.id, u.username, u.display_name, u.role, u.engineer_id, u.department, u.is_active, u.created_at,
+        `SELECT u.id, u.username, u.display_name, u.role, u.engineer_id, u.department, u.is_active, u.wecom_userid, u.wecom_bound_at, u.created_at,
                 e.name as engineer_name, e.engineer_code, e.resource_type
          FROM users u
          LEFT JOIN engineers e ON e.id = u.engineer_id
@@ -228,7 +228,7 @@ authAndMasterRouter.post(
   requireAuth,
   requireRoles('admin'),
   (req, res) => {
-    const { username, password, displayName, role, engineerId, department } =
+    const { username, password, displayName, role, engineerId, department, wecomUserid } =
       req.body || {};
     if (!username || !password || !displayName || !role) {
       res.status(400).json({ error: '用户名、密码、姓名、角色为必填项' });
@@ -262,11 +262,21 @@ authAndMasterRouter.post(
         return;
       }
     }
+    const cleanWecom = wecomUserid !== undefined ? String(wecomUserid || '').trim() : '';
+    if (cleanWecom) {
+      const dupWx = db
+        .prepare(`SELECT id, username FROM users WHERE LOWER(wecom_userid) = LOWER(?)`)
+        .get(cleanWecom) as { id: number; username: string } | undefined;
+      if (dupWx) {
+        res.status(400).json({ error: `企业微信账号「${cleanWecom}」已被账号「${dupWx.username}」绑定` });
+        return;
+      }
+    }
     try {
       const result = db
         .prepare(
-          `INSERT INTO users (username, password_hash, display_name, role, engineer_id, department, is_active)
-           VALUES (?, ?, ?, ?, ?, ?, 1)`
+          `INSERT INTO users (username, password_hash, display_name, role, engineer_id, department, is_active, wecom_userid, wecom_bound_at)
+           VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`
         )
         .run(
           String(username).trim(),
@@ -274,7 +284,9 @@ authAndMasterRouter.post(
           String(displayName).trim(),
           role,
           engineerId || null,
-          department || ''
+          department || '',
+          cleanWecom || null,
+          cleanWecom ? getLocalDateTimeStr() : ''
         );
       writeAuditLog({
         module: '权限与账号',
@@ -297,7 +309,7 @@ authAndMasterRouter.patch(
   requireRoles('admin'),
   (req, res) => {
     const id = Number(req.params.id);
-    const { displayName, role, engineerId, department, isActive, resetPassword } =
+    const { displayName, role, engineerId, department, isActive, resetPassword, wecomUserid } =
       req.body || {};
     const existing = db
       .prepare(`SELECT * FROM users WHERE id = ?`)
@@ -359,10 +371,31 @@ authAndMasterRouter.patch(
       res.status(400).json({ error: '重置密码长度不少于 6 位' });
       return;
     }
+    let nextWecomId: string | null = existing.wecom_userid ?? null;
+    let nextWecomBoundAt: string = existing.wecom_bound_at || '';
+    if (wecomUserid !== undefined) {
+      const cleanWx = String(wecomUserid || '').trim();
+      if (!cleanWx) {
+        nextWecomId = null;
+        nextWecomBoundAt = '';
+      } else {
+        const dupWx = db
+          .prepare(`SELECT id, username FROM users WHERE LOWER(wecom_userid) = LOWER(?) AND id != ?`)
+          .get(cleanWx, id) as { id: number; username: string } | undefined;
+        if (dupWx) {
+          res.status(400).json({ error: `企业微信账号「${cleanWx}」已被账号「${dupWx.username}」绑定` });
+          return;
+        }
+        nextWecomId = cleanWx;
+        if (String(existing.wecom_userid || '').toLowerCase() !== cleanWx.toLowerCase()) {
+          nextWecomBoundAt = getLocalDateTimeStr();
+        }
+      }
+    }
     try {
       db.prepare(
         `UPDATE users
-         SET display_name = ?, role = ?, engineer_id = ?, department = ?, is_active = ?
+         SET display_name = ?, role = ?, engineer_id = ?, department = ?, is_active = ?, wecom_userid = ?, wecom_bound_at = ?
          WHERE id = ?`
       ).run(
         displayName ?? existing.display_name,
@@ -370,6 +403,8 @@ authAndMasterRouter.patch(
         nextEngId,
         department ?? existing.department,
         nextActive,
+        nextWecomId,
+        nextWecomBoundAt,
         id
       );
       if (resetPassword && String(resetPassword).trim().length >= 6) {

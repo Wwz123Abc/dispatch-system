@@ -139,6 +139,7 @@ export default function App() {
   };
   const [showPwdModal, setShowPwdModal] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [wecomError, setWecomError] = useState('');
   const [sysInfo, setSysInfo] = useState<{ envLabel: string; demoMode: boolean; version: string }>({
     envLabel: '',
     demoMode: false,
@@ -176,9 +177,67 @@ export default function App() {
     };
     window.addEventListener('ers:unauthorized', onUnauthorized);
 
+    const params = new URLSearchParams(window.location.search);
+    const urlTab = params.get('tab');
+    const validTabKeys = new Set(NAV_ITEMS.map((n) => n.key));
+    if (urlTab && validTabKeys.has(urlTab)) {
+      sessionStorage.setItem('ers_active_tab', urlTab);
+      setActiveTabState(urlTab);
+    }
+
+    const isWecomCallback = params.get('wecom_callback') === '1';
+    const wxCode = params.get('code');
+    const wxState = params.get('state');
+
+    if (isWecomCallback && wxCode && wxState) {
+      window.history.replaceState({}, '', window.location.pathname);
+      apiFetch<{ token: string; user: CurrentUser; redirectTab?: string }>('/api/wecom/auth/callback', {
+        method: 'POST',
+        body: JSON.stringify({ code: wxCode, state: wxState }),
+      })
+        .then((res) => {
+          setToken(res.token);
+          setUser(res.user);
+          if (res.redirectTab && validTabKeys.has(res.redirectTab)) {
+            setActiveTab(res.redirectTab);
+          }
+        })
+        .catch((err: any) => {
+          sessionStorage.setItem('ers_wecom_auto_tried', '1');
+          setWecomError(err?.message || '企业微信登录校验失败，请使用账号密码登录');
+        })
+        .finally(() => setChecking(false));
+      return () => window.removeEventListener('ers:unauthorized', onUnauthorized);
+    }
+
     const token = getToken();
     if (!token) {
-      setChecking(false);
+      const isWxWork = /wxwork/i.test(navigator.userAgent || '');
+      const alreadyTried = sessionStorage.getItem('ers_wecom_auto_tried') === '1';
+      if (isWxWork && !alreadyTried) {
+        fetch('/api/wecom/public-status')
+          .then((r) => (r.ok ? r.json() : null))
+          .then(async (st) => {
+            if (st?.ready) {
+              sessionStorage.setItem('ers_wecom_auto_tried', '1');
+              const targetTab = urlTab && validTabKeys.has(urlTab) ? urlTab : 'dashboard';
+              const uRes = await fetch(
+                `/api/wecom/auth/url?mode=oauth&redirectTab=${encodeURIComponent(targetTab)}`
+              );
+              if (uRes.ok) {
+                const uData = await uRes.json();
+                if (uData?.authUrl) {
+                  window.location.href = uData.authUrl;
+                  return;
+                }
+              }
+            }
+            setChecking(false);
+          })
+          .catch(() => setChecking(false));
+      } else {
+        setChecking(false);
+      }
     } else {
       apiFetch<{ user: CurrentUser }>('/api/auth/me')
         .then((res) => setUser(res.user))
@@ -202,7 +261,9 @@ export default function App() {
       <LoginPage
         envLabel={sysInfo.envLabel}
         demoMode={sysInfo.demoMode}
+        wecomError={wecomError}
         onLoginSuccess={(u) => {
+          setWecomError('');
           setUser(u);
           setActiveTab('dashboard');
         }}

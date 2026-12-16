@@ -12,10 +12,30 @@ import {
 } from '../shared/domain';
 
 export const AdminSettingsPage: React.FC = () => {
-  const [tab, setTab] = useState<'users' | 'benchmarks' | 'templates' | 'business-lines' | 'stage-templates' | 'logs' | 'backups'>('users');
+  const [tab, setTab] = useState<'users' | 'benchmarks' | 'templates' | 'business-lines' | 'stage-templates' | 'logs' | 'backups' | 'wecom'>('users');
   const [backups, setBackups] = useState<any[]>([]);
   const [backupConfig, setBackupConfig] = useState<any>(null);
   const [creatingBackup, setCreatingBackup] = useState(false);
+  const [wecomForm, setWecomForm] = useState({
+    enabled: false,
+    corpId: '',
+    agentId: '',
+    appSecret: '',
+    hasSecret: false,
+    baseUrl: 'http://dispatch.colibri.com.cn:15081',
+    verifyFilename: '',
+    verifyContent: '',
+    syncDeptIds: [] as number[],
+    notifyEnabled: true,
+    remindFridayEnabled: true,
+    remindFridayHour: 16,
+    remindMonthendEnabled: true,
+    remindMonthendHour: 10,
+  });
+  const [wecomLogs, setWecomLogs] = useState<any[]>([]);
+  const [wecomDepts, setWecomDepts] = useState<any[]>([]);
+  const [wecomPreview, setWecomPreview] = useState<any>(null);
+  const [wecomBusy, setWecomBusy] = useState(false);
   const [users, setUsers] = useState<any[]>([]);
   const [engineers, setEngineers] = useState<any[]>([]);
   const [benchmarks, setBenchmarks] = useState<any[]>([]);
@@ -54,6 +74,7 @@ export const AdminSettingsPage: React.FC = () => {
     department: '',
     role: 'engineer' as UserRole,
     engineerId: '',
+    wecomUserid: '',
     resetPassword: '',
   });
   const [msg, setMsg] = useState('');
@@ -65,6 +86,7 @@ export const AdminSettingsPage: React.FC = () => {
     role: 'engineer' as UserRole,
     engineerId: '',
     department: '',
+    wecomUserid: '',
   });
 
   const LOG_PAGE_SIZE = 30;
@@ -83,7 +105,7 @@ export const AdminSettingsPage: React.FC = () => {
   };
 
   const load = async () => {
-    const [uRes, eRes, bRes, tRes, tsRes, lRes, blRes, stRes, bkRes] = await Promise.all([
+    const [uRes, eRes, bRes, tRes, tsRes, lRes, blRes, stRes, bkRes, wxRes, wxLogRes] = await Promise.all([
       apiFetch('/api/users'),
       apiFetch('/api/engineers?scope=basic'),
       apiFetch('/api/benchmarks'),
@@ -93,7 +115,17 @@ export const AdminSettingsPage: React.FC = () => {
       apiFetch('/api/business-lines'),
       apiFetch('/api/stage-templates'),
       apiFetch('/api/admin/backups'),
+      apiFetch('/api/wecom/config').catch(() => ({ config: null })),
+      apiFetch('/api/wecom/notify-logs?limit=30').catch(() => ({ logs: [] })),
     ]);
+    if (wxRes?.config) {
+      setWecomForm((prev) => ({
+        ...prev,
+        ...wxRes.config,
+        appSecret: '',
+      }));
+    }
+    setWecomLogs(wxLogRes?.logs || []);
     setBackups(bkRes.backups || []);
     setBackupConfig(bkRes.config || null);
     setUsers(uRes.users || []);
@@ -311,6 +343,7 @@ export const AdminSettingsPage: React.FC = () => {
         role: 'engineer',
         engineerId: '',
         department: '',
+        wecomUserid: '',
       });
       await load();
       setMsg('账号创建成功');
@@ -340,6 +373,7 @@ export const AdminSettingsPage: React.FC = () => {
       department: u.department || '',
       role: u.role as UserRole,
       engineerId: u.engineer_id ? String(u.engineer_id) : '',
+      wecomUserid: u.wecom_userid || '',
       resetPassword: '',
     });
   };
@@ -356,6 +390,7 @@ export const AdminSettingsPage: React.FC = () => {
           department: editUserForm.department,
           role: editUserForm.role,
           engineerId: editUserForm.engineerId ? Number(editUserForm.engineerId) : null,
+          wecomUserid: editUserForm.wecomUserid.trim(),
           resetPassword: editUserForm.resetPassword.trim() || undefined,
         }),
       });
@@ -425,6 +460,7 @@ export const AdminSettingsPage: React.FC = () => {
           { key: 'stage-templates', label: '默认阶段模板' },
           { key: 'logs', label: `全链路审计日志 (${logTotal || logs.length})` },
           { key: 'backups', label: `数据库备份 (${backups.length})` },
+          { key: 'wecom', label: `企业微信集成${wecomForm.enabled ? ' (已启用)' : ''}` },
         ].map((t) => (
           <button
             key={t.key}
@@ -504,6 +540,7 @@ export const AdminSettingsPage: React.FC = () => {
                   <th className="px-4 py-3">姓名 / 部门</th>
                   <th className="px-4 py-3">RBAC 角色</th>
                   <th className="px-4 py-3">绑定工程师档案</th>
+                  <th className="px-4 py-3">企微账号</th>
                   <th className="px-4 py-3">状态</th>
                   <th className="px-4 py-3 text-right">操作</th>
                 </tr>
@@ -523,6 +560,15 @@ export const AdminSettingsPage: React.FC = () => {
                     </td>
                     <td className="px-4 py-2.5">
                       {u.engineer_name ? `${u.engineer_name} (${u.engineer_code})` : '-'}
+                    </td>
+                    <td className="px-4 py-2.5 font-mono text-[11px] text-slate-600">
+                      {u.wecom_userid ? (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                          {u.wecom_userid}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">未绑定</span>
+                      )}
                     </td>
                     <td className="px-4 py-2.5">
                       {u.is_active ? (
@@ -1330,6 +1376,369 @@ export const AdminSettingsPage: React.FC = () => {
         </div>
       )}
 
+      {tab === 'wecom' && (
+        <div className="space-y-5">
+          {/* 卡片 1：应用凭证与域名校验托管 */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 space-y-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  企业微信自建应用对接配置
+                </h3>
+                <p className="text-slate-500 mt-0.5">
+                  开启后支持工作台静默免登、PC 扫码登录、审批/派工消息推送与研发部门通讯录同步
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2 cursor-pointer px-3 py-1.5 rounded-lg bg-slate-50 border border-slate-200">
+                <input
+                  type="checkbox"
+                  checked={wecomForm.enabled}
+                  onChange={(e) => setWecomForm({ ...wecomForm, enabled: e.target.checked })}
+                />
+                <span className="font-semibold text-slate-800">启用企业微信集成</span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">CorpID（企业 ID）</label>
+                <input
+                  value={wecomForm.corpId}
+                  onChange={(e) => setWecomForm({ ...wecomForm, corpId: e.target.value })}
+                  placeholder="在企微后台「我的企业」获取"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">AgentId（自建应用 ID）</label>
+                <input
+                  value={wecomForm.agentId}
+                  onChange={(e) => setWecomForm({ ...wecomForm, agentId: e.target.value })}
+                  placeholder="如：1000012"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  AppSecret（应用密钥{wecomForm.hasSecret ? ' · 已配置，留空则保持不变' : ''}）
+                </label>
+                <input
+                  type="password"
+                  value={wecomForm.appSecret}
+                  onChange={(e) => setWecomForm({ ...wecomForm, appSecret: e.target.value })}
+                  placeholder={wecomForm.hasSecret ? '••••••••（留空不改）' : '粘贴应用 Secret'}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">系统外网/回调访问地址</label>
+                <input
+                  value={wecomForm.baseUrl}
+                  onChange={(e) => setWecomForm({ ...wecomForm, baseUrl: e.target.value })}
+                  placeholder="http://dispatch.colibri.com.cn:15081"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  域名归属校验文件名（系统自动在根目录托管）
+                </label>
+                <input
+                  value={wecomForm.verifyFilename}
+                  onChange={(e) => setWecomForm({ ...wecomForm, verifyFilename: e.target.value })}
+                  placeholder="如：WW_verify_xxxxxx.txt"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">域名校验文件内容</label>
+                <input
+                  value={wecomForm.verifyContent}
+                  onChange={(e) => setWecomForm({ ...wecomForm, verifyContent: e.target.value })}
+                  placeholder="粘贴 .txt 文件内的校验字符串"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={wecomForm.notifyEnabled}
+                  onChange={(e) => setWecomForm({ ...wecomForm, notifyEnabled: e.target.checked })}
+                />
+                <span>开启业务消息推送（报工/派工/借用）</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={wecomForm.remindFridayEnabled}
+                  onChange={(e) =>
+                    setWecomForm({ ...wecomForm, remindFridayEnabled: e.target.checked })
+                  }
+                />
+                <span>周五 {wecomForm.remindFridayHour}:00 催补报工</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={wecomForm.remindMonthendEnabled}
+                  onChange={(e) =>
+                    setWecomForm({ ...wecomForm, remindMonthendEnabled: e.target.checked })
+                  }
+                />
+                <span>月底 {wecomForm.remindMonthendHour}:00 催 PM 清审</span>
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+              <span className="text-[11px] text-slate-500">
+                企微可信域名请填：<code className="font-mono text-indigo-700">dispatch.colibri.com.cn:15081</code>
+              </span>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={wecomBusy}
+                  onClick={async () => {
+                    setMsg('');
+                    setWecomBusy(true);
+                    try {
+                      await apiFetch('/api/wecom/config', {
+                        method: 'PUT',
+                        body: JSON.stringify(wecomForm),
+                      });
+                      await load();
+                      setMsg('企业微信配置已保存');
+                    } catch (err: any) {
+                      setMsg(err?.message || '保存失败');
+                    } finally {
+                      setWecomBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-medium cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" /> 保存企微配置
+                </button>
+                <button
+                  type="button"
+                  disabled={wecomBusy}
+                  onClick={async () => {
+                    setMsg('');
+                    setWecomBusy(true);
+                    try {
+                      const r = await apiFetch<{ message: string }>('/api/wecom/test-connection', {
+                        method: 'POST',
+                      });
+                      await load();
+                      setMsg(r.message);
+                    } catch (err: any) {
+                      setMsg(err?.message || '连通性测试失败');
+                    } finally {
+                      setWecomBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-medium cursor-pointer"
+                >
+                  测试连通性
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* 卡片 2：研发指定部门通讯录同步向导 */}
+          <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  研发部门通讯录同步（限定部门 + 人工确认入库）
+                </h3>
+                <p className="text-slate-500 mt-0.5">
+                  只读拉取指定部门成员，自动匹配绑定已有账号，新成员需人工确认后建档，绝不覆盖已有工价
+                </p>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={wecomBusy}
+                  onClick={async () => {
+                    setMsg('');
+                    setWecomBusy(true);
+                    try {
+                      const r = await apiFetch<{ departments: any[] }>('/api/wecom/departments');
+                      setWecomDepts(r.departments || []);
+                      setMsg(`已加载 ${r.departments?.length || 0} 个企微部门`);
+                    } catch (err: any) {
+                      setMsg(err?.message || '拉取部门失败');
+                    } finally {
+                      setWecomBusy(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg font-medium cursor-pointer"
+                >
+                  1. 加载企微部门
+                </button>
+                <button
+                  type="button"
+                  disabled={wecomBusy || wecomForm.syncDeptIds.length === 0}
+                  onClick={async () => {
+                    setMsg('');
+                    setWecomBusy(true);
+                    try {
+                      const r = await apiFetch('/api/wecom/sync/preview', {
+                        method: 'POST',
+                        body: JSON.stringify({ deptIds: wecomForm.syncDeptIds }),
+                      });
+                      setWecomPreview(r);
+                    } catch (err: any) {
+                      setMsg(err?.message || '预览同步差异失败');
+                    } finally {
+                      setWecomBusy(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-300 text-white rounded-lg font-medium cursor-pointer"
+                >
+                  2. 拉取差异预览
+                </button>
+              </div>
+            </div>
+
+            {wecomDepts.length > 0 && (
+              <div className="flex flex-wrap gap-2 p-3 rounded-lg bg-slate-50 border border-slate-200">
+                {wecomDepts.map((d) => {
+                  const checked = wecomForm.syncDeptIds.includes(d.id);
+                  return (
+                    <label
+                      key={d.id}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border cursor-pointer ${
+                        checked
+                          ? 'bg-indigo-50 border-indigo-400 text-indigo-800'
+                          : 'bg-white border-slate-200 text-slate-700'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          const next = e.target.checked
+                            ? [...wecomForm.syncDeptIds, d.id]
+                            : wecomForm.syncDeptIds.filter((x) => x !== d.id);
+                          setWecomForm({ ...wecomForm, syncDeptIds: next });
+                        }}
+                      />
+                      <span>{d.name} (#{d.id})</span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+
+            {wecomPreview && (
+              <div className="space-y-3 p-3 rounded-lg bg-slate-50 border border-slate-200">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-slate-800">
+                    共拉取 {wecomPreview.totalFetched} 人：已绑定 {wecomPreview.alreadyBoundCount} 人，可自动匹配绑定 {wecomPreview.autoBindable.length} 人，待导入新成员 {wecomPreview.pendingImport.length} 人，疑似离职/移出 {wecomPreview.possiblyResigned.length} 人
+                  </span>
+                  {wecomPreview.autoBindable.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const r = await apiFetch<{ boundCount: number }>('/api/wecom/sync/apply', {
+                          method: 'POST',
+                          body: JSON.stringify({ bindings: wecomPreview.autoBindable }),
+                        });
+                        setMsg(`已自动绑定 ${r.boundCount} 名已有系统账号`);
+                        setWecomPreview(null);
+                        await load();
+                      }}
+                      className="px-3 py-1.5 bg-emerald-600 text-white rounded-lg cursor-pointer"
+                    >
+                      一键绑定这 {wecomPreview.autoBindable.length} 个已有账号
+                    </button>
+                  )}
+                </div>
+                {wecomPreview.pendingImport.length > 0 && (
+                  <div className="text-[11px] text-slate-600">
+                    待建档企微成员：{wecomPreview.pendingImport.map((x: any) => `${x.wxName}(${x.userid})`).join('、')}
+                  </div>
+                )}
+                {wecomPreview.possiblyResigned.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-rose-700 bg-rose-50 p-2 rounded border border-rose-200">
+                    <span>
+                      以下已绑定账号不在所选部门中：{wecomPreview.possiblyResigned.map((x: any) => `${x.displayName}(${x.wecomUserid})`).join('、')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const r = await apiFetch<{ deactivatedCount: number }>('/api/wecom/sync/apply', {
+                          method: 'POST',
+                          body: JSON.stringify({
+                            deactivations: wecomPreview.possiblyResigned.map((x: any) => x.userId),
+                          }),
+                        });
+                        setMsg(`已停用 ${r.deactivatedCount} 个离职/移出账号`);
+                        setWecomPreview(null);
+                        await load();
+                      }}
+                      className="px-2.5 py-1 bg-rose-600 text-white rounded cursor-pointer"
+                    >
+                      批量停用登录
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* 卡片 3：最近消息投递日志 */}
+          <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+            <div className="px-4 py-3 border-b border-slate-100 text-xs font-semibold text-slate-800">
+              最近企业微信消息投递记录（{wecomLogs.length}）
+            </div>
+            <table className="w-full min-w-[640px] text-xs text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                <tr>
+                  <th className="px-3 py-2">时间</th>
+                  <th className="px-3 py-2">接收人</th>
+                  <th className="px-3 py-2">消息标题</th>
+                  <th className="px-3 py-2">状态</th>
+                  <th className="px-3 py-2">说明</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {wecomLogs.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-3 py-6 text-center text-slate-400">
+                      暂无企业微信消息投递记录
+                    </td>
+                  </tr>
+                ) : (
+                  wecomLogs.map((l) => (
+                    <tr key={l.id}>
+                      <td className="px-3 py-2 text-slate-500 tabular-nums">{l.created_at}</td>
+                      <td className="px-3 py-2">{l.receiver_name || l.wecom_userid}</td>
+                      <td className="px-3 py-2 font-medium text-slate-800">{l.title}</td>
+                      <td className="px-3 py-2">
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[11px] ${
+                            l.status === '成功'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : 'bg-rose-50 text-rose-700'
+                          }`}
+                        >
+                          {l.status}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 text-slate-500">{l.error_msg || '已送达'}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {editUserTarget && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
@@ -1397,6 +1806,19 @@ export const AdminSettingsPage: React.FC = () => {
                     ))}
                   </select>
                 </div>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  企业微信账号 (userid，留空则解绑)
+                </label>
+                <input
+                  value={editUserForm.wecomUserid}
+                  onChange={(e) =>
+                    setEditUserForm({ ...editUserForm, wecomUserid: e.target.value })
+                  }
+                  placeholder="例如：ZhangSan（需与企微通讯录账号一致）"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                />
               </div>
               <div>
                 <label className="block font-medium text-slate-700 mb-1">

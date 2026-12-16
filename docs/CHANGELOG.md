@@ -4,6 +4,23 @@
 
 ---
 
+## v2.3.0（企业微信免登/扫码、消息提醒与通讯录同步） — 2026-12-16 10:25
+
+**更新类型**：企业协同集成
+
+1. **数据库与底层企微客户端**：
+   - [db.ts](server/db.ts) 在 `users` 表新增 `wecom_userid` / `wecom_bound_at` 列及唯一索引，并新增 `wecom_config` 与 `wecom_notify_logs` 表。
+   - 新增 [wecom.ts](server/wecom.ts) 封装 `access_token` 缓存、授权身份换取、限定部门通讯录只读拉取、文本卡片推送及周五催报工 / 月底 PM 清审定时催办调度器。
+2. **免登、扫码登录与动态域名校验**：
+   - 新增 [wecom.ts](server/routes/wecom.ts) 与 [index.ts](server/index.ts) 根目录 `WW_verify_*.txt` 动态托管；[App.tsx](src/App.tsx) 支持企微工作台静默免登与消息卡片 `?tab=` 直达，[LoginPage.tsx](src/pages/LoginPage.tsx) 保留默认账号密码登录并在启用企微后展示「企业微信扫码 / 免登」快捷按钮（白名单强管控，未绑定账号拦截至提示页）。
+3. **4 类业务消息卡片提醒与管理后台**：
+   - [timesheetsAndSettlement.ts](server/routes/timesheetsAndSettlement.ts) 与 [projectsAndDispatch.ts](server/routes/projectsAndDispatch.ts) 接入工时待审/审批结果、周派工下发、Core 借用提交/审批非阻塞消息推送。
+   - [AdminSettingsPage.tsx](src/pages/AdminSettingsPage.tsx) 与 [authAndMaster.ts](server/routes/authAndMaster.ts) 新增「企业微信集成」页签（凭证配置、连通性测试、部门同步向导与投递日志）及账号列表企微绑定管理。
+4. **测试与校验**：
+   - 通过 `npx tsc --noEmit`、`npm run build` 及 [verify.ts](server/verify.ts) 全部 28 项 E2E 回归测试。
+
+---
+
 ## v2.2.3（经验等级/职级字典全面升级） — 2026-12-16 09:28
 
 **更新类型**：职级体系规范化与旧库无损迁移

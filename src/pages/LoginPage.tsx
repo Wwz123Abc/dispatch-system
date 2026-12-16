@@ -19,6 +19,7 @@ interface LoginPageProps {
   onLoginSuccess: (user: CurrentUser) => void;
   envLabel?: string;
   demoMode?: boolean;
+  wecomError?: string;
 }
 
 const DEMO_ACCOUNTS = [
@@ -78,14 +79,51 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   onLoginSuccess,
   envLabel = '',
   demoMode = false,
+  wecomError = '',
 }) => {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [wecomLoading, setWecomLoading] = useState(false);
+  const [wecomReady, setWecomReady] = useState(false);
+  const [error, setError] = useState(wecomError);
   const [showDemo, setShowDemo] = useState(false);
   const [slideIdx, setSlideIdx] = useState(0);
+
+  useEffect(() => {
+    if (wecomError) setError(wecomError);
+  }, [wecomError]);
+
+  useEffect(() => {
+    fetch('/api/wecom/public-status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((st) => {
+        if (st?.ready) setWecomReady(true);
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleWecomLogin = async () => {
+    setError('');
+    setWecomLoading(true);
+    try {
+      const targetTab = sessionStorage.getItem('ers_active_tab') || 'dashboard';
+      const isWxWork = /wxwork/i.test(navigator.userAgent || '');
+      const mode = isWxWork ? 'oauth' : 'qr';
+      const res = await fetch(
+        `/api/wecom/auth/url?mode=${mode}&redirectTab=${encodeURIComponent(targetTab)}`
+      );
+      const data = await res.json();
+      if (!res.ok || !data?.authUrl) {
+        throw new Error(data?.error || '获取企业微信登录链接失败');
+      }
+      window.location.href = data.authUrl;
+    } catch (err: any) {
+      setError(err?.message || '企业微信登录暂不可用');
+      setWecomLoading(false);
+    }
+  };
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -394,6 +432,17 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 <span>{loading ? '正在验证身份...' : '安全登录'}</span>
                 {!loading && <ArrowRight className="w-4 h-4" />}
               </button>
+
+              {wecomReady && (
+                <button
+                  type="button"
+                  disabled={wecomLoading}
+                  onClick={handleWecomLogin}
+                  className="w-full py-2.5 px-4 bg-[#07C160]/10 hover:bg-[#07C160]/15 border border-[#07C160]/40 text-[#068E46] font-medium text-sm rounded-[2px] transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <span>{wecomLoading ? '正在跳转企业微信...' : '企业微信扫码 / 免登'}</span>
+                </button>
+              )}
             </form>
 
             {/* 可折叠预置测试账号面板（仅 demoMode 启用时展示） */}
