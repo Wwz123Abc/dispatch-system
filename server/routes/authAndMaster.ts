@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,7 +19,9 @@ import {
   resolveBackupFilePath,
 } from '../backup.js';
 import {
+  calcStandardRate,
   DEFAULT_LEVEL_CONFIG,
+  getDefaultStandardRate,
   getLocalDateStr,
   getLocalDateTimeStr,
   normalizeExpLevel,
@@ -59,7 +62,7 @@ authAndMasterRouter.post('/auth/login', (req, res) => {
       `SELECT u.*, e.name as engineer_name, e.engineer_code, e.resource_type, e.job_role, e.exp_level
        FROM users u
        LEFT JOIN engineers e ON e.id = u.engineer_id
-       WHERE u.username = ?`
+       WHERE LOWER(u.username) = LOWER(?)`
     )
     .get(cleanUser) as Record<string, any> | undefined;
 
@@ -430,14 +433,22 @@ authAndMasterRouter.patch(
 // ==================== 3. 岗位等级工价与目标利用率配置 ====================
 authAndMasterRouter.get('/benchmarks', requireAuth, (req, res) => {
   const isEngineer = req.user!.role === 'engineer';
+  if (isEngineer) {
+    const rows = db
+      .prepare(`SELECT exp_level, target_utilization, updated_at FROM level_benchmarks ORDER BY benchmark_rate ASC`)
+      .all();
+    res.json({ benchmarks: rows });
+    return;
+  }
   const rows = db
-    .prepare(
-      isEngineer
-        ? `SELECT exp_level, target_utilization, updated_at FROM level_benchmarks ORDER BY benchmark_rate ASC`
-        : `SELECT * FROM level_benchmarks ORDER BY benchmark_rate ASC`
-    )
-    .all();
-  res.json({ benchmarks: rows });
+    .prepare(`SELECT * FROM level_benchmarks ORDER BY benchmark_rate ASC`)
+    .all() as { exp_level: string; benchmark_rate: number; target_utilization: number; updated_at: string }[];
+  res.json({
+    benchmarks: rows.map((r) => ({
+      ...r,
+      standard_rate: calcStandardRate(r.benchmark_rate, r.target_utilization),
+    })),
+  });
 });
 
 authAndMasterRouter.put(
@@ -502,17 +513,22 @@ authAndMasterRouter.put(
 
 function getLevelRateMap(): Record<string, number> {
   const map: Record<string, number> = {
-    助理工程师: DEFAULT_LEVEL_CONFIG.助理工程师.benchmarkRate,
-    工程师: DEFAULT_LEVEL_CONFIG.工程师.benchmarkRate,
-    高级工程师: DEFAULT_LEVEL_CONFIG.高级工程师.benchmarkRate,
-    资深工程师: DEFAULT_LEVEL_CONFIG.资深工程师.benchmarkRate,
+    助理工程师: getDefaultStandardRate('助理工程师'),
+    工程师: getDefaultStandardRate('工程师'),
+    高级工程师: getDefaultStandardRate('高级工程师'),
+    资深工程师: getDefaultStandardRate('资深工程师'),
   };
-  const rows = db.prepare(`SELECT exp_level, benchmark_rate FROM level_benchmarks`).all() as {
+  const rows = db
+    .prepare(`SELECT exp_level, benchmark_rate, target_utilization FROM level_benchmarks`)
+    .all() as {
     exp_level: string;
     benchmark_rate: number;
+    target_utilization: number;
   }[];
   for (const r of rows) {
-    if (Number(r.benchmark_rate) > 0) map[r.exp_level] = Number(r.benchmark_rate);
+    if (Number(r.benchmark_rate) > 0) {
+      map[r.exp_level] = calcStandardRate(r.benchmark_rate, r.target_utilization);
+    }
   }
   return map;
 }
@@ -538,7 +554,7 @@ authAndMasterRouter.get('/template-sets', requireAuth, (req, res) => {
       .all() as { template_category: string; exp_level: string; standard_hours: number }[];
     const costByCat = new Map<string, number>();
     for (const t of allTpls) {
-      const rate = rateMap[t.exp_level] ?? DEFAULT_LEVEL_CONFIG.工程师.benchmarkRate;
+      const rate = rateMap[t.exp_level] ?? getDefaultStandardRate('工程师');
       const prev = costByCat.get(t.template_category) || 0;
       costByCat.set(t.template_category, prev + Number(t.standard_hours || 0) * rate);
     }
@@ -777,10 +793,11 @@ authAndMasterRouter.get('/templates', requireAuth, (req, res) => {
     if (hideFinancials) {
       return { ...r, per_person_hours: perPerson };
     }
-    const rate = rateMap[r.exp_level] ?? DEFAULT_LEVEL_CONFIG.工程师.benchmarkRate;
+    const rate = rateMap[r.exp_level] ?? getDefaultStandardRate('工程师');
     return {
       ...r,
       per_person_hours: perPerson,
+      standard_rate: rate,
       benchmark_rate: rate,
       estimated_cost: Math.round(hrs * rate),
     };
@@ -813,7 +830,7 @@ authAndMasterRouter.post(
       return;
     }
     const cleanCat = String(templateCategory).trim();
-    const cleanStage = String(stageName || '全周期').trim() || '全周期';
+    const cleanStage = '全周期';
     const hcVal = standardHeadcount !== undefined ? Number(standardHeadcount) : 1;
     const hrVal = standardHours !== undefined ? Number(standardHours) : 0;
     if (!Number.isFinite(hcVal) || hcVal < 1) {
@@ -1442,7 +1459,7 @@ authAndMasterRouter.get(
   requireRoles('admin'),
   (req, res) => {
     const stamp = getLocalDateTimeStr().replace(/[: ]/g, '-');
-    const tmpFile = path.join(os.tmpdir(), `ers_backup_${stamp}.sqlite`);
+    const tmpFile = path.join(os.tmpdir(), `ers_backup_${stamp}_${crypto.randomUUID()}.sqlite`);
     try {
       db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
       db.exec(`VACUUM INTO '${tmpFile.replace(/'/g, "''")}'`);
@@ -1462,8 +1479,20 @@ authAndMasterRouter.get(
       );
       res.send(buf);
     } catch (err: any) {
-      // 兜底：若当前目录权限不允许 VACUUM INTO，则 wal_checkpoint 后直接读取主库文件
+      const cp = db.prepare('PRAGMA wal_checkpoint(TRUNCATE);').get() as { busy?: number } | undefined;
+      if (Number(cp?.busy ?? 1) !== 0) {
+        res.status(500).json({ error: `数据库当前繁忙且热备导出失败：${err?.message || '请稍后重试'}` });
+        return;
+      }
       const buf = fs.readFileSync(DB_PATH);
+      writeAuditLog({
+        module: '系统运维',
+        action: '备份数据库',
+        targetCode: `ers_backup_${stamp}.sqlite`,
+        detail: `管理员 ${req.user!.displayName} 通过 WAL 截断回退下载了 SQLite 备份（${buf.length} bytes）`,
+        operatorName: req.user!.displayName,
+        operatorRole: req.user!.role,
+      });
       res.setHeader('Content-Type', 'application/octet-stream');
       res.setHeader(
         'Content-Disposition',

@@ -109,7 +109,11 @@ export function createBackupSnapshot(
   try {
     db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
     db.exec(`VACUUM INTO '${targetPath.replace(/'/g, "''")}'`);
-  } catch {
+  } catch (err: any) {
+    const cp = db.prepare('PRAGMA wal_checkpoint(TRUNCATE);').get() as { busy?: number } | undefined;
+    if (Number(cp?.busy ?? 1) !== 0) {
+      throw new Error(`数据库当前有写入占用且 VACUUM INTO 失败，为保证一致性已中止备份：${err?.message || ''}`);
+    }
     fs.copyFileSync(DB_PATH, targetPath);
   }
 
@@ -195,7 +199,9 @@ export function startBackupScheduler(): { stop: () => void } {
     const config = getBackupConfig();
     if (!config.enabled) return;
     const now = new Date();
-    if (now.getHours() !== config.hour || now.getMinutes() !== config.minute) return;
+    const nowMin = now.getHours() * 60 + now.getMinutes();
+    const targetMin = config.hour * 60 + config.minute;
+    if (nowMin < targetMin || nowMin >= targetMin + 10) return;
 
     const today = getLocalDateStr(now);
     if (lastAutoDate === today) return;
@@ -215,7 +221,7 @@ export function startBackupScheduler(): { stop: () => void } {
     }
   };
 
-  const timer = setInterval(checkAndRun, 60 * 1000);
+  const timer = setInterval(checkAndRun, 30 * 1000);
   timer.unref();
   return {
     stop: () => clearInterval(timer),

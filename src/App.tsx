@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   LayoutDashboard,
   Users,
@@ -147,6 +147,7 @@ export default function App() {
   });
   const [pwdForm, setPwdForm] = useState({ oldPassword: '', newPassword: '' });
   const [pwdMsg, setPwdMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const authInitHandledRef = useRef(false);
 
   useEffect(() => {
     if (!mobileMenuOpen) {
@@ -177,6 +178,11 @@ export default function App() {
     };
     window.addEventListener('ers:unauthorized', onUnauthorized);
 
+    if (authInitHandledRef.current) {
+      return () => window.removeEventListener('ers:unauthorized', onUnauthorized);
+    }
+    authInitHandledRef.current = true;
+
     const params = new URLSearchParams(window.location.search);
     const urlTab = params.get('tab');
     const validTabKeys = new Set(NAV_ITEMS.map((n) => n.key));
@@ -185,12 +191,44 @@ export default function App() {
       setActiveTabState(urlTab);
     }
 
+    const tryWecomSilentLogin = async (targetTab: string): Promise<boolean> => {
+      const isWxWork = /wxwork/i.test(navigator.userAgent || '');
+      const alreadyTried = sessionStorage.getItem('ers_wecom_auto_tried') === '1';
+      if (!isWxWork || alreadyTried) return false;
+      try {
+        const stRes = await fetch('/api/wecom/public-status');
+        const st = stRes.ok ? await stRes.json() : null;
+        if (st?.ready) {
+          sessionStorage.setItem('ers_wecom_auto_tried', '1');
+          const uRes = await fetch(
+            `/api/wecom/auth/url?mode=oauth&redirectTab=${encodeURIComponent(targetTab)}`
+          );
+          if (uRes.ok) {
+            const uData = await uRes.json();
+            if (uData?.authUrl) {
+              window.location.href = uData.authUrl;
+              return true;
+            }
+          }
+        }
+      } catch {
+        // ignore silent login errors
+      }
+      return false;
+    };
+
     const isWecomCallback = params.get('wecom_callback') === '1';
     const wxCode = params.get('code');
     const wxState = params.get('state');
 
-    if (isWecomCallback && wxCode && wxState) {
+    if (isWecomCallback) {
       window.history.replaceState({}, '', window.location.pathname);
+      if (!wxCode || !wxState) {
+        sessionStorage.setItem('ers_wecom_auto_tried', '1');
+        setWecomError('已取消企业微信授权登录，可重试或使用账号密码登录');
+        setChecking(false);
+        return () => window.removeEventListener('ers:unauthorized', onUnauthorized);
+      }
       apiFetch<{ token: string; user: CurrentUser; redirectTab?: string }>('/api/wecom/auth/callback', {
         method: 'POST',
         body: JSON.stringify({ code: wxCode, state: wxState }),
@@ -210,39 +248,26 @@ export default function App() {
       return () => window.removeEventListener('ers:unauthorized', onUnauthorized);
     }
 
+    const fallbackTab =
+      urlTab && validTabKeys.has(urlTab)
+        ? urlTab
+        : sessionStorage.getItem('ers_active_tab') || 'dashboard';
     const token = getToken();
     if (!token) {
-      const isWxWork = /wxwork/i.test(navigator.userAgent || '');
-      const alreadyTried = sessionStorage.getItem('ers_wecom_auto_tried') === '1';
-      if (isWxWork && !alreadyTried) {
-        fetch('/api/wecom/public-status')
-          .then((r) => (r.ok ? r.json() : null))
-          .then(async (st) => {
-            if (st?.ready) {
-              sessionStorage.setItem('ers_wecom_auto_tried', '1');
-              const targetTab = urlTab && validTabKeys.has(urlTab) ? urlTab : 'dashboard';
-              const uRes = await fetch(
-                `/api/wecom/auth/url?mode=oauth&redirectTab=${encodeURIComponent(targetTab)}`
-              );
-              if (uRes.ok) {
-                const uData = await uRes.json();
-                if (uData?.authUrl) {
-                  window.location.href = uData.authUrl;
-                  return;
-                }
-              }
-            }
-            setChecking(false);
-          })
-          .catch(() => setChecking(false));
-      } else {
-        setChecking(false);
-      }
+      void tryWecomSilentLogin(fallbackTab).then((redirected) => {
+        if (!redirected) setChecking(false);
+      });
     } else {
       apiFetch<{ user: CurrentUser }>('/api/auth/me')
-        .then((res) => setUser(res.user))
-        .catch(() => setToken(null))
-        .finally(() => setChecking(false));
+        .then((res) => {
+          setUser(res.user);
+          setChecking(false);
+        })
+        .catch(async () => {
+          setToken(null);
+          const redirected = await tryWecomSilentLogin(fallbackTab);
+          if (!redirected) setChecking(false);
+        });
     }
 
     return () => window.removeEventListener('ers:unauthorized', onUnauthorized);
@@ -261,11 +286,18 @@ export default function App() {
       <LoginPage
         envLabel={sysInfo.envLabel}
         demoMode={sysInfo.demoMode}
+        version={sysInfo.version}
         wecomError={wecomError}
         onLoginSuccess={(u) => {
           setWecomError('');
           setUser(u);
-          setActiveTab('dashboard');
+          const savedTab = sessionStorage.getItem('ers_active_tab');
+          const validTabKeys = new Set(NAV_ITEMS.map((n) => n.key));
+          if (savedTab && validTabKeys.has(savedTab)) {
+            setActiveTab(savedTab);
+          } else {
+            setActiveTab('dashboard');
+          }
         }}
       />
     );

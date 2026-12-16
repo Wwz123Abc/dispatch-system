@@ -23,6 +23,8 @@ import {
   EXP_LEVELS,
   MEMBER_ROLES,
   buildDefaultStageAllocations,
+  calcStandardRate,
+  getDefaultStandardRate,
   getLocalDateStr,
   getLocalDateOffsetStr,
   type ExpLevel,
@@ -41,10 +43,16 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
   const [templateSets, setTemplateSets] = useState<any[]>([]);
   const [allTemplates, setAllTemplates] = useState<any[]>([]);
   const [benchmarkMap, setBenchmarkMap] = useState<Record<string, number>>({
-    助理工程师: DEFAULT_LEVEL_CONFIG.助理工程师.benchmarkRate,
-    工程师: DEFAULT_LEVEL_CONFIG.工程师.benchmarkRate,
-    高级工程师: DEFAULT_LEVEL_CONFIG.高级工程师.benchmarkRate,
-    资深工程师: DEFAULT_LEVEL_CONFIG.资深工程师.benchmarkRate,
+    助理工程师: getDefaultStandardRate('助理工程师'),
+    工程师: getDefaultStandardRate('工程师'),
+    高级工程师: getDefaultStandardRate('高级工程师'),
+    资深工程师: getDefaultStandardRate('资深工程师'),
+  });
+  const [levelUtilMap, setLevelUtilMap] = useState<Record<string, number>>({
+    助理工程师: DEFAULT_LEVEL_CONFIG.助理工程师.targetUtilization,
+    工程师: DEFAULT_LEVEL_CONFIG.工程师.targetUtilization,
+    高级工程师: DEFAULT_LEVEL_CONFIG.高级工程师.targetUtilization,
+    资深工程师: DEFAULT_LEVEL_CONFIG.资深工程师.targetUtilization,
   });
   const [stageTemplates, setStageTemplates] = useState<any[]>([]);
   const [pmOptions, setPmOptions] = useState<any[]>([]);
@@ -198,24 +206,54 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
       const bms = bmRes.benchmarks || [];
       if (bms.length > 0) {
         const nextBm: Record<string, number> = {
-          助理工程师: DEFAULT_LEVEL_CONFIG.助理工程师.benchmarkRate,
-          工程师: DEFAULT_LEVEL_CONFIG.工程师.benchmarkRate,
-          高级工程师: DEFAULT_LEVEL_CONFIG.高级工程师.benchmarkRate,
-          资深工程师: DEFAULT_LEVEL_CONFIG.资深工程师.benchmarkRate,
+          助理工程师: getDefaultStandardRate('助理工程师'),
+          工程师: getDefaultStandardRate('工程师'),
+          高级工程师: getDefaultStandardRate('高级工程师'),
+          资深工程师: getDefaultStandardRate('资深工程师'),
+        };
+        const nextUtil: Record<string, number> = {
+          助理工程师: DEFAULT_LEVEL_CONFIG.助理工程师.targetUtilization,
+          工程师: DEFAULT_LEVEL_CONFIG.工程师.targetUtilization,
+          高级工程师: DEFAULT_LEVEL_CONFIG.高级工程师.targetUtilization,
+          资深工程师: DEFAULT_LEVEL_CONFIG.资深工程师.targetUtilization,
         };
         for (const b of bms) {
-          if (Number(b.benchmark_rate) > 0) nextBm[b.exp_level] = Number(b.benchmark_rate);
+          if (Number(b.target_utilization) > 0 && Number(b.target_utilization) <= 1) {
+            nextUtil[b.exp_level] = Number(b.target_utilization);
+          }
+          if (Number(b.standard_rate) > 0) {
+            nextBm[b.exp_level] = Number(b.standard_rate);
+          } else if (Number(b.benchmark_rate) > 0) {
+            nextBm[b.exp_level] = calcStandardRate(
+              Number(b.benchmark_rate),
+              nextUtil[b.exp_level] ?? 1
+            );
+          }
         }
         setBenchmarkMap(nextBm);
+        setLevelUtilMap(nextUtil);
       }
+      const defaultTplName =
+        sets.find((s: any) => s.name === createForm.templateCategory)?.name ||
+        sets[0]?.name ||
+        'A类-全新研发';
+      const defaultPm = pms.find((u: any) => Number(u.id) === Number(user.id)) || pms[0];
+      const shouldInitDemands =
+        createDemands.length === 0 &&
+        !createForm.name &&
+        createForm.templateCategory !== '自定义';
+
+      if (shouldInitDemands) {
+        setCreateDemands(buildDemandRowsForTemplate(defaultTplName, tpls));
+      }
+
       setCreateForm((prev) => {
-        const activeTpl = sets.find((s: any) => s.name === prev.templateCategory) || sets[0];
-        const defaultPm =
-          pms.find((u: any) => Number(u.id) === Number(user.id)) || pms[0];
-        const nextTplName = activeTpl ? activeTpl.name : prev.templateCategory;
-        setCreateDemands((curDem) =>
-          curDem.length === 0 && !prev.name ? buildDemandRowsForTemplate(nextTplName, tpls) : curDem
-        );
+        const nextTplName =
+          prev.templateCategory === '自定义'
+            ? '自定义'
+            : sets.find((s: any) => s.name === prev.templateCategory)?.name ||
+              sets[0]?.name ||
+              prev.templateCategory;
         return {
           ...prev,
           leadEngineerId:
@@ -282,6 +320,31 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
     }
   };
 
+  const resetCreateModalState = () => {
+    const firstTplName = templateSets[0]?.name || 'A类-全新研发';
+    const defaultCat: ProjectCategory = '技术研发类';
+    const defaultPm = pmOptions.find((u: any) => Number(u.id) === Number(user.id)) || pmOptions[0];
+    setCreateForm({
+      projectCode: '',
+      name: '',
+      customerBusiness: businessLines[0]?.name || '',
+      projectCategory: defaultCat,
+      templateCategory: firstTplName,
+      planStartDate: getLocalDateStr(),
+      planD3Date: getLocalDateOffsetStr(45),
+      baselineQuote: 500000,
+      leadEngineerId: engineers[0] ? String(engineers[0].id) : '',
+      pmUserId: defaultPm ? String(defaultPm.id) : '',
+      isOpenPool: false,
+      notes: '',
+    });
+    setCreateDemands(buildDemandRowsForTemplate(firstTplName, allTemplates));
+    setCreateStageAllocations(
+      buildDefaultStageAllocations(getStageNamesForCategory(defaultCat, stageTemplates))
+    );
+    setSyncCostWithHours(true);
+  };
+
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
     setToast(null);
@@ -325,6 +388,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
         }),
       });
       setShowCreate(false);
+      resetCreateModalState();
       await load();
       if (res.borrowWarning?.triggered) {
         setToast({ type: 'warn', text: res.borrowWarning.message });
@@ -629,7 +693,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
       const hc = Math.max(1, Number(row.demandHeadcount || 1));
       const pph = Math.max(0, Number(row.perPersonHours || 0));
       const subHours = Math.round(hc * pph * 10) / 10;
-      const rate = benchmarkMap[row.expLevel] ?? DEFAULT_LEVEL_CONFIG.工程师.benchmarkRate;
+      const rate = benchmarkMap[row.expLevel] ?? getDefaultStandardRate('工程师');
       const subCost = Math.round(subHours * rate);
       return {
         headcount: acc.headcount + hc,
@@ -671,11 +735,16 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
     if (!selectedMemberEng) return null;
     const engRole = String(selectedMemberEng.job_role || '');
     const engLevel = String(selectedMemberEng.exp_level || '工程师');
-    const actualRate = Number(
+    const rawEngRate = Number(
       selectedMemberEng.standard_rate ||
-        benchmarkMap[engLevel] ||
+        DEFAULT_LEVEL_CONFIG[engLevel as ExpLevel]?.benchmarkRate ||
         DEFAULT_LEVEL_CONFIG.工程师.benchmarkRate
     );
+    const engUtil =
+      levelUtilMap[engLevel] ??
+      DEFAULT_LEVEL_CONFIG[engLevel as ExpLevel]?.targetUtilization ??
+      DEFAULT_LEVEL_CONFIG.工程师.targetUtilization;
+    const actualRate = calcStandardRate(rawEngRate, engUtil);
 
     if (!selectedMemberDemand) {
       const estHrs = Math.max(0, Number(memberForm.estimatedHours || 0));
@@ -696,9 +765,9 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
       Number(selectedMemberDemand.per_person_hours) ||
       Number(selectedMemberDemand.demand_hours || 0) / reqHc;
     const reqRate =
-      Number(selectedMemberDemand.benchmark_rate) ||
+      Number(selectedMemberDemand.standard_rate || selectedMemberDemand.benchmark_rate) ||
       benchmarkMap[reqLevel] ||
-      DEFAULT_LEVEL_CONFIG.工程师.benchmarkRate;
+      getDefaultStandardRate('工程师');
 
     if (isSelectedSlotOverQuota) {
       const estHrs = Math.max(0, Number(memberForm.estimatedHours || 0));
@@ -814,7 +883,10 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
           </div>
           {canManage && (
             <button
-              onClick={() => setShowCreate(true)}
+              onClick={() => {
+                resetCreateModalState();
+                setShowCreate(true);
+              }}
               className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-lg cursor-pointer"
             >
               <Plus className="w-4 h-4" />
@@ -1425,7 +1497,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                           <th className="px-2.5 py-2 w-20">人数</th>
                           <th className="px-2.5 py-2 w-24">人均工时(h)</th>
                           <th className="px-2.5 py-2 text-right">小计工时</th>
-                          <th className="px-2.5 py-2 text-right">基准单价</th>
+                          <th className="px-2.5 py-2 text-right" title="标准单价 = 等级工价 ÷ 利用率基准">标准单价</th>
                           <th className="px-2.5 py-2 text-right">估算成本</th>
                           <th className="px-2.5 py-2 text-center w-14">操作</th>
                         </tr>
@@ -1443,7 +1515,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                             const pph = Math.max(0, Number(row.perPersonHours || 0));
                             const subH = Math.round(hc * pph * 10) / 10;
                             const rate =
-                              benchmarkMap[row.expLevel] ?? DEFAULT_LEVEL_CONFIG.工程师.benchmarkRate;
+                              benchmarkMap[row.expLevel] ?? getDefaultStandardRate('工程师');
                             const subCost = Math.round(subH * rate);
                             return (
                               <tr key={row.key}>
@@ -1862,7 +1934,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                                   {Number(detail.staffingSummary.labor_cost_diff) > 0
                                     ? `预计超支 +${fmtMoney(detail.staffingSummary.labor_cost_diff)}`
                                     : Number(detail.staffingSummary.labor_cost_diff) < 0
-                                    ? `预计节省 ${fmtMoney(detail.staffingSummary.labor_cost_diff)}`
+                                    ? `预计节省 ${fmtMoney(Math.abs(Number(detail.staffingSummary.labor_cost_diff)))}`
                                     : '与预算持平'}
                                 </span>
                               </>
@@ -2082,8 +2154,8 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                               : memberPreview.costDiff > 0
                               ? `预计超预算 +${fmtMoney(memberPreview.costDiff)}`
                               : memberPreview.costDiff < 0
-                              ? `预计节省 ${fmtMoney(memberPreview.costDiff)}`
-                              : '与预算单价一致（差异 ¥0）'}
+                              ? `预计节省 ${fmtMoney(Math.abs(memberPreview.costDiff))}`
+                              : '与标准单价一致（差异 ¥0）'}
                           </span>
                         )}
                       </div>
@@ -2663,7 +2735,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                         <th className="px-3 py-2">需求人数</th>
                         <th className="px-3 py-2">人均工时</th>
                         <th className="px-3 py-2">小计工时</th>
-                        {user.role !== 'engineer' && <th className="px-3 py-2 text-right">基准单价 & 预算成本</th>}
+                        {user.role !== 'engineer' && <th className="px-3 py-2 text-right" title="标准单价 = 等级工价 ÷ 利用率基准">标准单价 & 预算成本</th>}
                         <th className="px-3 py-2">到位进度</th>
                         {canEditProject(detail.project) && <th className="px-3 py-2 text-right">操作</th>}
                       </tr>
@@ -2679,7 +2751,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                           <td className="px-3 py-2 tabular-nums font-medium">{d.demand_hours} h</td>
                           {user.role !== 'engineer' && (
                             <td className="px-3 py-2 text-right tabular-nums text-slate-700">
-                              ¥{d.benchmark_rate || benchmarkMap[d.exp_level]}/h ·{' '}
+                              ¥{d.standard_rate || d.benchmark_rate || benchmarkMap[d.exp_level]}/h ·{' '}
                               <strong className="text-indigo-700">{fmtMoney(d.budget_cost || 0)}</strong>
                             </td>
                           )}
@@ -2915,9 +2987,26 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                 <label className="block font-medium text-slate-700 mb-1">对应岗位需求槽位</label>
                 <select
                   value={editMemberForm.demandId}
-                  onChange={(e) =>
-                    setEditMemberForm({ ...editMemberForm, demandId: e.target.value })
-                  }
+                  onChange={(e) => {
+                    const nextDemId = e.target.value;
+                    const dem = (detail?.demands || []).find(
+                      (x: any) => String(x.id) === nextDemId
+                    );
+                    const isSameSlot =
+                      editMemberTarget && String(editMemberTarget.demand_id || '') === nextDemId;
+                    const targetIsFull =
+                      dem && Number(dem.assigned_count || 0) >= Number(dem.demand_headcount || 1);
+                    const needsEst =
+                      !nextDemId ||
+                      (isSameSlot
+                        ? editMemberTarget?.match_status === '超编'
+                        : Boolean(targetIsFull));
+                    setEditMemberForm({
+                      ...editMemberForm,
+                      demandId: nextDemId,
+                      estimatedHours: needsEst ? editMemberForm.estimatedHours : '',
+                    });
+                  }}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
                 >
                   <option value="">计划外 / 超编增补（不绑定需求槽位）</option>
@@ -2928,21 +3017,38 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                   ))}
                 </select>
               </div>
-              {!editMemberForm.demandId && (
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">计划外预估工时 (h)</label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={editMemberForm.estimatedHours}
-                    onChange={(e) =>
-                      setEditMemberForm({ ...editMemberForm, estimatedHours: e.target.value })
-                    }
-                    placeholder="如：40"
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                  />
-                </div>
-              )}
+              {(() => {
+                const chosenDem = (detail?.demands || []).find(
+                  (x: any) => String(x.id) === editMemberForm.demandId
+                );
+                const isSameSlot =
+                  editMemberTarget &&
+                  String(editMemberTarget.demand_id || '') === editMemberForm.demandId;
+                const targetIsFull =
+                  chosenDem &&
+                  Number(chosenDem.assigned_count || 0) >= Number(chosenDem.demand_headcount || 1);
+                const showEstHours =
+                  !editMemberForm.demandId ||
+                  (isSameSlot ? editMemberTarget?.match_status === '超编' : Boolean(targetIsFull));
+                if (!showEstHours) return null;
+                return (
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">
+                      计划外 / 超编预估工时 (h)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={editMemberForm.estimatedHours}
+                      onChange={(e) =>
+                        setEditMemberForm({ ...editMemberForm, estimatedHours: e.target.value })
+                      }
+                      placeholder="如：40（填 0 表示仅挂名不计工时）"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                );
+              })()}
               <div>
                 <label className="block font-medium text-slate-700 mb-1">变更原因（留痕必填） *</label>
                 <input

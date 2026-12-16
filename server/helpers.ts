@@ -1,13 +1,19 @@
 import { db } from './db.js';
 import { DEFAULT_LEVEL_CONFIG, normalizeExpLevel, type ExpLevel } from '../src/shared/domain.js';
 
-export function nextCode(prefix: string, table: string, _column: string): string {
+export function nextCode(prefix: string, table: string, column: string): string {
   const row = db
     .prepare(`SELECT COALESCE(MAX(id), 0) as max_id FROM ${table}`)
     .get() as { max_id: number };
   const seq = String((row?.max_id || 0) + 1).padStart(4, '0');
-  const rand = Math.floor(100 + Math.random() * 900);
-  return `${prefix}-${seq}-${rand}`;
+  const checkStmt = db.prepare(`SELECT 1 FROM ${table} WHERE ${column} = ? LIMIT 1`);
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const rand = Math.floor(100 + Math.random() * 900);
+    const candidate = `${prefix}-${seq}-${rand}`;
+    if (!checkStmt.get(candidate)) return candidate;
+  }
+  const tsTail = String(Date.now()).slice(-4);
+  return `${prefix}-${seq}-${tsTail}`;
 }
 
 export function normalizeIsoDate(raw: unknown): string {

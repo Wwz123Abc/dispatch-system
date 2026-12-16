@@ -103,7 +103,8 @@ export async function readCsvFileWithEncoding(file: File): Promise<string> {
 
 export function fmtMoney(val: number | null | undefined): string {
   const n = Number(val || 0);
-  return `¥${n.toLocaleString('zh-CN', {
+  const sign = n < 0 ? '-' : '';
+  return `${sign}¥${Math.abs(n).toLocaleString('zh-CN', {
     minimumFractionDigits: 0,
     maximumFractionDigits: 2,
   })}`;

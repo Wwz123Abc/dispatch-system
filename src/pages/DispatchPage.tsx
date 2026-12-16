@@ -602,7 +602,10 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                   <td className="px-3 py-3">
                     <div className="font-medium text-slate-900">{d.engineer_name}</div>
                     <div className="text-slate-500">
-                      {d.job_role}-{d.exp_level} ({fmtMoney(d.unit_rate)}/h)
+                      {d.job_role}-{d.exp_level}
+                      {user.role !== 'engineer' && d.unit_rate !== undefined && (
+                        <span> ({fmtMoney(d.unit_rate)}/h)</span>
+                      )}
                     </div>
                   </td>
                   <td className="px-3 py-3">

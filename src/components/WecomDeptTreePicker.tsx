@@ -164,6 +164,14 @@ export const WecomDeptTreePicker: React.FC<WecomDeptTreePickerProps> = ({
   }, [departments]);
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const normalizedSelectedIds = useMemo(() => {
+    const uniq = Array.from(new Set(selectedIds));
+    return uniq.filter((id) => {
+      const node = nodeMap.get(id);
+      if (!node) return true;
+      return !node.ancestorIds.some((aid) => selectedSet.has(aid));
+    });
+  }, [selectedIds, nodeMap, selectedSet]);
   const query = search.trim().toLowerCase();
 
   // 计算搜索命中节点与需展示的可见节点集合
@@ -202,14 +210,33 @@ export const WecomDeptTreePicker: React.FC<WecomDeptTreePickerProps> = ({
 
   const isFiltering = Boolean(query || onlySelected);
 
+  useEffect(() => {
+    if (!isFiltering || visibleSet.size === 0) return;
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      for (const vid of visibleSet) {
+        const node = nodeMap.get(vid);
+        if (node && node.children.length > 0) {
+          for (const aid of node.ancestorIds) next.add(aid);
+        }
+      }
+      if (query) {
+        for (const did of directMatchSet) {
+          const node = nodeMap.get(did);
+          if (node && node.children.length > 0) next.add(did);
+        }
+      }
+      return next;
+    });
+  }, [isFiltering, query, onlySelected, visibleSet, directMatchSet, nodeMap]);
+
   const flatRows = useMemo(() => {
     const rows: TreeNode[] = [];
     const walk = (nodes: TreeNode[]) => {
       for (const n of nodes) {
         if (isFiltering && !visibleSet.has(n.id)) continue;
         rows.push(n);
-        const shouldExpand = isFiltering ? visibleSet.has(n.id) : expandedIds.has(n.id);
-        if (n.children.length > 0 && shouldExpand) {
+        if (n.children.length > 0 && expandedIds.has(n.id)) {
           walk(n.children);
         }
       }
@@ -230,16 +257,18 @@ export const WecomDeptTreePicker: React.FC<WecomDeptTreePickerProps> = ({
   const handleToggleSelect = (node: TreeNode, checked: boolean) => {
     if (checked) {
       // 勾选父部门时自动移除已被单独勾选的下级子部门，避免重复请求
-      const next = selectedIds.filter((id) => !node.descendantIds.has(id));
+      const next = normalizedSelectedIds.filter((id) => !node.descendantIds.has(id));
       if (!next.includes(node.id)) next.push(node.id);
       onChange(next);
     } else {
-      onChange(selectedIds.filter((id) => id !== node.id));
+      onChange(
+        normalizedSelectedIds.filter((id) => id !== node.id && !node.descendantIds.has(id))
+      );
     }
   };
 
   const selectedItems = useMemo(() => {
-    return selectedIds
+    return normalizedSelectedIds
       .map((id) => {
         const node = nodeMap.get(id);
         return {
@@ -250,7 +279,7 @@ export const WecomDeptTreePicker: React.FC<WecomDeptTreePickerProps> = ({
         };
       })
       .sort((a, b) => a.id - b.id);
-  }, [selectedIds, nodeMap]);
+  }, [normalizedSelectedIds, nodeMap]);
 
   return (
     <div className="space-y-2.5">
@@ -292,7 +321,7 @@ export const WecomDeptTreePicker: React.FC<WecomDeptTreePickerProps> = ({
                 : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
             }`}
           >
-            仅看已选 ({selectedIds.length})
+            仅看已选 ({normalizedSelectedIds.length})
           </button>
           <button
             type="button"
@@ -337,18 +366,22 @@ export const WecomDeptTreePicker: React.FC<WecomDeptTreePickerProps> = ({
             {flatRows.length === 0 ? (
               <div className="py-12 text-center text-xs text-slate-400">
                 {onlySelected
-                  ? '暂无已选部门，请取消「仅看已选」后勾选研发部门'
+                  ? query
+                    ? '已选部门中未匹配到该关键词'
+                    : normalizedSelectedIds.length === 0
+                    ? '暂无已选部门，请取消「仅看已选」后勾选研发部门'
+                    : '当前已保存的部门 ID 不在本次部门列表中，请取消「仅看已选」后重新勾选'
                   : '未找到匹配的部门，请尝试更换搜索关键词'}
               </div>
             ) : (
               flatRows.map((node) => {
                 const hasChildren = node.children.length > 0;
-                const isExpanded = isFiltering ? visibleSet.has(node.id) : expandedIds.has(node.id);
+                const isExpanded = expandedIds.has(node.id);
                 const isDirectSelected = selectedSet.has(node.id);
                 const coveredByAncestor = node.ancestorIds.some((aid) => selectedSet.has(aid));
                 const checked = isDirectSelected || coveredByAncestor;
                 const selectedDescCount = hasChildren
-                  ? selectedIds.filter((sid) => node.descendantIds.has(sid)).length
+                  ? normalizedSelectedIds.filter((sid) => node.descendantIds.has(sid)).length
                   : 0;
 
                 return (
@@ -488,7 +521,9 @@ export const WecomDeptTreePicker: React.FC<WecomDeptTreePickerProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={() => onChange(selectedIds.filter((x) => x !== item.id))}
+                    onClick={() =>
+                      onChange(normalizedSelectedIds.filter((x) => x !== item.id))
+                    }
                     className="text-slate-400 hover:text-rose-600 p-0.5 rounded cursor-pointer shrink-0"
                     title="移除该部门"
                   >

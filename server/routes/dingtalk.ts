@@ -516,6 +516,8 @@ dingtalkRouter.post(
              dingtalk_user_id = excluded.dingtalk_user_id,
              should_attend_hours = excluded.should_attend_hours,
              actual_attend_hours = excluded.actual_attend_hours,
+             overtime_hours = excluded.overtime_hours,
+             leave_hours = excluded.leave_hours,
              check_in_time = excluded.check_in_time,
              check_out_time = excluded.check_out_time,
              attendance_status = excluded.attendance_status,
@@ -531,7 +533,17 @@ dingtalkRouter.post(
           const toStr = `${monthCode}-${String(endDay).padStart(2, '0')} 23:59:59`;
           for (let uOff = 0; uOff < userIds.length; uOff += 50) {
             const batchUserIds = userIds.slice(uOff, uOff + 50);
-            const grouped = new Map<string, { on?: string; off?: string; onMs?: number; offMs?: number; status: string }>();
+            const grouped = new Map<
+              string,
+              {
+                on?: string;
+                off?: string;
+                onMs?: number;
+                offMs?: number;
+                hasLeaveApproval: boolean;
+                timeResults: string[];
+              }
+            >();
             try {
               let offset = 0;
               const pageLimit = 50;
@@ -568,19 +580,30 @@ dingtalkRouter.post(
                   if (!uid || !wdMs) continue;
                   const wd = getLocalDateStr(new Date(wdMs));
                   const key = `${uid}|${wd}`;
-                  const cur: { on?: string; off?: string; onMs?: number; offMs?: number; status: string } =
-                    grouped.get(key) || { status: String(rec.timeResult || '正常') };
-                  const checkMs = rec.userCheckTime ? Number(rec.userCheckTime) : 0;
-                  const checkStr = checkMs
-                    ? getLocalDateTimeStr(new Date(checkMs)).slice(11, 16)
-                    : '';
-                  if (rec.checkType === 'OnDuty') {
-                    cur.on = checkStr;
-                    if (checkMs) cur.onMs = checkMs;
+                  const cur = grouped.get(key) || {
+                    hasLeaveApproval: false,
+                    timeResults: [],
+                  };
+                  const tr = String(rec.timeResult || '').trim();
+                  if (tr) cur.timeResults.push(tr);
+                  if (
+                    rec.procInstId ||
+                    rec.approveId ||
+                    /请假|休假|调休|年假|病假|事假|Leave/i.test(tr)
+                  ) {
+                    cur.hasLeaveApproval = true;
                   }
-                  if (rec.checkType === 'OffDuty') {
-                    cur.off = checkStr;
-                    if (checkMs) cur.offMs = checkMs;
+                  const checkMs = rec.userCheckTime ? Number(rec.userCheckTime) : 0;
+                  if (checkMs > 0) {
+                    const checkStr = getLocalDateTimeStr(new Date(checkMs)).slice(11, 16);
+                    if (rec.checkType === 'OnDuty' && (!cur.onMs || checkMs < cur.onMs)) {
+                      cur.on = checkStr;
+                      cur.onMs = checkMs;
+                    }
+                    if (rec.checkType === 'OffDuty' && (!cur.offMs || checkMs > cur.offMs)) {
+                      cur.off = checkStr;
+                      cur.offMs = checkMs;
+                    }
                   }
                   grouped.set(key, cur);
                 }
@@ -592,26 +615,60 @@ dingtalkRouter.post(
                 const [uid, wd] = k.split('|');
                 const engId = userIdMap.get(uid);
                 if (!engId) continue;
+                const [y, m, d] = wd.split('-').map(Number);
+                const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+                const isWeekend = dow === 0 || dow === 6;
+                const shouldAttendH = isWeekend ? 0 : 8;
+
                 let actualH = 0;
+                let leaveH = 0;
+                let overtimeH = 0;
+                const abnormalResult = val.timeResults.find(
+                  (r) => r && r !== 'Normal' && r !== '正常' && r !== 'NotSigned'
+                );
+                let attStatus = abnormalResult || (isWeekend ? '加班打卡' : '正常');
+
                 if (val.onMs && val.offMs && val.offMs > val.onMs) {
                   const spanH = (val.offMs - val.onMs) / 3600000;
                   actualH = Number(Math.min(16, Math.max(0, spanH > 5 ? spanH - 1 : spanH)).toFixed(2));
+                  if (isWeekend) {
+                    overtimeH = actualH;
+                  } else {
+                    if (val.hasLeaveApproval && actualH < shouldAttendH) {
+                      leaveH = Number(Math.max(0, shouldAttendH - actualH).toFixed(2));
+                      attStatus = '半天请假';
+                    }
+                    if (actualH > shouldAttendH) {
+                      overtimeH = Number((actualH - shouldAttendH).toFixed(2));
+                    }
+                  }
                 } else if (val.on || val.off) {
+                  if (val.hasLeaveApproval && !isWeekend) {
+                    actualH = 4;
+                    leaveH = 4;
+                    attStatus = '半天请假(单边打卡)';
+                  } else {
+                    actualH = 0;
+                    attStatus = '缺卡待核实';
+                  }
+                } else if (val.hasLeaveApproval && !isWeekend) {
                   actualH = 0;
-                  val.status = '缺卡待核实';
+                  leaveH = shouldAttendH;
+                  attStatus = '请假';
                 }
+
                 upsertApiStmt.run(
                   engId,
                   wd.slice(0, 7),
                   wd,
                   uid,
-                  8,
+                  shouldAttendH,
                   actualH,
-                  0,
-                  0,
+                  overtimeH,
+                  leaveH,
                   val.on || '',
                   val.off || '',
-                  val.status || '正常',
+                  attStatus,
                   req.user!.displayName
                 );
                 pulledCount++;
@@ -876,7 +933,11 @@ dingtalkRouter.post(
 );
 
 // 3. 钉钉考勤 vs 系统报工 核对总览（含逐日明细）
-dingtalkRouter.get('/dingtalk/reconcile', requireAuth, (req, res) => {
+dingtalkRouter.get(
+  '/dingtalk/reconcile',
+  requireAuth,
+  requireRoles('admin', 'hr', 'pm', 'engineer'),
+  (req, res) => {
   const user = req.user!;
   const monthCode = String(req.query.monthCode || getCurrentMonthCode()).trim();
   if (!isValidMonthCode(monthCode)) {

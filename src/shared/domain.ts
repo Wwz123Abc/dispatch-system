@@ -86,6 +86,18 @@ export const DEFAULT_LEVEL_CONFIG: Record<
   资深工程师: { benchmarkRate: 450, targetUtilization: 0.6 },
 };
 
+export function calcStandardRate(benchmarkRate: number, targetUtilization: number): number {
+  const rate = Number(benchmarkRate || 0);
+  const rawUtil = Number(targetUtilization);
+  const safeUtil = Number.isFinite(rawUtil) && rawUtil > 0 && rawUtil <= 1 ? rawUtil : 1;
+  return Math.round((rate / safeUtil) * 100) / 100;
+}
+
+export function getDefaultStandardRate(level: ExpLevel): number {
+  const cfg = DEFAULT_LEVEL_CONFIG[level] || DEFAULT_LEVEL_CONFIG.工程师;
+  return calcStandardRate(cfg.benchmarkRate, cfg.targetUtilization);
+}
+
 export const ENGINEER_STATUSES = [
   '在岗',
   '出差',

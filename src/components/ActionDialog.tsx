@@ -31,6 +31,7 @@ interface ActionDialogProps {
 export const ActionDialog: React.FC<ActionDialogProps> = ({ config, onClose }) => {
   const [values, setValues] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
+  const [errMsg, setErrMsg] = useState('');
 
   useEffect(() => {
     if (!config) return;
@@ -40,6 +41,7 @@ export const ActionDialog: React.FC<ActionDialogProps> = ({ config, onClose }) =
     }
     setValues(init);
     setSubmitting(false);
+    setErrMsg('');
   }, [config]);
 
   if (!config) return null;
@@ -54,9 +56,12 @@ export const ActionDialog: React.FC<ActionDialogProps> = ({ config, onClose }) =
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
+    setErrMsg('');
     try {
       await config.onConfirm(values);
       onClose();
+    } catch (err: any) {
+      setErrMsg(err?.message || '操作失败，请稍后重试');
     } finally {
       setSubmitting(false);
     }
@@ -124,6 +129,12 @@ export const ActionDialog: React.FC<ActionDialogProps> = ({ config, onClose }) =
               )}
             </div>
           ))}
+
+          {errMsg && (
+            <div className="px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs">
+              {errMsg}
+            </div>
+          )}
 
           <div className="flex justify-end gap-2 pt-2">
             <button

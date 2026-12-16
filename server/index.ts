@@ -102,12 +102,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   walTimer.unref();
 
   const backupScheduler = startBackupScheduler();
-  startWecomReminderScheduler();
+  const wecomScheduler = startWecomReminderScheduler();
 
   const shutdown = (sig: string) => {
     console.log(`[ERS Server] Received ${sig}, checkpointing WAL and shutting down...`);
     clearInterval(walTimer);
     backupScheduler.stop();
+    wecomScheduler.stop();
     server.close(() => {
       try {
         db.exec('PRAGMA wal_checkpoint(TRUNCATE);');

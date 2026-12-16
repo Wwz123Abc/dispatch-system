@@ -108,12 +108,17 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
       ],
       onConfirm: async (vals) => {
         const grade = (vals.grade || s.grade || 'B').trim().toUpperCase();
-        await apiFetch(`/api/settlements/${s.id}/confirm`, {
-          method: 'PATCH',
-          body: JSON.stringify({ grade, reviewComment: vals.reviewComment || '' }),
-        });
-        await load();
-        setToast({ type: 'ok', text: `已确认 ${s.engineer_name} 等级为 ${grade}` });
+        try {
+          await apiFetch(`/api/settlements/${s.id}/confirm`, {
+            method: 'PATCH',
+            body: JSON.stringify({ grade, reviewComment: vals.reviewComment || '' }),
+          });
+          await load();
+          setToast({ type: 'ok', text: `已确认 ${s.engineer_name} 等级为 ${grade}` });
+        } catch (err: any) {
+          setToast({ type: 'err', text: err?.message || '绩效等级确认失败' });
+          throw err;
+        }
       },
     });
   };
@@ -128,10 +133,18 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
         body: JSON.stringify({ csvText: text, monthCode }),
       });
       await load();
-      setToast({
-        type: 'ok',
-        text: `考勤导入完成：更新/新增 ${res.imported} 条，跳过已结算锁定 ${res.skippedSettled} 条`,
-      });
+      const rowErrs = Array.isArray(res.errors) ? res.errors : [];
+      if (rowErrs.length > 0) {
+        setToast({
+          type: 'err',
+          text: `考勤导入完成：成功 ${res.imported} 条，跳过已锁定 ${res.skippedSettled} 条；另有 ${rowErrs.length} 行失败（${rowErrs.slice(0, 2).join('；')}）`,
+        });
+      } else {
+        setToast({
+          type: 'ok',
+          text: `考勤导入完成：更新/新增 ${res.imported} 条，跳过已结算锁定 ${res.skippedSettled} 条`,
+        });
+      }
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '导入失败' });
     }
@@ -139,18 +152,23 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
   };
 
   const handleSettleLock = async () => {
-    const res = await apiFetch('/api/attendance-snapshots/settle-month', {
-      method: 'POST',
-      body: JSON.stringify({ monthCode }),
-    });
-    await load();
-    setToast({
-      type: 'ok',
-      text: `已锁定 ${monthCode} 月度考勤快照（共 ${res.lockedCount} 条），后续普通导入不会覆盖`,
-    });
+    try {
+      const res = await apiFetch('/api/attendance-snapshots/settle-month', {
+        method: 'POST',
+        body: JSON.stringify({ monthCode }),
+      });
+      await load();
+      setToast({
+        type: 'ok',
+        text: `已锁定 ${monthCode} 月度考勤快照（共 ${res.lockedCount} 条），后续普通导入不会覆盖`,
+      });
+    } catch (err: any) {
+      setToast({ type: 'err', text: err?.message || '锁定本月考勤快照失败' });
+    }
   };
 
   const handleUnlockRerun = (snap: any, mode: 'unlock' | 'new_version') => {
+    const isDingtalkSource = String(snap.import_source || '').includes('钉钉');
     setDialogConfig({
       title:
         mode === 'new_version'
@@ -158,8 +176,8 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
           : `解锁并重刷 ${snap.engineer_name} 考勤快照`,
       description:
         mode === 'new_version'
-          ? '将保留旧版本快照并生成新版本号，操作全程写入审计日志。'
-          : '解锁后允许修改请假工时或重新导入覆盖。',
+          ? `将保留旧版本快照并生成新版本号，操作全程写入审计日志。${isDingtalkSource ? '（钉钉来源快照以实际净出勤工时计入可用工时）' : ''}`
+          : `解锁后允许修改实际出勤/请假工时或重新导入覆盖。${isDingtalkSource ? '（钉钉来源快照需直接调整实际出勤工时）' : ''}`,
       confirmText: mode === 'new_version' ? '生成更正版' : '确认解锁重刷',
       tone: 'indigo',
       fields: [
@@ -169,6 +187,15 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
           type: 'text',
           required: true,
           defaultValue: '补录漏刷调休工时',
+        },
+        {
+          key: 'actualAttendHours',
+          label: '更正后的实际出勤工时 (h)',
+          type: 'number',
+          required: true,
+          min: 0,
+          step: 0.5,
+          defaultValue: String(snap.actual_attend_hours ?? 0),
         },
         {
           key: 'leaveHours',
@@ -181,22 +208,28 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
         },
       ],
       onConfirm: async (vals) => {
-        await apiFetch(`/api/attendance-snapshots/${snap.id}/unlock-rerun`, {
-          method: 'POST',
-          body: JSON.stringify({
-            mode,
-            leaveHours: Number(vals.leaveHours || 0),
-            correctionReason: vals.reason,
-          }),
-        });
-        await load();
-        setToast({
-          type: 'ok',
-          text:
-            mode === 'new_version'
-              ? `已另存 ${snap.engineer_name} 更正版快照（旧版本已保留）`
-              : `已解锁并重刷 ${snap.engineer_name} 的考勤快照`,
-        });
+        try {
+          await apiFetch(`/api/attendance-snapshots/${snap.id}/unlock-rerun`, {
+            method: 'POST',
+            body: JSON.stringify({
+              mode,
+              actualAttendHours: Number(vals.actualAttendHours ?? snap.actual_attend_hours ?? 0),
+              leaveHours: Number(vals.leaveHours || 0),
+              correctionReason: vals.reason,
+            }),
+          });
+          await load();
+          setToast({
+            type: 'ok',
+            text:
+              mode === 'new_version'
+                ? `已另存 ${snap.engineer_name} 更正版快照（旧版本已保留）`
+                : `已解锁并重刷 ${snap.engineer_name} 的考勤快照`,
+          });
+        } catch (err: any) {
+          setToast({ type: 'err', text: err?.message || '考勤快照操作失败' });
+          throw err;
+        }
       },
     });
   };
@@ -517,12 +550,14 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
                           >
                             <Unlock className="w-3 h-3" /> 解锁重刷
                           </button>
-                          <button
-                            onClick={() => handleUnlockRerun(a, 'new_version')}
-                            className="px-2 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded cursor-pointer"
-                          >
-                            另存更正版
-                          </button>
+                          {a.is_settled === 1 && (
+                            <button
+                              onClick={() => handleUnlockRerun(a, 'new_version')}
+                              className="px-2 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded cursor-pointer"
+                            >
+                              另存更正版
+                            </button>
+                          )}
                         </>
                       )}
                     </td>

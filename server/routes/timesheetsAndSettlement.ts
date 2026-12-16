@@ -465,13 +465,17 @@ timesheetsAndSettlementRouter.post(
     }
 
     const effectiveWorkDate = workDate ? normalizeIsoDate(workDate) : getLocalDateStr();
+    const effectiveCategory = workCategory || '项目有效工时';
+    const effectiveDispatchId =
+      effectiveCategory === '项目有效工时' && dispatchId ? Number(dispatchId) : null;
+
     if (user.role === 'pm') {
-      if (dispatchId) {
+      if (effectiveDispatchId) {
         const dProj = db
           .prepare(
             `SELECT p.pm_user_id FROM dispatches d JOIN projects p ON p.id = d.project_id WHERE d.id = ?`
           )
-          .get(Number(dispatchId)) as { pm_user_id: number | null } | undefined;
+          .get(effectiveDispatchId) as { pm_user_id: number | null } | undefined;
         if (!dProj || Number(dProj.pm_user_id) !== user.userId) {
           res.status(403).json({ error: '权限不足：项目经理仅可为本人负责项目的派工单代报工时' });
           return;
@@ -494,8 +498,8 @@ timesheetsAndSettlementRouter.post(
         reportCycleType: reportCycleType || '每日报工',
         workDate: effectiveWorkDate,
         weekCode,
-        dispatchId: dispatchId ? Number(dispatchId) : null,
-        workCategory: workCategory || '项目有效工时',
+        dispatchId: effectiveDispatchId,
+        workCategory: effectiveCategory,
         hours: Number(hours),
         workContent,
         isOvertime: Boolean(isOvertime),
@@ -505,47 +509,51 @@ timesheetsAndSettlementRouter.post(
         isProxySubmit: user.role !== 'engineer' && targetEngId !== user.engineerId,
       });
 
-    writeAuditLog({
-      module: '工时报工',
-      action: '提交报工',
-      targetCode: created.timesheetCode,
-      detail: `${user.displayName} 提交报工 ${hours}h（${workCategory}）`,
-      operatorName: user.displayName,
-      operatorRole: user.role,
-    });
+      writeAuditLog({
+        module: '工时报工',
+        action: '提交报工',
+        targetCode: created.timesheetCode,
+        detail: `${user.displayName} 提交报工 ${hours}h（${effectiveCategory}）`,
+        operatorName: user.displayName,
+        operatorRole: user.role,
+      });
 
-    if (created.status === '待审') {
-      const engRow = db
-        .prepare(`SELECT name FROM engineers WHERE id = ?`)
-        .get(targetEngId) as { name: string } | undefined;
-      let projId: number | null = null;
-      let projName = '';
-      if (dispatchId) {
-        const dp = db
-          .prepare(
-            `SELECT p.id, p.name FROM dispatches d JOIN projects p ON p.id = d.project_id WHERE d.id = ?`
-          )
-          .get(Number(dispatchId)) as { id: number; name: string } | undefined;
-        if (dp) {
-          projId = dp.id;
-          projName = dp.name;
+      if (created.status === '待审') {
+        try {
+          const engRow = db
+            .prepare(`SELECT name FROM engineers WHERE id = ?`)
+            .get(targetEngId) as { name: string } | undefined;
+          let projId: number | null = null;
+          let projName = '';
+          if (effectiveDispatchId) {
+            const dp = db
+              .prepare(
+                `SELECT p.id, p.name FROM dispatches d JOIN projects p ON p.id = d.project_id WHERE d.id = ?`
+              )
+              .get(effectiveDispatchId) as { id: number; name: string } | undefined;
+            if (dp) {
+              projId = dp.id;
+              projName = dp.name;
+            }
+          }
+          notifyTimesheetPendingReview({
+            timesheetId: created.id,
+            engineerName: engRow?.name || user.displayName,
+            projectId: projId,
+            projectName: projName,
+            workDate: effectiveWorkDate,
+            hours: Number(hours),
+            reason: created.approvalTriggerReason || '触发审批规则',
+          });
+        } catch (notifyErr) {
+          console.error('[WeCom Notify Error]', notifyErr);
         }
       }
-      notifyTimesheetPendingReview({
-        timesheetId: created.id,
-        engineerName: engRow?.name || user.displayName,
-        projectId: projId,
-        projectName: projName,
-        workDate: effectiveWorkDate,
-        hours: Number(hours),
-        reason: created.approvalTriggerReason || '触发审批规则',
-      });
-    }
 
-    res.status(201).json(created);
-  } catch (err: any) {
-    res.status(400).json({ error: err?.message || '报工提交失败' });
-  }
+      res.status(201).json(created);
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || '报工提交失败' });
+    }
 });
 
 // 主管/PM 项目内批量代报（F03 校验 PM 负责项目，F09 初审通过待部门复核）
@@ -561,23 +569,32 @@ timesheetsAndSettlementRouter.post(
     }
 
     const results: { timesheetCode: string; status: string; approvalTriggerReason: string }[] = [];
+    const pendingNotifyItems: {
+      timesheetId: number;
+      engineerId: number;
+      workDate: string;
+      hours: number;
+      reason: string;
+    }[] = [];
     try {
       db.exec('BEGIN');
       for (const item of items) {
         const effWorkDate = item.workDate ? normalizeIsoDate(item.workDate) : getLocalDateStr();
         const effCategory = item.workCategory || '项目有效工时';
+        const effDispatchId =
+          effCategory === '项目有效工时' && item.dispatchId ? Number(item.dispatchId) : null;
         if (req.user!.role === 'pm') {
           if (effCategory !== '项目有效工时') {
             throw new Error('权限不足：项目负责人批量代报仅限项目有效工时');
           }
-          if (!item.dispatchId) {
+          if (!effDispatchId) {
             throw new Error('权限不足：项目负责人批量代报必须关联本人负责项目的派工单');
           }
           const dRow = db
             .prepare(
               `SELECT p.pm_user_id FROM dispatches d JOIN projects p ON p.id = d.project_id WHERE d.id = ?`
             )
-            .get(Number(item.dispatchId)) as { pm_user_id: number | null } | undefined;
+            .get(effDispatchId) as { pm_user_id: number | null } | undefined;
           if (!dRow || Number(dRow.pm_user_id) !== req.user!.userId) {
             throw new Error('权限不足：项目负责人仅可代报本人负责项目的工时');
           }
@@ -593,7 +610,7 @@ timesheetsAndSettlementRouter.post(
           reportCycleType: item.reportCycleType || '每周报工',
           workDate: effWorkDate,
           weekCode: item.weekCode,
-          dispatchId: item.dispatchId ? Number(item.dispatchId) : null,
+          dispatchId: effDispatchId,
           workCategory: effCategory,
           hours: Number(item.hours),
           workContent: item.workContent || '主管批量代报',
@@ -608,15 +625,46 @@ timesheetsAndSettlementRouter.post(
           status: created.status,
           approvalTriggerReason: created.approvalTriggerReason,
         });
+        if (created.status === '待审') {
+          pendingNotifyItems.push({
+            timesheetId: created.id,
+            engineerId: Number(item.engineerId),
+            workDate: effWorkDate,
+            hours: Number(item.hours),
+            reason: created.approvalTriggerReason || '触发审批规则',
+          });
+        }
       }
+      const approvedCnt = results.filter((r) => r.status === '通过').length;
+      const pendingCnt = results.length - approvedCnt;
       writeAuditLog({
         module: '工时报工',
         action: '项目内批量代报',
-        detail: `批量代报 ${results.length} 条工时记录（免审直接通过）`,
+        detail: `批量代报 ${results.length} 条工时记录（通过 ${approvedCnt} 条，待审 ${pendingCnt} 条）`,
         operatorName: req.user!.displayName,
         operatorRole: req.user!.role,
       });
       db.exec('COMMIT');
+
+      for (const pn of pendingNotifyItems) {
+        try {
+          const engRow = db
+            .prepare(`SELECT name FROM engineers WHERE id = ?`)
+            .get(pn.engineerId) as { name: string } | undefined;
+          notifyTimesheetPendingReview({
+            timesheetId: pn.timesheetId,
+            engineerName: engRow?.name || `工程师 #${pn.engineerId}`,
+            projectId: null,
+            projectName: '',
+            workDate: pn.workDate,
+            hours: pn.hours,
+            reason: pn.reason,
+          });
+        } catch (notifyErr) {
+          console.error('[WeCom Notify Error]', notifyErr);
+        }
+      }
+
       res.status(201).json({ count: results.length, results });
     } catch (err: any) {
       try {
@@ -1452,16 +1500,25 @@ timesheetsAndSettlementRouter.post(
         }
         const [engCode, engName, rowMonth, shouldStr, actualStr, leaveStr, sourceStr] = cols;
         const targetMonth = String(monthCode || rowMonth || '').trim();
-        if (!/^\d{4}-\d{2}$/.test(targetMonth)) {
+        if (!isValidMonthCode(targetMonth)) {
           errors.push(`第 ${i + 1} 行月份格式无效（${targetMonth}）`);
           continue;
         }
-        const eng = (db
-          .prepare(`SELECT id, name FROM engineers WHERE engineer_code = ?`)
-          .get(engCode) ||
-          (engName
-            ? db.prepare(`SELECT id, name FROM engineers WHERE name = ?`).get(engName)
-            : undefined)) as { id: number; name: string } | undefined;
+        let eng = engCode
+          ? (db
+              .prepare(`SELECT id, name FROM engineers WHERE engineer_code = ?`)
+              .get(engCode) as { id: number; name: string } | undefined)
+          : undefined;
+        if (!eng && engName) {
+          const nameMatches = db
+            .prepare(`SELECT id, name FROM engineers WHERE name = ?`)
+            .all(engName) as { id: number; name: string }[];
+          if (nameMatches.length > 1) {
+            errors.push(`第 ${i + 1} 行工程师姓名「${engName}」存在重名，请改用工程师编号匹配`);
+            continue;
+          }
+          eng = nameMatches[0];
+        }
         if (!eng) {
           errors.push(`第 ${i + 1} 行未找到工程师（编号 ${engCode} / 姓名 ${engName}）`);
           continue;
@@ -1587,9 +1644,10 @@ timesheetsAndSettlementRouter.post(
       )
       .all(cleanMonth, cleanMonth) as { id: number; engineer_name: string }[];
     if (pendingRows.length > 0) {
-      const names = Array.from(new Set(pendingRows.map((x) => x.engineer_name))).slice(0, 5);
+      const uniqueNames = Array.from(new Set(pendingRows.map((x) => x.engineer_name)));
+      const names = uniqueNames.slice(0, 5);
       res.status(400).json({
-        error: `${cleanMonth} 月仍有 ${pendingRows.length} 条待审报工（涉及：${names.join('、')}${pendingRows.length > names.length ? ' 等' : ''}），请全部完成审批或驳回后再锁定考勤快照`,
+        error: `${cleanMonth} 月仍有 ${pendingRows.length} 条待审报工（涉及：${names.join('、')}${uniqueNames.length > 5 ? ' 等' : ''}），请全部完成审批或驳回后再锁定考勤快照`,
       });
       return;
     }
@@ -1670,12 +1728,13 @@ timesheetsAndSettlementRouter.post(
           `UPDATE attendance_snapshots SET is_latest = 0 WHERE engineer_id = ? AND month_code = ? AND is_latest = 1`
         ).run(cur.engineer_id, cur.month_code);
         const newCode = nextCode('ATT', 'attendance_snapshots', 'snapshot_code');
+        const nextSettled = Number(cur.is_settled) === 1 ? 1 : 0;
         db.prepare(
           `INSERT INTO attendance_snapshots
             (snapshot_code, engineer_id, month_code, version_no, version_label, is_latest,
              should_attend_hours, actual_attend_hours, leave_hours, available_cost_hours,
              import_source, checker_name, is_settled, correction_reason, updated_by)
-           VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
+           VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         ).run(
           newCode,
           cur.engineer_id,
@@ -1688,6 +1747,7 @@ timesheetsAndSettlementRouter.post(
           nextAvail,
           cur.import_source,
           req.user!.displayName,
+          nextSettled,
           String(correctionReason).trim(),
           req.user!.displayName
         );

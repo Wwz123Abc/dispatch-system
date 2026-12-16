@@ -15,6 +15,7 @@ import {
 import {
   getLocalDateStr,
   getLocalDateTimeStr,
+  JOB_ROLES,
   normalizeExpLevel,
   type UserRole,
 } from '../../src/shared/domain.js';
@@ -34,14 +35,34 @@ const VALID_TABS = new Set([
   'admin',
 ]);
 
-// 一次性防 CSRF state 存储（5 分钟过期）
+// 一次性防 CSRF state 存储（5 分钟过期，上限 5000 条）
+const MAX_PENDING_STATES = 5000;
 const pendingStates = new Map<string, { redirectTab: string; expiresAt: number }>();
+const authUrlIpWindow = new Map<string, { count: number; resetAt: number }>();
 
 function cleanupExpiredStates(): void {
   const now = Date.now();
   for (const [k, v] of pendingStates.entries()) {
     if (v.expiresAt <= now) pendingStates.delete(k);
   }
+}
+
+function checkAuthUrlRateLimit(ip: string): boolean {
+  const now = Date.now();
+  const key = ip || 'unknown';
+  const rec = authUrlIpWindow.get(key);
+  if (!rec || rec.resetAt <= now) {
+    if (authUrlIpWindow.size > 2000) {
+      for (const [k, v] of authUrlIpWindow.entries()) {
+        if (v.resetAt <= now) authUrlIpWindow.delete(k);
+      }
+    }
+    authUrlIpWindow.set(key, { count: 1, resetAt: now + 60 * 1000 });
+    return true;
+  }
+  if (rec.count >= 30) return false;
+  rec.count += 1;
+  return true;
 }
 
 function buildPublicStatusPayload() {
@@ -61,12 +82,21 @@ wecomRouter.get('/wecom/public-status', (_req, res) => {
 
 // 2. 生成企微扫码或工作台免登跳转 URL
 wecomRouter.get('/wecom/auth/url', (req, res) => {
+  if (!checkAuthUrlRateLimit(req.ip || '')) {
+    res.status(429).json({ error: '请求过于频繁，请 1 分钟后再试' });
+    return;
+  }
   const cfg = getWecomConfig();
   if (!isWecomReady(cfg)) {
     res.status(400).json({ error: '企业微信登录尚未启用或参数未配置完整' });
     return;
   }
   cleanupExpiredStates();
+  while (pendingStates.size >= MAX_PENDING_STATES) {
+    const oldestKey = pendingStates.keys().next().value;
+    if (oldestKey === undefined) break;
+    pendingStates.delete(oldestKey);
+  }
   const mode = String(req.query.mode || 'qr') === 'oauth' ? 'oauth' : 'qr';
   const rawTab = String(req.query.redirectTab || 'dashboard').trim();
   const redirectTab = VALID_TABS.has(rawTab) ? rawTab : 'dashboard';
@@ -234,6 +264,38 @@ wecomRouter.put('/wecom/config', requireAuth, requireRoles('admin'), (req, res) 
     baseUrl !== undefined
       ? String(baseUrl).trim().replace(/\/+$/, '') || 'http://dispatch.colibri.com.cn:15081'
       : cur.base_url;
+  try {
+    const parsedUrl = new URL(nextBaseUrl);
+    if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
+      res.status(400).json({ error: '系统访问域名格式无效，必须以 http:// 或 https:// 开头' });
+      return;
+    }
+  } catch {
+    res.status(400).json({ error: '系统访问域名格式无效，请填写完整 URL（如 http://dispatch.colibri.com.cn:15081）' });
+    return;
+  }
+
+  const nextAgentId = agentId !== undefined ? String(agentId).trim() : cur.agent_id;
+  if (nextAgentId && !/^\d+$/.test(nextAgentId)) {
+    res.status(400).json({ error: '企业微信 AgentId 必须为纯数字' });
+    return;
+  }
+
+  const nextFridayHour =
+    remindFridayHour !== undefined ? Number(remindFridayHour) : Number(cur.remind_friday_hour ?? 16);
+  const nextMonthendHour =
+    remindMonthendHour !== undefined ? Number(remindMonthendHour) : Number(cur.remind_monthend_hour ?? 10);
+  if (
+    !Number.isInteger(nextFridayHour) ||
+    nextFridayHour < 0 ||
+    nextFridayHour > 23 ||
+    !Number.isInteger(nextMonthendHour) ||
+    nextMonthendHour < 0 ||
+    nextMonthendHour > 23
+  ) {
+    res.status(400).json({ error: '定时提醒小时数必须为 0 ~ 23 之间的整数' });
+    return;
+  }
 
   const nextSecret =
     appSecret !== undefined && String(appSecret).trim() !== ''
@@ -241,7 +303,11 @@ wecomRouter.put('/wecom/config', requireAuth, requireRoles('admin'), (req, res) 
       : cur.app_secret;
 
   const nextSyncDepts = Array.isArray(syncDeptIds)
-    ? JSON.stringify(syncDeptIds.map((x: any) => Number(x)).filter((n: number) => Number.isFinite(n)))
+    ? JSON.stringify(
+        Array.from(
+          new Set(syncDeptIds.map((x: any) => Number(x)).filter((n: number) => Number.isFinite(n) && n > 0))
+        )
+      )
     : cur.sync_dept_ids;
 
   db.prepare(
@@ -255,7 +321,7 @@ wecomRouter.put('/wecom/config', requireAuth, requireRoles('admin'), (req, res) 
   ).run(
     enabled !== undefined ? (enabled ? 1 : 0) : cur.enabled,
     corpId !== undefined ? String(corpId).trim() : cur.corp_id,
-    agentId !== undefined ? String(agentId).trim() : cur.agent_id,
+    nextAgentId,
     nextSecret,
     nextBaseUrl,
     nextVerifyFile,
@@ -263,9 +329,9 @@ wecomRouter.put('/wecom/config', requireAuth, requireRoles('admin'), (req, res) 
     nextSyncDepts,
     notifyEnabled !== undefined ? (notifyEnabled ? 1 : 0) : cur.notify_enabled,
     remindFridayEnabled !== undefined ? (remindFridayEnabled ? 1 : 0) : cur.remind_friday_enabled,
-    remindFridayHour !== undefined ? Number(remindFridayHour) : cur.remind_friday_hour,
+    nextFridayHour,
     remindMonthendEnabled !== undefined ? (remindMonthendEnabled ? 1 : 0) : cur.remind_monthend_enabled,
-    remindMonthendHour !== undefined ? Number(remindMonthendHour) : cur.remind_monthend_hour,
+    nextMonthendHour,
     getLocalDateTimeStr()
   );
 
@@ -293,6 +359,7 @@ wecomRouter.post('/wecom/test-connection', requireAuth, requireRoles('admin'), a
 
     let cardMsg = 'AccessToken 获取成功（当前管理员尚未绑定企微账号，跳过测试卡片发送）';
     if (adminUser?.wecom_userid) {
+      const cfgNow = getWecomConfig();
       const r = await sendWecomTextCard({
         toUsers: [
           {
@@ -307,10 +374,15 @@ wecomRouter.post('/wecom/test-connection', requireAuth, requireRoles('admin'), a
         eventType: 'test_connection',
         bizKey: `test_${Date.now()}`,
         btntxt: '打开后台',
+        bypassEnabledCheck: true,
       });
+      const toggleHint =
+        cfgNow.enabled !== 1 || cfgNow.notify_enabled !== 1
+          ? '（提示：当前企微登录或消息推送总开关尚未打开，正式通知暂未启用）'
+          : '';
       cardMsg =
         r.sentCount > 0
-          ? `AccessToken 获取成功，并已向 ${adminUser.wecom_userid} 发送测试卡片`
+          ? `AccessToken 获取成功，并已向 ${adminUser.wecom_userid} 发送测试卡片${toggleHint}`
           : `AccessToken 获取成功，但测试卡片发送失败（请查看投递日志或检查可信 IP）`;
     }
     res.json({ ok: true, message: cardMsg });
@@ -368,12 +440,22 @@ wecomRouter.post(
         .all() as Record<string, any>[];
 
       const boundByWecom = new Map<string, Record<string, any>>();
+      const byUsernameLower = new Map<string, Record<string, any>>();
       for (const su of sysUsers) {
         if (su.wecom_userid) boundByWecom.set(String(su.wecom_userid).toLowerCase(), su);
+        if (su.username) byUsernameLower.set(String(su.username).toLowerCase(), su);
       }
 
+      const unBound = sysUsers.filter((u) => !u.wecom_userid && u.is_active === 1);
       const wxIdsLower = new Set(wxUsers.map((w) => w.userid.toLowerCase()));
-      const autoBindable: any[] = [];
+      const autoCandidates: {
+        userid: string;
+        wxName: string;
+        department: number[];
+        matched: Record<string, any>;
+        matchBy: string;
+      }[] = [];
+      const matchCountByUserId = new Map<number, number>();
       const pendingImport: any[] = [];
       let alreadyBoundCount = 0;
 
@@ -383,8 +465,6 @@ wecomRouter.post(
           alreadyBoundCount += 1;
           continue;
         }
-        // 自动匹配未绑定的已有账号：优先工号/用户名精确匹配，其次姓名唯一匹配
-        const unBound = sysUsers.filter((u) => !u.wecom_userid && u.is_active === 1);
         const byCodeOrUser = unBound.find(
           (u) =>
             String(u.username || '').toLowerCase() === lowId ||
@@ -396,26 +476,77 @@ wecomRouter.post(
             : [];
         const matched = byCodeOrUser || (byExactName.length === 1 ? byExactName[0] : null);
         if (matched) {
-          autoBindable.push({
+          const mid = Number(matched.id);
+          matchCountByUserId.set(mid, (matchCountByUserId.get(mid) || 0) + 1);
+          autoCandidates.push({
             userid: wx.userid,
             wxName: wx.name,
-            userId: matched.id,
-            username: matched.username,
-            displayName: matched.display_name,
-            role: matched.role,
+            department: wx.department,
+            matched,
             matchBy: byCodeOrUser ? '工号/账号匹配' : '姓名精确匹配',
           });
         } else {
+          const existingSameUser = byUsernameLower.get(lowId);
+          let conflictHint = '';
+          if (existingSameUser) {
+            conflictHint =
+              existingSameUser.is_active !== 1
+                ? `系统已存在同名已停用账号 ${existingSameUser.username}，请先在「账号与 RBAC」启用或绑定`
+                : `系统同名账号 ${existingSameUser.username} 已绑定其他企微 (${existingSameUser.wecom_userid || '-'})`;
+          }
           pendingImport.push({
             userid: wx.userid,
             wxName: wx.name,
             department: wx.department,
+            conflictHint,
           });
         }
       }
 
+      const autoBindable: any[] = [];
+      for (const c of autoCandidates) {
+        const mid = Number(c.matched.id);
+        if ((matchCountByUserId.get(mid) || 0) > 1) {
+          pendingImport.push({
+            userid: c.userid,
+            wxName: c.wxName,
+            department: c.department,
+            conflictHint: `多位企微成员同名匹配系统账号「${c.matched.display_name} (${c.matched.username})」，请人工核对`,
+          });
+        } else {
+          autoBindable.push({
+            userid: c.userid,
+            wxName: c.wxName,
+            userId: c.matched.id,
+            username: c.matched.username,
+            displayName: c.matched.display_name,
+            role: c.matched.role,
+            matchBy: c.matchBy,
+          });
+        }
+      }
+
+      const cfgNow = getWecomConfig();
+      let savedDepts: number[] = [];
+      try {
+        const parsed = JSON.parse(cfgNow.sync_dept_ids || '[]');
+        if (Array.isArray(parsed)) savedDepts = parsed.map(Number).filter((n) => n > 0);
+      } catch {
+        savedDepts = [];
+      }
+      const reqDeptSet = new Set(deptIds);
+      const isPartialScope =
+        !reqDeptSet.has(1) &&
+        (savedDepts.length === 0 || savedDepts.some((sd) => !reqDeptSet.has(sd)) || deptIds.length > 0);
+
       const possiblyResigned = sysUsers
-        .filter((u) => u.is_active === 1 && u.wecom_userid && !wxIdsLower.has(String(u.wecom_userid).toLowerCase()))
+        .filter(
+          (u) =>
+            u.is_active === 1 &&
+            u.role !== 'admin' &&
+            u.wecom_userid &&
+            !wxIdsLower.has(String(u.wecom_userid).toLowerCase())
+        )
         .map((u) => ({
           userId: u.id,
           username: u.username,
@@ -430,6 +561,7 @@ wecomRouter.post(
         autoBindable,
         pendingImport,
         possiblyResigned,
+        isPartialScope,
       });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || '预览通讯录差异失败' });
@@ -448,6 +580,7 @@ wecomRouter.post(
     let boundCount = 0;
     let importedCount = 0;
     let deactivatedCount = 0;
+    const skipped: { userid: string; name: string; reason: string }[] = [];
 
     db.exec('BEGIN');
     try {
@@ -482,24 +615,62 @@ wecomRouter.post(
         const role = (['admin', 'dispatcher', 'pm', 'hr', 'engineer'].includes(imp.role)
           ? imp.role
           : 'engineer') as UserRole;
+        const willCreateEngineer = role === 'engineer' || imp.createEngineer === true;
         const jobRole = String(imp.jobRole || '机械').trim();
-        const expLevel = normalizeExpLevel(imp.expLevel) || '工程师';
+        if (willCreateEngineer && !(JOB_ROLES as readonly string[]).includes(jobRole)) {
+          throw new Error(`新成员 ${name} 的主岗位「${jobRole}」不在合法岗位列表中`);
+        }
+        const expLevel =
+          imp.expLevel !== undefined && String(imp.expLevel).trim() !== ''
+            ? normalizeExpLevel(imp.expLevel)
+            : '工程师';
+        if (willCreateEngineer && !expLevel) {
+          throw new Error(`新成员 ${name} 的经验等级「${imp.expLevel}」无效`);
+        }
         const resourceType = imp.resourceType === 'CORE' ? 'CORE' : 'FLOAT';
         const homeBusiness = resourceType === 'CORE' ? String(imp.homeBusiness || '').trim() : '';
         if (!uid || !name) continue;
-        if (resourceType === 'CORE' && !homeBusiness) {
+        if (willCreateEngineer && resourceType === 'CORE' && !homeBusiness) {
           throw new Error(`新成员 ${name} 为 CORE 资源，必须填写归属业务线`);
+        }
+        if (
+          imp.standardRate !== undefined &&
+          imp.standardRate !== null &&
+          String(imp.standardRate).trim() !== ''
+        ) {
+          const parsedRate = Number(imp.standardRate);
+          if (!Number.isFinite(parsedRate) || parsedRate <= 0) {
+            throw new Error(`新成员 ${name} 的标准单价必须为大于 0 的有效数字`);
+          }
         }
 
         const dupUser = db
-          .prepare(`SELECT id FROM users WHERE LOWER(username) = LOWER(?) OR LOWER(wecom_userid) = LOWER(?)`)
-          .get(uid, uid);
-        if (dupUser) continue;
+          .prepare(
+            `SELECT id, username, is_active, wecom_userid FROM users
+             WHERE LOWER(username) = LOWER(?) OR LOWER(wecom_userid) = LOWER(?)`
+          )
+          .get(uid, uid) as
+          | { id: number; username: string; is_active: number; wecom_userid: string | null }
+          | undefined;
+        if (dupUser) {
+          const reason =
+            dupUser.is_active !== 1
+              ? `系统已存在同名已停用账号 ${dupUser.username}，请在「账号与 RBAC」重新启用并绑定`
+              : `账号 ${dupUser.username} 或企微 ${uid} 已存在`;
+          skipped.push({ userid: uid, name, reason });
+          continue;
+        }
 
-        const bench = getLevelBenchmark(expLevel);
-        const rate = Number(imp.standardRate) > 0 ? Number(imp.standardRate) : bench.benchmarkRate;
+        const finalExpLevel = expLevel || '工程师';
+        const bench = getLevelBenchmark(finalExpLevel);
+        const rate =
+          imp.standardRate !== undefined &&
+          imp.standardRate !== null &&
+          String(imp.standardRate).trim() !== ''
+            ? Number(imp.standardRate)
+            : bench.benchmarkRate;
         let engineerId: number | null = null;
-        if (role === 'engineer' || imp.createEngineer === true) {
+        if (willCreateEngineer) {
           const engCode = nextCode('ENG', 'engineers', 'engineer_code');
           const er = db
             .prepare(
@@ -507,16 +678,24 @@ wecomRouter.post(
                 (engineer_code, name, job_role, exp_level, resource_type, home_business, standard_rate, status, hire_date, notes)
                VALUES (?, ?, ?, ?, ?, ?, ?, '在岗', ?, '企微通讯录同步建档')`
             )
-            .run(engCode, name, jobRole, expLevel, resourceType, homeBusiness, rate, todayStr);
+            .run(engCode, name, jobRole, finalExpLevel, resourceType, homeBusiness, rate, todayStr);
           engineerId = Number(er.lastInsertRowid);
         }
+
+        const customInitPwd = String(imp.initialPassword || '').trim();
+        const rawPassword =
+          customInitPwd.length >= 6
+            ? customInitPwd
+            : role === 'engineer'
+            ? 'Erp@2026'
+            : crypto.randomBytes(16).toString('base64url');
 
         db.prepare(
           `INSERT INTO users (username, password_hash, display_name, role, engineer_id, department, is_active, wecom_userid, wecom_bound_at)
            VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`
         ).run(
           uid.toLowerCase(),
-          hashPassword('Erp@2026'),
+          hashPassword(rawPassword),
           name,
           role,
           engineerId,
@@ -554,13 +733,15 @@ wecomRouter.post(
         module: '企业微信集成',
         action: '执行通讯录同步',
         targetCode: 'WECOM_SYNC',
-        detail: `绑定已有账号 ${boundCount} 人，新导入建档 ${importedCount} 人，停用离职账号 ${deactivatedCount} 人`,
+        detail: `绑定已有账号 ${boundCount} 人，新导入建档 ${importedCount} 人，停用离职账号 ${deactivatedCount} 人${
+          skipped.length > 0 ? `，跳过 ${skipped.length} 人` : ''
+        }`,
         operatorName: req.user!.displayName,
         operatorRole: req.user!.role,
       });
 
       db.exec('COMMIT');
-      res.json({ ok: true, boundCount, importedCount, deactivatedCount });
+      res.json({ ok: true, boundCount, importedCount, deactivatedCount, skipped });
     } catch (err: any) {
       try {
         db.exec('ROLLBACK');

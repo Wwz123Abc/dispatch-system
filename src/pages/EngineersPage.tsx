@@ -55,16 +55,36 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
 
   const canCreate = user.role !== 'engineer';
   const canEdit = user.role === 'admin' || user.role === 'dispatcher' || user.role === 'hr';
+  const [benchmarkMap, setBenchmarkMap] = useState<Record<string, number>>({
+    助理工程师: DEFAULT_LEVEL_CONFIG.助理工程师.benchmarkRate,
+    工程师: DEFAULT_LEVEL_CONFIG.工程师.benchmarkRate,
+    高级工程师: DEFAULT_LEVEL_CONFIG.高级工程师.benchmarkRate,
+    资深工程师: DEFAULT_LEVEL_CONFIG.资深工程师.benchmarkRate,
+  });
 
   const load = async () => {
     setLoading(true);
     try {
-      const [res, blRes] = await Promise.all([
+      const [res, blRes, bmRes] = await Promise.all([
         apiFetch('/api/engineers'),
         apiFetch('/api/business-lines?activeOnly=1'),
+        canCreate ? apiFetch('/api/benchmarks').catch(() => ({ benchmarks: [] })) : Promise.resolve({ benchmarks: [] }),
       ]);
       setEngineers(res.engineers || []);
       setBusinessLines(blRes.businessLines || []);
+      const bms = bmRes.benchmarks || [];
+      if (bms.length > 0) {
+        const nextBm: Record<string, number> = {
+          助理工程师: DEFAULT_LEVEL_CONFIG.助理工程师.benchmarkRate,
+          工程师: DEFAULT_LEVEL_CONFIG.工程师.benchmarkRate,
+          高级工程师: DEFAULT_LEVEL_CONFIG.高级工程师.benchmarkRate,
+          资深工程师: DEFAULT_LEVEL_CONFIG.资深工程师.benchmarkRate,
+        };
+        for (const b of bms) {
+          if (Number(b.benchmark_rate) > 0) nextBm[b.exp_level] = Number(b.benchmark_rate);
+        }
+        setBenchmarkMap(nextBm);
+      }
       if (user.role === 'engineer' && user.engineerId) {
         const dRes = await apiFetch(`/api/engineers/${user.engineerId}/dossier`);
         setDossier(dRes);
@@ -90,7 +110,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
       homeBusiness: '',
       coreWarningThreshold: 0.3,
       skillTags: [],
-      standardRate: DEFAULT_LEVEL_CONFIG['工程师'].benchmarkRate,
+      standardRate: benchmarkMap['工程师'] ?? DEFAULT_LEVEL_CONFIG['工程师'].benchmarkRate,
       status: '在岗',
       hireDate: getLocalDateStr(),
       contact: '',
@@ -695,7 +715,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                       setForm({
                         ...form,
                         expLevel: lvl,
-                        standardRate: DEFAULT_LEVEL_CONFIG[lvl].benchmarkRate,
+                        standardRate: benchmarkMap[lvl] ?? DEFAULT_LEVEL_CONFIG[lvl].benchmarkRate,
                       });
                     }}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg"

@@ -38,11 +38,12 @@ async function run() {
     );
   }
 
-  const [{ createApp }, { seedDatabase }, { db, initSchema }, { pruneExpiredBackups }] = await Promise.all([
+  const [{ createApp }, { seedDatabase }, { db, initSchema }, { pruneExpiredBackups }, { calcStandardRate }] = await Promise.all([
     import('./index.js'),
     import('./seed.js'),
     import('./db.js'),
     import('./backup.js'),
+    import('../src/shared/domain.js'),
   ]);
 
   seedDatabase(true);
@@ -4853,22 +4854,29 @@ async function run() {
     assert.equal(customProjRes.status, 201);
     const v222ProjId = customProjRes.data.id;
 
-    const bmRates = Object.fromEntries(
-      (db.prepare(`SELECT exp_level, benchmark_rate FROM level_benchmarks`).all() as any[]).map((r) => [
-        r.exp_level,
-        Number(r.benchmark_rate),
-      ])
+    const bmRows = db.prepare(`SELECT exp_level, benchmark_rate, target_utilization FROM level_benchmarks`).all() as any[];
+    const bmRawRates = Object.fromEntries(bmRows.map((r) => [r.exp_level, Number(r.benchmark_rate)]));
+    const bmStdRates = Object.fromEntries(
+      bmRows.map((r) => [r.exp_level, calcStandardRate(Number(r.benchmark_rate), Number(r.target_utilization))])
     );
-    const eng5Row = db.prepare(`SELECT standard_rate FROM engineers WHERE id = 5`).get() as any;
+    const bmUtils = Object.fromEntries(bmRows.map((r) => [r.exp_level, Number(r.target_utilization)]));
+    const eng5Row = db.prepare(`SELECT standard_rate, exp_level FROM engineers WHERE id = 5`).get() as any;
     const p222Init = await req(`/api/projects/${v222ProjId}`, {}, pmToken);
     assert.equal(p222Init.status, 200);
     const expectedBudget = Math.round(
-      80 * bmRates['工程师'] + 60 * bmRates['高级工程师'] + 40 * bmRates['助理工程师']
+      80 * bmStdRates['工程师'] + 60 * bmStdRates['高级工程师'] + 40 * bmStdRates['助理工程师']
     );
-    assert.equal(p222Init.data.staffingSummary.budget_labor_cost, expectedBudget, '立项预算人力成本应与当前基准单价汇总一致');
+    assert.equal(p222Init.data.staffingSummary.budget_labor_cost, expectedBudget, '立项预算人力成本应与当前标准单价汇总一致');
     const leadMem = p222Init.data.members.find((m: any) => m.engineer_id === 5);
     assert.equal(leadMem.match_status, '完全匹配', '主责工程师应自动匹配机械-工程师槽位');
-    assert.equal(leadMem.cost_diff, Math.round((Number(eng5Row.standard_rate) - bmRates['工程师']) * 80));
+    const leadEffStdRate = calcStandardRate(
+      Number(eng5Row.standard_rate),
+      bmUtils[eng5Row.exp_level] ?? 0.8
+    );
+    assert.equal(
+      leadMem.cost_diff,
+      Math.round(leadEffStdRate * 80) - Math.round(bmStdRates['工程师'] * 80)
+    );
 
     const elecHighDem = p222Init.data.demands.find((d: any) => d.job_role === '电气' && d.exp_level === '高级工程师');
     const mechLowDem = p222Init.data.demands.find((d: any) => d.job_role === '机械' && d.exp_level === '助理工程师');
@@ -4941,21 +4949,36 @@ async function run() {
     if (crossCandidate.job_role !== '电气') {
       assert.equal(memCross.match_status, '跨岗');
     }
+    const crossEffRate = calcStandardRate(
+      Number(crossCandidate.standard_rate),
+      bmUtils[crossCandidate.exp_level] ?? 0.8
+    );
     assert.equal(
       memCross.cost_diff,
-      Math.round((Number(crossCandidate.standard_rate) - bmRates['高级工程师']) * 60),
-      '关联槽位成员成本差异应按实际单价与槽位基准单价差计算'
+      Math.round(crossEffRate * 60) - Math.round(bmStdRates['高级工程师'] * 60),
+      '关联槽位成员成本差异应按折算标准单价与槽位标准单价差计算'
     );
 
     const memSlot = p222After.data.members.find((m: any) => m.engineer_id === slotCandidate.id);
     if (slotCandidate.job_role === '机械' && ['工程师', '高级工程师', '资深工程师'].includes(slotCandidate.exp_level)) {
       assert.equal(memSlot.match_status, '高配');
     }
-    assert.equal(memSlot.cost_diff, Math.round((Number(slotCandidate.standard_rate) - bmRates['助理工程师']) * 40));
+    const slotEffRate = calcStandardRate(
+      Number(slotCandidate.standard_rate),
+      bmUtils[slotCandidate.exp_level] ?? 0.8
+    );
+    assert.equal(
+      memSlot.cost_diff,
+      Math.round(slotEffRate * 40) - Math.round(bmStdRates['助理工程师'] * 40)
+    );
 
     const memUnplanned = p222After.data.members.find((m: any) => m.engineer_id === unplannedCandidate.id);
     assert.equal(memUnplanned.match_status, '计划外');
-    assert.equal(memUnplanned.cost_diff, Math.round(Number(unplannedCandidate.standard_rate) * 20));
+    const unplannedEffRate = calcStandardRate(
+      Number(unplannedCandidate.standard_rate),
+      bmUtils[unplannedCandidate.exp_level] ?? 0.8
+    );
+    assert.equal(memUnplanned.cost_diff, Math.round(unplannedEffRate * 20));
 
     // 脱敏校验：在组工程师（周浩然 engToken）查看 /api/projects/:id 严禁返回任何成本与单价字段
     const engView222 = await req(`/api/projects/${v222ProjId}`, {}, engToken);
@@ -4983,7 +5006,7 @@ async function run() {
     assert.equal(newLevelEng.status, 201);
     const createdEngRow = db.prepare(`SELECT exp_level, standard_rate FROM engineers WHERE id = ?`).get(newLevelEng.data.id) as any;
     assert.equal(createdEngRow.exp_level, '资深工程师');
-    assert.equal(createdEngRow.standard_rate, bmRates['资深工程师']);
+    assert.equal(createdEngRow.standard_rate, bmRawRates['资深工程师']);
 
     console.log('28. [v2.3.0] 测试企业微信集成（域名校验托管、密钥脱敏、白名单扫码/免登、state 防重放、RBAC）...');
     const nonAdminCfg = await req('/api/wecom/config', {}, pmToken);
@@ -5207,7 +5230,238 @@ async function run() {
     const afterUpd = await req(`/api/projects/${allocProj.data.id}`, {}, pmToken);
     assert.equal(afterUpd.data.stages[0].planned_hours, 40, '调整阶段工时占比后阶段计划工时应同步重算为 40h');
 
-    console.log('✅ 全部 29 项严格需求审查修复与 v2.3.1 全面回归测试 100% 通过！');
+    // 30. [v2.3.2] 测试全部 P1/P2 审查缺陷修复
+    console.log('30. [v2.3.2] 测试全部 P1/P2 审查缺陷修复...');
+    // 30a. 超编 estimatedHours=0 不被覆写、unplanned_headcount & projected_cost 对账、多人槽位无1元尾差、显式全周期不误映射
+    const p30Res = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'P1P2超编与尾差验证项目',
+          customerBusiness: '汽车电子装配',
+          projectCategory: '技术研发类',
+          templateCategory: '自定义',
+          planStartDate: '2026-12-01',
+          planD3Date: '2026-12-31',
+          leadEngineerId: 3,
+          demands: [
+            { jobRole: '机械', expLevel: '工程师', demandHeadcount: 3, demandHours: 100 },
+          ],
+        }),
+      },
+      pmToken
+    );
+    assert.equal(p30Res.status, 201);
+    const p30Id = p30Res.data.id;
+
+    // 非法 expLevel 必须被 400 拦截
+    const badDem = await req(
+      `/api/projects/${p30Id}/demands`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ jobRole: '电气', expLevel: '非法职级X', demandHeadcount: 1, demandHours: 40 }),
+      },
+      pmToken
+    );
+    assert.equal(badDem.status, 400, '非法经验等级必须被 400 拦截');
+
+    // 显式 stageName: '全周期' 必须保持为 '全周期'
+    const fullCycleDem = await req(
+      `/api/projects/${p30Id}/demands`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ stageName: '全周期', jobRole: '电气', expLevel: '工程师', demandHeadcount: 1, demandHours: 40 }),
+      },
+      pmToken
+    );
+    assert.equal(fullCycleDem.status, 201);
+    const demCheckRow = db
+      .prepare(`SELECT stage_name FROM project_role_demands WHERE id = ?`)
+      .get(fullCycleDem.data.id) as { stage_name: string };
+    assert.equal(demCheckRow.stage_name, '全周期', '显式全周期需求不得误映射到第1阶段');
+
+    // 为 1人槽位（电气·工程师）加入 1 名在编 + 1 名超编（estimatedHours: 0）
+    const floatEngs = db
+      .prepare(`SELECT id FROM engineers WHERE resource_type = 'FLOAT' AND id != 3 LIMIT 2`)
+      .all() as { id: number }[];
+    assert.ok(floatEngs.length >= 2, '需要至少 2 位 FLOAT 工程师验证超编槽位');
+    const inQuotaRes = await req(
+      `/api/projects/${p30Id}/members`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: floatEngs[0].id,
+          memberRole: '协助工程师',
+          assignedJobRole: '电气',
+          demandId: fullCycleDem.data.id,
+        }),
+      },
+      pmToken
+    );
+    assert.equal(inQuotaRes.status, 201);
+    const overQuotaRes = await req(
+      `/api/projects/${p30Id}/members`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: floatEngs[1].id,
+          memberRole: '协助工程师',
+          assignedJobRole: '电气',
+          demandId: fullCycleDem.data.id,
+          estimatedHours: 0,
+        }),
+      },
+      pmToken
+    );
+    assert.equal(overQuotaRes.status, 201);
+    const p30Detail = await req(`/api/projects/${p30Id}`, {}, pmToken);
+    assert.equal(p30Detail.status, 200);
+    const overQuotaMem = p30Detail.data.members.find(
+      (m: any) => Number(m.engineer_id) === floatEngs[1].id && m.match_status === '超编'
+    );
+    assert.ok(overQuotaMem, '第 2 名成员应标记为超编');
+    assert.equal(overQuotaMem.slot_hours, 0, '超编成员 estimatedHours=0 不得被 || 覆写');
+    assert.equal(overQuotaMem.member_estimated_cost, 0);
+    assert.ok(p30Detail.data.staffingSummary.unplanned_headcount >= 1, '超编人数应计入 unplanned_headcount');
+    const anyEng2 = floatEngs[1];
+
+    // 30b. PM 带 dispatchId 提交非项目工时必须返回 403
+    const someDisp = db
+      .prepare(
+        `SELECT d.id FROM dispatches d JOIN projects p ON p.id = d.project_id
+         WHERE p.pm_user_id = (SELECT id FROM users WHERE username = 'pm_chen') LIMIT 1`
+      )
+      .get() as { id: number } | undefined;
+    if (someDisp) {
+      const pmBypass = await req(
+        '/api/timesheets',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            engineerId: anyEng2.id,
+            dispatchId: someDisp.id,
+            workCategory: '培训',
+            workDate: '2026-12-15',
+            hours: 2,
+            workContent: '尝试绕过非项目代报校验',
+          }),
+        },
+        pmToken
+      );
+      assert.equal(pmBypass.status, 403, 'PM 附带 dispatchId 代报非项目工时必须被 403 拦截');
+    }
+
+    // 30c. GET /api/dingtalk/reconcile 对 dispatcher 必须返回 403
+    const dtDisp = await req('/api/dingtalk/reconcile?monthCode=2026-12', {}, dispToken);
+    assert.equal(dtDisp.status, 403, '调度岗不可访问钉钉考勤核对明细');
+
+    // 30d. 考勤 CSV 非法月份与未锁快照禁止 new_version
+    const badCsvMonth = await req(
+      '/api/attendance-snapshots/import-csv',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          monthCode: '',
+          csvText: '编号,姓名,月份,应出勤,实际出勤,请假,来源\nENG-0001,林致远,2026-99,160,160,0,测试\n',
+        }),
+      },
+      hrToken
+    );
+    assert.equal(badCsvMonth.status, 200);
+    assert.ok(badCsvMonth.data.errors.length >= 1, '非法月份 2026-99 必须记录行错误并拒绝导入');
+    const unlockedSnap = db
+      .prepare(`SELECT id FROM attendance_snapshots WHERE is_settled = 0 AND is_latest = 1 LIMIT 1`)
+      .get() as { id: number } | undefined;
+    if (unlockedSnap) {
+      const keepUnlockedVer = await req(
+        `/api/attendance-snapshots/${unlockedSnap.id}/unlock-rerun`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ mode: 'new_version', correctionReason: '测试未锁定保留状态' }),
+        },
+        adminToken
+      );
+      assert.equal(keepUnlockedVer.status, 200);
+      const latestSnap = db
+        .prepare(`SELECT is_settled FROM attendance_snapshots WHERE id = (SELECT MAX(id) FROM attendance_snapshots)`)
+        .get() as { is_settled: number };
+      assert.equal(latestSnap.is_settled, 0, '未锁定快照生成更正版时不得绕过锁月直接变为 is_settled=1');
+    }
+
+    // 30e. 登录用户名大小写不敏感 + 企微配置/导入严格校验 + 特权账号随机密码
+    const upperLogin = await req('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username: 'ADMIN', password: 'Erp@2026' }),
+    });
+    assert.equal(upperLogin.status, 200, '登录用户名应大小写不敏感');
+
+    const badWxUrl = await req(
+      '/api/wecom/config',
+      { method: 'PUT', body: JSON.stringify({ baseUrl: 'dispatch.colibri.com.cn:15081' }) },
+      adminToken
+    );
+    assert.equal(badWxUrl.status, 400, '缺少协议的 baseUrl 必须被 400 拦截');
+
+    const badWxRate = await req(
+      '/api/wecom/sync/apply',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          imports: [{ userid: 'wx_inf_rate', name: '测试无限单价', role: 'engineer', standardRate: 'Infinity' }],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(badWxRate.status, 400, 'Infinity standardRate 必须被 400 拦截');
+
+    const privImp = await req(
+      '/api/wecom/sync/apply',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          imports: [{ userid: 'wx_pm_rand', name: '企微新PM', role: 'pm' }],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(privImp.status, 200);
+    assert.equal(privImp.data.importedCount, 1);
+    const privPwdLogin = await req('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username: 'wx_pm_rand', password: 'Erp@2026' }),
+    });
+    assert.equal(privPwdLogin.status, 401, '企微导入的非工程师特权账号不得使用固定密码 Erp@2026');
+
+    const dupImp = await req(
+      '/api/wecom/sync/apply',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          imports: [{ userid: 'wx_pm_rand', name: '企微新PM', role: 'pm' }],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(dupImp.status, 200);
+    assert.equal(dupImp.data.importedCount, 0);
+    assert.equal(dupImp.data.skipped.length, 1, '重复导入已存在账号应返回 skipped 说明');
+
+    // 30f. /api/benchmarks 返回标准单价 (等级工价 ÷ 利用率基准)，工程师角色严格脱敏
+    const admBench = await req('/api/benchmarks', {}, adminToken);
+    assert.equal(admBench.status, 200);
+    for (const b of admBench.data.benchmarks) {
+      assert.equal(
+        b.standard_rate,
+        calcStandardRate(Number(b.benchmark_rate), Number(b.target_utilization)),
+        '管理员端标准单价必须等于 等级工价 ÷ 利用率基准'
+      );
+    }
+    const engBench2 = await req('/api/benchmarks', {}, engToken);
+    assert.equal(engBench2.status, 200);
+    assert.equal(engBench2.data.benchmarks[0].standard_rate, undefined, '工程师不可获取标准单价 standard_rate');
+
+    console.log('✅ 全部 30 项严格需求审查修复与 v2.3.2 全面回归测试 100% 通过！');
   } finally {
     server.close();
     try {

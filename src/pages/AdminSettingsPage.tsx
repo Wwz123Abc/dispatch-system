@@ -9,6 +9,7 @@ import {
   PROJECT_CATEGORIES,
   JOB_ROLES,
   EXP_LEVELS,
+  calcStandardRate,
   getLocalDateStr,
   type UserRole,
 } from '../shared/domain';
@@ -37,6 +38,7 @@ export const AdminSettingsPage: React.FC = () => {
   const [wecomLogs, setWecomLogs] = useState<any[]>([]);
   const [wecomDepts, setWecomDepts] = useState<any[]>([]);
   const [wecomPreview, setWecomPreview] = useState<any>(null);
+  const [resignedCheckedIds, setResignedCheckedIds] = useState<number[]>([]);
   const [wecomBusy, setWecomBusy] = useState(false);
   const [users, setUsers] = useState<any[]>([]);
   const [engineers, setEngineers] = useState<any[]>([]);
@@ -106,8 +108,19 @@ export const AdminSettingsPage: React.FC = () => {
     if (Array.isArray(lRes.modules)) setLogModules(lRes.modules);
   };
 
+  const loadWecomConfig = async () => {
+    const wxRes = await apiFetch('/api/wecom/config').catch(() => ({ config: null }));
+    if (wxRes?.config) {
+      setWecomForm((prev) => ({
+        ...prev,
+        ...wxRes.config,
+        appSecret: '',
+      }));
+    }
+  };
+
   const load = async () => {
-    const [uRes, eRes, bRes, tRes, tsRes, lRes, blRes, stRes, bkRes, wxRes, wxLogRes] = await Promise.all([
+    const [uRes, eRes, bRes, tRes, tsRes, lRes, blRes, stRes, bkRes, wxLogRes] = await Promise.all([
       apiFetch('/api/users'),
       apiFetch('/api/engineers?scope=basic'),
       apiFetch('/api/benchmarks'),
@@ -117,16 +130,8 @@ export const AdminSettingsPage: React.FC = () => {
       apiFetch('/api/business-lines'),
       apiFetch('/api/stage-templates'),
       apiFetch('/api/admin/backups'),
-      apiFetch('/api/wecom/config').catch(() => ({ config: null })),
       apiFetch('/api/wecom/notify-logs?limit=30').catch(() => ({ logs: [] })),
     ]);
-    if (wxRes?.config) {
-      setWecomForm((prev) => ({
-        ...prev,
-        ...wxRes.config,
-        appSecret: '',
-      }));
-    }
     setWecomLogs(wxLogRes?.logs || []);
     setBackups(bkRes.backups || []);
     setBackupConfig(bkRes.config || null);
@@ -324,7 +329,8 @@ export const AdminSettingsPage: React.FC = () => {
   };
 
   useEffect(() => {
-    load();
+    void loadWecomConfig();
+    void load();
   }, []);
 
   const handleCreateUser = async (e: React.FormEvent) => {
@@ -605,40 +611,48 @@ export const AdminSettingsPage: React.FC = () => {
       )}
 
       {tab === 'benchmarks' && (
-        <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4 max-w-2xl">
+        <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4 max-w-3xl">
           <div className="space-y-2.5">
-            {benchmarks.map((b, idx) => (
-              <div key={b.exp_level} className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-4 items-center text-sm">
-                <span className="font-semibold text-slate-800">{b.exp_level}工程师</span>
-                <div>
-                  <label className="block text-[11px] text-slate-500">基准参考工价(元/h)</label>
-                  <input
-                    type="number"
-                    value={b.benchmark_rate}
-                    onChange={(e) => {
-                      const next = [...benchmarks];
-                      next[idx] = { ...b, benchmark_rate: Number(e.target.value) };
-                      setBenchmarks(next);
-                    }}
-                    className="w-full px-3 py-1.5 border border-slate-300 rounded-lg"
-                  />
+            {benchmarks.map((b, idx) => {
+              const stdRate = calcStandardRate(b.benchmark_rate, b.target_utilization);
+              return (
+                <div key={b.exp_level} className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 sm:gap-4 items-center text-sm">
+                  <span className="font-semibold text-slate-800">{b.exp_level}</span>
+                  <div>
+                    <label className="block text-[11px] text-slate-500">等级工价(元/h)</label>
+                    <input
+                      type="number"
+                      value={b.benchmark_rate}
+                      onChange={(e) => {
+                        const next = [...benchmarks];
+                        next[idx] = { ...b, benchmark_rate: Number(e.target.value) };
+                        setBenchmarks(next);
+                      }}
+                      className="w-full px-3 py-1.5 border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500">利用率基准(0~1)</label>
+                    <input
+                      type="number"
+                      step="0.05"
+                      value={b.target_utilization}
+                      onChange={(e) => {
+                        const next = [...benchmarks];
+                        next[idx] = { ...b, target_utilization: Number(e.target.value) };
+                        setBenchmarks(next);
+                      }}
+                      className="w-full px-3 py-1.5 border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5">
+                    <div className="text-[11px] text-slate-500">标准单价(元/h)</div>
+                    <div className="font-semibold text-indigo-700 tabular-nums">¥{stdRate}/h</div>
+                    <div className="text-[10px] text-slate-400">= 等级工价 ÷ 利用率基准</div>
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-[11px] text-slate-500">目标利用率(0~1)</label>
-                  <input
-                    type="number"
-                    step="0.05"
-                    value={b.target_utilization}
-                    onChange={(e) => {
-                      const next = [...benchmarks];
-                      next[idx] = { ...b, target_utilization: Number(e.target.value) };
-                      setBenchmarks(next);
-                    }}
-                    className="w-full px-3 py-1.5 border border-slate-300 rounded-lg"
-                  />
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
           <button
             onClick={handleSaveBenchmarks}
@@ -1510,7 +1524,7 @@ export const AdminSettingsPage: React.FC = () => {
                         method: 'PUT',
                         body: JSON.stringify(wecomForm),
                       });
-                      await load();
+                      await Promise.all([loadWecomConfig(), load()]);
                       setMsg('企业微信配置已保存');
                     } catch (err: any) {
                       setMsg(err?.message || '保存失败');
@@ -1614,6 +1628,7 @@ export const AdminSettingsPage: React.FC = () => {
                         body: JSON.stringify({ deptIds: wecomForm.syncDeptIds }),
                       });
                       setWecomPreview(r);
+                      setResignedCheckedIds([]);
                     } catch (err: any) {
                       setMsg(err?.message || '预览同步差异失败');
                     } finally {
@@ -1681,16 +1696,26 @@ export const AdminSettingsPage: React.FC = () => {
                       </span>
                       <button
                         type="button"
+                        disabled={wecomBusy}
                         onClick={async () => {
-                          const r = await apiFetch<{ boundCount: number }>('/api/wecom/sync/apply', {
-                            method: 'POST',
-                            body: JSON.stringify({ bindings: wecomPreview.autoBindable }),
-                          });
-                          setMsg(`已自动绑定 ${r.boundCount} 名已有系统账号`);
-                          setWecomPreview(null);
-                          await load();
+                          setMsg('');
+                          setWecomBusy(true);
+                          try {
+                            const r = await apiFetch<{ boundCount: number }>('/api/wecom/sync/apply', {
+                              method: 'POST',
+                              body: JSON.stringify({ bindings: wecomPreview.autoBindable }),
+                            });
+                            setMsg(`已自动绑定 ${r.boundCount} 名已有系统账号`);
+                            setWecomPreview(null);
+                            setResignedCheckedIds([]);
+                            await load();
+                          } catch (err: any) {
+                            setMsg(err?.message || '自动绑定失败');
+                          } finally {
+                            setWecomBusy(false);
+                          }
                         }}
-                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg cursor-pointer"
+                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-300 text-white rounded-lg cursor-pointer"
                       >
                         一键绑定这 {wecomPreview.autoBindable.length} 个已有账号
                       </button>
@@ -1718,23 +1743,40 @@ export const AdminSettingsPage: React.FC = () => {
                     onImport={async (items) => {
                       setWecomBusy(true);
                       try {
-                        const r = await apiFetch<{ importedCount: number }>('/api/wecom/sync/apply', {
+                        const r = await apiFetch<{
+                          importedCount: number;
+                          skipped?: { userid: string; name: string; reason: string }[];
+                        }>('/api/wecom/sync/apply', {
                           method: 'POST',
                           body: JSON.stringify({ imports: items }),
                         });
+                        const skipHint =
+                          Array.isArray(r.skipped) && r.skipped.length > 0
+                            ? `；跳过 ${r.skipped.length} 人（${r.skipped
+                                .slice(0, 2)
+                                .map((s) => `${s.name}: ${s.reason}`)
+                                .join('；')}）`
+                            : '';
                         setMsg(
-                          `已成功导入建档并绑定企微 ${r.importedCount} 名成员（登录名=企微账号，初始密码 Erp@2026）`
+                          `已成功导入建档并绑定企微 ${r.importedCount} 名成员${skipHint}`
                         );
+                        await load();
                         if (wecomForm.syncDeptIds.length > 0) {
-                          const refreshed = await apiFetch('/api/wecom/sync/preview', {
-                            method: 'POST',
-                            body: JSON.stringify({ deptIds: wecomForm.syncDeptIds }),
-                          });
-                          setWecomPreview(refreshed);
+                          try {
+                            const refreshed = await apiFetch('/api/wecom/sync/preview', {
+                              method: 'POST',
+                              body: JSON.stringify({ deptIds: wecomForm.syncDeptIds }),
+                            });
+                            setWecomPreview(refreshed);
+                            setResignedCheckedIds([]);
+                          } catch {
+                            setWecomPreview(null);
+                            setResignedCheckedIds([]);
+                          }
                         } else {
                           setWecomPreview(null);
+                          setResignedCheckedIds([]);
                         }
-                        await load();
                       } finally {
                         setWecomBusy(false);
                       }
@@ -1744,37 +1786,111 @@ export const AdminSettingsPage: React.FC = () => {
 
                 {wecomPreview.possiblyResigned.length > 0 && (
                   <div className="bg-rose-50 rounded-md border border-rose-200 p-2.5 space-y-2 text-[11px] text-rose-700">
+                    {wecomPreview.isPartialScope && (
+                      <div className="px-2.5 py-1.5 rounded bg-amber-50 border border-amber-200 text-amber-800">
+                        提示：当前仅拉取部分部门，不在所选部门中的其他正常同事也会出现在此处，请核实确认后再勾选停用。
+                      </div>
+                    )}
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-medium">
-                        以下已绑定账号不在当前所选同步部门中（{wecomPreview.possiblyResigned.length} 人）：
+                        以下已绑定账号不在当前所选同步部门中（{wecomPreview.possiblyResigned.length} 人，已勾选 {resignedCheckedIds.length} 人）：
                       </span>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const r = await apiFetch<{ deactivatedCount: number }>('/api/wecom/sync/apply', {
-                            method: 'POST',
-                            body: JSON.stringify({
-                              deactivations: wecomPreview.possiblyResigned.map((x: any) => x.userId),
-                            }),
-                          });
-                          setMsg(`已停用 ${r.deactivatedCount} 个离职/移出账号`);
-                          setWecomPreview(null);
-                          await load();
-                        }}
-                        className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded cursor-pointer"
-                      >
-                        批量停用登录
-                      </button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setResignedCheckedIds(
+                              wecomPreview.possiblyResigned.map((x: any) => Number(x.userId))
+                            )
+                          }
+                          className="px-2 py-1 bg-white hover:bg-rose-100 text-rose-700 border border-rose-200 rounded cursor-pointer"
+                        >
+                          全选
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setResignedCheckedIds([])}
+                          className="px-2 py-1 bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 rounded cursor-pointer"
+                        >
+                          清空
+                        </button>
+                        <button
+                          type="button"
+                          disabled={wecomBusy || resignedCheckedIds.length === 0}
+                          onClick={() => {
+                            const selectedTargets = wecomPreview.possiblyResigned.filter((x: any) =>
+                              resignedCheckedIds.includes(Number(x.userId))
+                            );
+                            const namesPreview = selectedTargets
+                              .slice(0, 5)
+                              .map((x: any) => `${x.displayName}(${x.wecomUserid})`)
+                              .join('、');
+                            setDialogConfig({
+                              title: `确认停用 ${selectedTargets.length} 个登录账号？`,
+                              description: `将停用：${namesPreview}${selectedTargets.length > 5 ? ' 等' : ''}。停用后其登录会话将立即失效。`,
+                              confirmText: '确认停用',
+                              tone: 'rose',
+                              onConfirm: async () => {
+                                setWecomBusy(true);
+                                try {
+                                  const r = await apiFetch<{ deactivatedCount: number }>(
+                                    '/api/wecom/sync/apply',
+                                    {
+                                      method: 'POST',
+                                      body: JSON.stringify({
+                                        deactivations: resignedCheckedIds,
+                                      }),
+                                    }
+                                  );
+                                  setMsg(`已停用 ${r.deactivatedCount} 个离职/移出账号`);
+                                  setWecomPreview(null);
+                                  setResignedCheckedIds([]);
+                                  await load();
+                                } finally {
+                                  setWecomBusy(false);
+                                }
+                              },
+                            });
+                          }}
+                          className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 disabled:bg-rose-300 text-white rounded cursor-pointer"
+                        >
+                          停用已勾选的 {resignedCheckedIds.length} 个账号
+                        </button>
+                      </div>
                     </div>
                     <div className="max-h-44 overflow-y-auto flex flex-wrap gap-1.5">
-                      {wecomPreview.possiblyResigned.map((x: any) => (
-                        <span
-                          key={x.userId}
-                          className="px-2 py-0.5 rounded bg-white text-rose-700 border border-rose-200"
-                        >
-                          {x.displayName} ({x.wecomUserid})
-                        </span>
-                      ))}
+                      {wecomPreview.possiblyResigned.map((x: any) => {
+                        const uid = Number(x.userId);
+                        const checked = resignedCheckedIds.includes(uid);
+                        return (
+                          <label
+                            key={x.userId}
+                            className={`inline-flex items-center gap-1.5 px-2 py-1 rounded border cursor-pointer select-none ${
+                              checked
+                                ? 'bg-rose-100 text-rose-900 border-rose-400 font-medium'
+                                : 'bg-white text-rose-700 border-rose-200 hover:bg-rose-50/70'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setResignedCheckedIds((prev) =>
+                                    prev.includes(uid) ? prev : [...prev, uid]
+                                  );
+                                } else {
+                                  setResignedCheckedIds((prev) => prev.filter((id) => id !== uid));
+                                }
+                              }}
+                              className="rounded border-rose-300 text-rose-600"
+                            />
+                            <span>
+                              {x.displayName} ({x.wecomUserid})
+                            </span>
+                          </label>
+                        );
+                      })}
                     </div>
                   </div>
                 )}

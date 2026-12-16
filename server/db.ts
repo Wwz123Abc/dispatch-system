@@ -633,13 +633,18 @@ export function initSchema(targetDb: DatabaseSync = db): void {
     targetDb.exec(`ALTER TABLE project_stages ADD COLUMN planned_cost REAL NOT NULL DEFAULT 0;`);
   }
 
-  // 1.6 确保 template_sets 包含所有既有模板系列及默认 A/B/C 三套
+  // 1.6 仅在 template_sets 为空时写入默认 A/B/C 三套，避免已删除的默认模板重启复活；同步补充 role_templates 中的自定义系列
+  const tplSetCnt = (
+    targetDb.prepare(`SELECT COUNT(*) as cnt FROM template_sets`).get() as { cnt: number }
+  ).cnt;
   const insTplSet = targetDb.prepare(
     `INSERT OR IGNORE INTO template_sets (name, description, default_project_category, sort_order) VALUES (?, ?, ?, ?)`
   );
-  insTplSet.run('A类-全新研发', '全新非标/核心技术研发项目标准包', '技术研发类', 1);
-  insTplSet.run('B类-部分研发', '基于既有平台局部改造研发标准包', '产品设计类', 2);
-  insTplSet.run('C类-复制类', '成熟机型复制交付与现场调试标准包', '产品设计类', 3);
+  if (tplSetCnt === 0) {
+    insTplSet.run('A类-全新研发', '全新非标/核心技术研发项目标准包', '技术研发类', 1);
+    insTplSet.run('B类-部分研发', '基于既有平台局部改造研发标准包', '产品设计类', 2);
+    insTplSet.run('C类-复制类', '成熟机型复制交付与现场调试标准包', '产品设计类', 3);
+  }
   const existingCats = targetDb
     .prepare(`SELECT DISTINCT template_category FROM role_templates`)
     .all() as { template_category: string }[];
@@ -953,6 +958,14 @@ export function initSchema(targetDb: DatabaseSync = db): void {
     CREATE INDEX IF NOT EXISTS idx_dingtalk_month_eng ON dingtalk_daily_records(month_code, engineer_id);
     CREATE INDEX IF NOT EXISTS idx_audit_logs_module_time ON audit_logs(module, created_at);
   `);
+
+  try {
+    targetDb.exec(
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(LOWER(username));`
+    );
+  } catch (err) {
+    console.warn('[ERS DB] 创建 idx_users_username_lower 跳过（历史库可能存在大小写重名账号）:', err);
+  }
 }
 
 export function writeAuditLog(params: {

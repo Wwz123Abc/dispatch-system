@@ -144,7 +144,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
         engineerId: d.engineer_id,
         engineerName: d.engineer_name,
         remainingHours: d.remaining_reportable_hours,
-        hours: Math.min(8, d.remaining_reportable_hours),
+        hours: Math.max(1, Math.min(8, Math.floor(Number(d.remaining_reportable_hours || 1)))),
         workContent: `${d.stage_name || '项目'}本周推进交付`,
       }))
     );

@@ -1,0 +1,913 @@
+/* 智造实景全息登录页（作用域严格限定在 .login-holo-page 下，避免污染系统内页浅色主题） */
+
+.login-holo-page {
+  position: relative;
+  min-height: 100vh;
+  width: 100%;
+  background: #030916;
+  color: #f8fafc;
+  overflow-x: clip;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 全屏实景背景与视差容器（视差 transform 作用于 wrap，避免与子元素 kenBurns 动画冲突） */
+.login-holo-photo-wrap {
+  position: fixed;
+  inset: -3%;
+  width: 106%;
+  height: 106%;
+  z-index: 0;
+  pointer-events: none;
+  transition: transform 0.22s ease-out;
+  will-change: transform;
+}
+
+.login-holo-photo-bg {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 30% center;
+  display: block;
+  animation: loginHoloKenBurns 22s ease-in-out infinite alternate;
+}
+
+@keyframes loginHoloKenBurns {
+  0% {
+    transform: scale(1);
+  }
+  100% {
+    transform: scale(1.07) translate3d(-1%, -0.8%, 0);
+  }
+}
+
+.login-holo-photo-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    rgba(3, 10, 24, 0.68) 0%,
+    rgba(3, 10, 24, 0.46) 45%,
+    rgba(3, 9, 22, 0.88) 100%
+  );
+}
+
+.login-holo-scan-beam {
+  position: fixed;
+  left: 0;
+  right: 0;
+  height: 2px;
+  z-index: 2;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(0, 240, 255, 0.92) 38%,
+    rgba(56, 189, 248, 0.35) 100%
+  );
+  box-shadow: 0 0 20px 3px rgba(0, 240, 255, 0.45);
+  animation: loginHoloScanMove 6s ease-in-out infinite;
+}
+
+@keyframes loginHoloScanMove {
+  0% {
+    top: 8%;
+    opacity: 0;
+  }
+  12%,
+  88% {
+    opacity: 0.9;
+  }
+  100% {
+    top: 90%;
+    opacity: 0;
+  }
+}
+
+/* 主体双栏容器 */
+.login-holo-scene-shell {
+  position: relative;
+  z-index: 3;
+  min-height: 100vh;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 32px 5vw;
+  gap: 36px;
+}
+
+/* 左侧全息实景舞台 */
+.login-holo-left {
+  position: relative;
+  z-index: 3;
+  flex: 1;
+  max-width: 600px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 16px;
+  align-self: center;
+}
+
+.login-holo-logo-ring {
+  position: relative;
+  width: 132px;
+  height: 132px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.login-holo-ring-spin {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 1.5px dashed rgba(0, 240, 255, 0.6);
+  animation: loginHoloSpinSlow 18s linear infinite;
+}
+
+.login-holo-logo-inner {
+  width: 84px;
+  height: 84px;
+  filter: drop-shadow(0 0 20px rgba(0, 240, 255, 0.6));
+}
+
+.login-holo-logo-inner img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.login-holo-hero-h1 {
+  margin: 0;
+  font-size: 34px;
+  font-weight: 800;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  background: linear-gradient(135deg, #ffffff 0%, #bae6fd 55%, #38bdf8 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.login-holo-reticles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.login-holo-reticle-btn {
+  appearance: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #e2e8f0;
+  background: rgba(4, 15, 34, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  transition: all 0.2s ease;
+}
+
+.login-holo-reticle-btn:hover,
+.login-holo-reticle-btn.active {
+  background: rgba(0, 91, 172, 0.55);
+  border-color: #00f0ff;
+  color: #ffffff;
+  box-shadow: 0 0 18px rgba(0, 240, 255, 0.32);
+}
+
+.login-holo-reticle-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #00f0ff;
+  box-shadow: 0 0 8px #00f0ff;
+}
+
+.login-holo-hud-card {
+  background: rgba(4, 15, 34, 0.78);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  border-left: 3px solid #00f0ff;
+  border-radius: 12px;
+  padding: 12px 15px;
+  max-width: 460px;
+}
+
+.login-holo-hud-tag {
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  color: #00f0ff;
+  font-weight: 700;
+}
+
+.login-holo-hud-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: #ffffff;
+  margin-top: 2px;
+}
+
+.login-holo-hud-desc {
+  font-size: 12px;
+  color: rgba(226, 232, 240, 0.88);
+  margin-top: 3px;
+  line-height: 1.55;
+}
+
+/* 右侧悬浮玻璃认证舱 */
+.login-holo-dock-wrap {
+  position: relative;
+  z-index: 5;
+  width: 100%;
+  max-width: 420px;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.login-holo-glass-dock {
+  position: relative;
+  border-radius: 20px;
+  padding: 1.5px;
+  background: radial-gradient(
+    300px circle at var(--mx, 60%) var(--my, 20%),
+    rgba(0, 240, 255, 0.8),
+    rgba(0, 102, 255, 0.4) 42%,
+    rgba(148, 163, 184, 0.2) 100%
+  );
+  box-shadow:
+    0 32px 80px rgba(0, 0, 0, 0.65),
+    0 0 40px rgba(0, 91, 172, 0.22);
+}
+
+.login-holo-dock-beam {
+  position: absolute;
+  top: 0;
+  left: -35%;
+  width: 35%;
+  height: 2px;
+  z-index: 4;
+  background: linear-gradient(90deg, transparent, #00f0ff, transparent);
+  animation: loginHoloDockBeam 3.6s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes loginHoloDockBeam {
+  0% {
+    left: -35%;
+  }
+  100% {
+    left: 105%;
+  }
+}
+
+.login-holo-corner-tick {
+  position: absolute;
+  width: 11px;
+  height: 11px;
+  z-index: 4;
+  pointer-events: none;
+  border-color: rgba(56, 189, 248, 0.72);
+  border-style: solid;
+  border-width: 0;
+}
+
+.login-holo-corner-tick.tl {
+  top: -2px;
+  left: -2px;
+  border-top-width: 2px;
+  border-left-width: 2px;
+  border-top-left-radius: 6px;
+}
+.login-holo-corner-tick.tr {
+  top: -2px;
+  right: -2px;
+  border-top-width: 2px;
+  border-right-width: 2px;
+  border-top-right-radius: 6px;
+}
+.login-holo-corner-tick.bl {
+  bottom: -2px;
+  left: -2px;
+  border-bottom-width: 2px;
+  border-left-width: 2px;
+  border-bottom-left-radius: 6px;
+}
+.login-holo-corner-tick.br {
+  bottom: -2px;
+  right: -2px;
+  border-bottom-width: 2px;
+  border-right-width: 2px;
+  border-bottom-right-radius: 6px;
+}
+
+.login-holo-dock-inner {
+  position: relative;
+  overflow: hidden;
+  border-radius: 18.5px;
+  background: rgba(6, 13, 28, 0.8);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  padding: 24px 26px 20px;
+}
+
+.login-holo-dock-brand {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 14px;
+  margin-bottom: 15px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.login-holo-logo-lockup {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.login-holo-logo-box {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+}
+
+.login-holo-logo-box img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.login-holo-logo-zh {
+  font-size: 16px;
+  font-weight: 700;
+  color: #ffffff;
+  line-height: 1.1;
+}
+
+.login-holo-logo-en {
+  font-size: 9px;
+  letter-spacing: 0.22em;
+  color: #7dd3fc;
+  margin-top: 2px;
+}
+
+.login-holo-title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 15px;
+}
+
+.login-holo-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.login-holo-sub {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.login-holo-env-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: rgba(245, 158, 11, 0.18);
+  color: #fde68a;
+  border: 1px solid rgba(251, 191, 36, 0.35);
+}
+
+/* 实时联动状态徽章 */
+.login-holo-status-emblem {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px 4px 5px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  transition: all 0.22s ease;
+  flex-shrink: 0;
+}
+
+.login-holo-emblem-svg {
+  width: 24px;
+  height: 24px;
+  display: block;
+}
+
+.login-holo-emblem-outer {
+  transform-origin: 22px 22px;
+  animation: loginHoloSpinSlow 14s linear infinite;
+}
+
+.login-holo-emblem-inner {
+  transform-origin: 22px 22px;
+  animation: loginHoloSpinRev 7s linear infinite;
+  transition: all 0.22s ease;
+}
+
+.login-holo-emblem-check {
+  opacity: 0;
+  transform: scale(0.6);
+  transform-origin: 22px 22px;
+  transition: all 0.22s ease;
+}
+
+.login-holo-emblem-lock {
+  transition: all 0.22s ease;
+}
+
+.login-holo-emblem-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: #7dd3fc;
+  white-space: nowrap;
+}
+
+.login-holo-status-emblem.state-user .login-holo-emblem-inner {
+  animation-duration: 2s;
+}
+
+.login-holo-status-emblem.state-pwd {
+  background: rgba(0, 240, 255, 0.14);
+  border-color: rgba(0, 240, 255, 0.48);
+}
+
+.login-holo-status-emblem.state-pwd .login-holo-emblem-inner {
+  animation-duration: 1.3s;
+  stroke-dasharray: 42 8;
+}
+
+.login-holo-status-emblem.state-pulse .login-holo-emblem-outer {
+  transform: scale(1.1);
+}
+
+.login-holo-status-emblem.state-ok {
+  background: rgba(16, 185, 129, 0.18);
+  border-color: rgba(16, 185, 129, 0.5);
+}
+
+.login-holo-status-emblem.state-ok .login-holo-emblem-lock {
+  opacity: 0;
+  transform: scale(0.7);
+}
+
+.login-holo-status-emblem.state-ok .login-holo-emblem-check {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.login-holo-status-emblem.state-ok .login-holo-emblem-label {
+  color: #6ee7b7;
+}
+
+@keyframes loginHoloSpinSlow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes loginHoloSpinRev {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+/* 表单字段与按钮 */
+.login-holo-form {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.login-holo-field label {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: #cbd5e1;
+  margin-bottom: 5px;
+}
+
+.login-holo-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.login-holo-label-row label {
+  margin-bottom: 0;
+}
+
+.login-holo-caps-pill {
+  font-size: 11px;
+  font-weight: 600;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.2);
+  border: 1px solid rgba(251, 191, 36, 0.4);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.login-holo-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.login-holo-field-icon {
+  position: absolute;
+  left: 12px;
+  width: 16px;
+  height: 16px;
+  color: #64748b;
+  pointer-events: none;
+  z-index: 2;
+  transition: color 0.15s ease;
+}
+
+.login-holo-input-wrap input {
+  width: 100%;
+  height: 42px;
+  padding: 0 40px 0 38px;
+  font-size: 14px;
+  color: #f8fafc;
+  background: rgba(8, 16, 32, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 9px;
+  outline: none;
+  transition: all 0.18s ease;
+}
+
+.login-holo-input-wrap input::placeholder {
+  color: #64748b;
+}
+
+.login-holo-input-wrap input:focus {
+  background: rgba(12, 24, 48, 0.96);
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.16);
+}
+
+.login-holo-input-wrap:focus-within .login-holo-field-icon {
+  color: #38bdf8;
+}
+
+.login-holo-focus-line {
+  position: absolute;
+  bottom: 0;
+  left: 12px;
+  right: 12px;
+  height: 2px;
+  background: linear-gradient(90deg, #0066ff, #00f0ff);
+  transform: scaleX(0);
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+  border-radius: 2px;
+}
+
+.login-holo-input-wrap:focus-within .login-holo-focus-line {
+  transform: scaleX(1);
+}
+
+.login-holo-eye-btn {
+  position: absolute;
+  right: 10px;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  background: transparent;
+  color: #64748b;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+}
+
+.login-holo-eye-btn:hover {
+  color: #e2e8f0;
+  background: rgba(148, 163, 184, 0.14);
+}
+
+.login-holo-options-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.login-holo-remember-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.login-holo-remember-label input {
+  width: 15px;
+  height: 15px;
+  accent-color: #38bdf8;
+  cursor: pointer;
+}
+
+.login-holo-version-chip {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.12);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.login-holo-submit-btn {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  height: 44px;
+  border: 0;
+  border-radius: 9px;
+  background: linear-gradient(135deg, #0284c7 0%, #005bac 100%);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition: transform 0.15s ease, box-shadow 0.2s ease;
+  box-shadow: 0 10px 28px rgba(2, 132, 199, 0.38);
+}
+
+.login-holo-submit-btn .login-holo-btn-sheen {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+  background: radial-gradient(
+    150px circle at var(--bx, 50%) var(--by, 50%),
+    rgba(255, 255, 255, 0.34),
+    transparent 70%
+  );
+}
+
+.login-holo-submit-btn .login-holo-btn-sweep {
+  position: absolute;
+  top: 0;
+  left: -60%;
+  width: 45%;
+  height: 100%;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.22), transparent);
+  transform: skewX(-22deg);
+  animation: loginHoloBtnSweep 3.8s ease-in-out infinite;
+}
+
+@keyframes loginHoloBtnSweep {
+  0%,
+  60% {
+    left: -60%;
+  }
+  100% {
+    left: 130%;
+  }
+}
+
+.login-holo-submit-btn:hover .login-holo-btn-sheen {
+  opacity: 1;
+}
+
+.login-holo-submit-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 14px 34px rgba(0, 240, 255, 0.34);
+}
+
+.login-holo-submit-btn:hover .login-holo-btn-arrow {
+  transform: translateX(3px);
+}
+
+.login-holo-submit-btn:disabled {
+  opacity: 0.72;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.login-holo-btn-arrow {
+  width: 16px;
+  height: 16px;
+  transition: transform 0.18s ease;
+}
+
+/* 适配暗色全息玻璃舱的企业微信登录按钮 */
+.login-holo-wecom-btn {
+  width: 100%;
+  height: 42px;
+  border-radius: 9px;
+  background: rgba(7, 193, 96, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.42);
+  color: #6ee7b7;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition: all 0.18s ease;
+}
+
+.login-holo-wecom-btn:hover {
+  background: rgba(7, 193, 96, 0.24);
+  border-color: rgba(52, 211, 153, 0.68);
+  color: #a7f3d0;
+  box-shadow: 0 0 18px rgba(16, 185, 129, 0.24);
+}
+
+.login-holo-wecom-btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.login-holo-feedback {
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.login-holo-feedback.err {
+  background: rgba(159, 18, 57, 0.42);
+  color: #fda4af;
+  border: 1px solid rgba(244, 63, 94, 0.45);
+}
+
+.login-holo-demo-box {
+  border-top: 1px solid rgba(148, 163, 184, 0.18);
+  padding-top: 12px;
+  margin-top: 2px;
+}
+
+.login-holo-demo-toggle {
+  width: 100%;
+  background: transparent;
+  border: 0;
+  padding: 4px 0;
+  font-size: 12px;
+  color: #94a3b8;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+
+.login-holo-demo-toggle:hover {
+  color: #38bdf8;
+}
+
+.login-holo-demo-list {
+  margin-top: 8px;
+  background: rgba(8, 16, 32, 0.86);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 8px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.login-holo-demo-item {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 7px 10px;
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  cursor: pointer;
+  font-size: 12px;
+  transition: background 0.15s ease;
+}
+
+.login-holo-demo-item:hover {
+  background: rgba(30, 41, 59, 0.94);
+}
+
+.login-holo-demo-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.login-holo-demo-user {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-weight: 600;
+  color: #38bdf8;
+}
+
+.login-holo-demo-role {
+  font-size: 11px;
+  color: #cbd5e1;
+  background: rgba(56, 189, 248, 0.14);
+  padding: 2px 7px;
+  border-radius: 4px;
+}
+
+.login-holo-demo-desc {
+  margin-top: 3px;
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.login-holo-dock-foot {
+  margin-top: 14px;
+  text-align: center;
+  font-size: 11px;
+  color: #64748b;
+}
+
+/* 响应式：移动端登录表单首屏优先，实景 HUD 紧随其下 */
+@media (max-width: 1023px) {
+  .login-holo-scene-shell {
+    flex-direction: column;
+    justify-content: flex-start;
+    padding: 18px 14px 28px;
+    gap: 18px;
+  }
+
+  .login-holo-dock-wrap {
+    order: 1;
+    margin-left: 0;
+    max-width: 100%;
+  }
+
+  .login-holo-left {
+    order: 2;
+    align-self: stretch;
+    max-width: 100%;
+    gap: 12px;
+  }
+
+  .login-holo-logo-ring {
+    width: 96px;
+    height: 96px;
+  }
+
+  .login-holo-logo-inner {
+    width: 60px;
+    height: 60px;
+  }
+
+  .login-holo-hero-h1 {
+    font-size: 24px;
+  }
+
+  .login-holo-dock-inner {
+    padding: 20px 18px 18px;
+  }
+}
+
+@media (max-width: 639px) {
+  .login-holo-input-wrap input {
+    font-size: 16px;
+  }
+}

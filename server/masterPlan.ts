@@ -211,20 +211,38 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
         remainPerDemand[idx] = Number((remainPerDemand[idx] - used).toFixed(2));
       });
 
-      // Pass 2: 同岗位内跨等级兜底池按确定性顺序抵扣剩余需求
-      const fallbackByRole: Record<string, number> = {};
+      // Pass 2: 同岗位内仅允许高职级/同职级富余工时向下兼容抵扣，严禁低配充数
+      const remainingByRoleEntries: Record<string, { level: string; rank: number; avail: number }[]> = {};
       for (const [k, v] of Object.entries(remainingByRoleLevel)) {
         if (v <= 0) continue;
-        const role = k.split('|')[0];
-        fallbackByRole[role] = Number(((fallbackByRole[role] || 0) + v).toFixed(2));
+        const [role, lvl] = k.split('|');
+        if (!remainingByRoleEntries[role]) remainingByRoleEntries[role] = [];
+        remainingByRoleEntries[role].push({
+          level: lvl,
+          rank: EXP_RANK[lvl] || 0,
+          avail: v,
+        });
+      }
+      // 按等级从低到高排序，刚好达标等级优先消耗，保留最高等级产能
+      for (const arr of Object.values(remainingByRoleEntries)) {
+        arr.sort((a, b) => a.rank - b.rank);
       }
       sortedDemands.forEach((dem, idx) => {
-        const rem = remainPerDemand[idx];
-        if (rem <= 0) return;
-        const avail = fallbackByRole[dem.job_role] || 0;
-        const used = Math.min(rem, avail);
-        fallbackByRole[dem.job_role] = Number((avail - used).toFixed(2));
-        const finalRemain = Number(Math.max(0, rem - used).toFixed(2));
+        let rem = remainPerDemand[idx];
+        if (rem <= 0) {
+          pushSpreadSlices(dem.job_role, dem.exp_level, 0, false);
+          return;
+        }
+        const reqRank = EXP_RANK[dem.exp_level] || 0;
+        const pool = remainingByRoleEntries[dem.job_role] || [];
+        for (const slot of pool) {
+          if (rem <= 0) break;
+          if (slot.rank < reqRank || slot.avail <= 0) continue;
+          const used = Math.min(rem, slot.avail);
+          slot.avail = Number((slot.avail - used).toFixed(2));
+          rem = Number((rem - used).toFixed(2));
+        }
+        const finalRemain = Number(Math.max(0, rem).toFixed(2));
         pushSpreadSlices(dem.job_role, dem.exp_level, finalRemain, false);
       });
     } else {
@@ -652,10 +670,12 @@ export function buildAnnualDemandActualTrend(params: AnnualTrendParams) {
       ? normSenior
       : 'all_senior';
 
-  const matchesSenior = (level: string) =>
-    seniorFilter === 'all_senior'
-      ? level === '高级工程师' || level === '资深工程师'
-      : level === seniorFilter;
+  const matchesSenior = (level: string) => {
+    const norm = normalizeExpLevel(level) || level;
+    return seniorFilter === 'all_senior'
+      ? norm === '高级工程师' || norm === '资深工程师'
+      : norm === seniorFilter;
+  };
 
   let bucketKeys: string[] = [];
   if (period === 'week') {
@@ -767,14 +787,15 @@ export function buildAnnualDemandActualTrend(params: AnnualTrendParams) {
     }
   }
 
-  // 2. 实际有效报工工时（已终审通过的项目有效工时）
+  // 2. 实际有效报工工时（已终审通过的项目有效工时，按派工岗位归集以与派工趋势口径一致）
   const tsRows = db
     .prepare(
-      `SELECT t.work_date, t.hours, e.job_role, e.exp_level
+      `SELECT t.work_date, t.hours, COALESCE(d.job_role, e.job_role) as job_role, COALESCE(d.exp_level, e.exp_level) as exp_level
        FROM timesheets t
        JOIN engineers e ON e.id = t.engineer_id
+       LEFT JOIN dispatches d ON d.id = t.dispatch_id
        WHERE t.status = '通过' AND t.work_category = '项目有效工时'
-       ${filterRole ? 'AND e.job_role = ?' : ''}`
+       ${filterRole ? 'AND COALESCE(d.job_role, e.job_role) = ?' : ''}`
     )
     .all(...(filterRole ? [filterRole] : [])) as {
     work_date: string;

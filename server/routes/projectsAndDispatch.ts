@@ -15,14 +15,17 @@ import {
   ensureWeeklyQuotaRow,
 } from '../helpers.js';
 import {
+  calcStandardRate,
   DEFAULT_LEVEL_CONFIG,
   EXP_LEVEL_ORDER,
+  getDefaultStandardRate,
   STAGE_CHAINS,
   TEMPLATE_SUMMARY,
   getCurrentWeekCode,
   getLocalDateStr,
   getLocalDateTimeStr,
   normalizeExpLevel,
+  type ExpLevel,
   type ProjectCategory,
   type TemplateCategory,
 } from '../../src/shared/domain.js';
@@ -149,11 +152,11 @@ function syncProjectStageDemandHours(projectId: number): void {
   if (!proj) return;
 
   const benchRows = db
-    .prepare(`SELECT exp_level, benchmark_rate FROM level_benchmarks`)
-    .all() as { exp_level: string; benchmark_rate: number }[];
+    .prepare(`SELECT exp_level, benchmark_rate, target_utilization FROM level_benchmarks`)
+    .all() as { exp_level: string; benchmark_rate: number; target_utilization: number }[];
   const benchRateMap = new Map<string, number>();
   for (const b of benchRows) {
-    benchRateMap.set(b.exp_level, Number(b.benchmark_rate || 350));
+    benchRateMap.set(b.exp_level, calcStandardRate(b.benchmark_rate || 350, b.target_utilization || 1));
   }
 
   const demandRows = db
@@ -171,11 +174,8 @@ function syncProjectStageDemandHours(projectId: number): void {
 
   for (const r of demandRows) {
     const hrs = Number(r.demand_hours || 0);
-    const normLvl = normalizeExpLevel(r.exp_level) || r.exp_level;
-    const rate =
-      benchRateMap.get(normLvl) ??
-      DEFAULT_LEVEL_CONFIG[normLvl as keyof typeof DEFAULT_LEVEL_CONFIG]?.benchmarkRate ??
-      350;
+    const normLvl = (normalizeExpLevel(r.exp_level) || '工程师') as ExpLevel;
+    const rate = benchRateMap.get(normLvl) ?? getDefaultStandardRate(normLvl);
     const cost = hrs * rate;
     if (r.stage_name === '全周期') {
       fullCycleHours += hrs;
@@ -411,8 +411,9 @@ function getProjectPendingTimesheetGuardError(projectId: number): string | null 
   const totalH = Number(
     pendingRows.reduce((s, r) => s + Number(r.hours || 0), 0).toFixed(2)
   );
-  const names = Array.from(new Set(pendingRows.map((r) => r.engineer_name))).slice(0, 5);
-  return `该项目尚有 ${pendingRows.length} 条待审报工（合计 ${totalH}h，涉及：${names.join('、')}${pendingRows.length > names.length ? ' 等' : ''}），请先完成审批或驳回后再执行归档`;
+  const uniqueNames = Array.from(new Set(pendingRows.map((r) => r.engineer_name)));
+  const names = uniqueNames.slice(0, 5);
+  return `该项目尚有 ${pendingRows.length} 条待审报工（合计 ${totalH}h，涉及：${names.join('、')}${uniqueNames.length > 5 ? ' 等' : ''}），请先完成审批或驳回后再执行归档`;
 }
 
 // ==================== 1. 项目主单与立项建组 ====================
@@ -450,21 +451,41 @@ projectsAndDispatchRouter.get('/projects', requireAuth, (req, res) => {
   res.json({ projects: enriched });
 });
 
-function getBenchmarkRateMap(): Record<string, number> {
-  const map: Record<string, number> = {
+function getLevelBenchmarkMaps(): {
+  rawRateMap: Record<string, number>;
+  utilMap: Record<string, number>;
+  standardRateMap: Record<string, number>;
+} {
+  const rawRateMap: Record<string, number> = {
     助理工程师: DEFAULT_LEVEL_CONFIG.助理工程师.benchmarkRate,
     工程师: DEFAULT_LEVEL_CONFIG.工程师.benchmarkRate,
     高级工程师: DEFAULT_LEVEL_CONFIG.高级工程师.benchmarkRate,
     资深工程师: DEFAULT_LEVEL_CONFIG.资深工程师.benchmarkRate,
   };
-  const rows = db.prepare(`SELECT exp_level, benchmark_rate FROM level_benchmarks`).all() as {
+  const utilMap: Record<string, number> = {
+    助理工程师: DEFAULT_LEVEL_CONFIG.助理工程师.targetUtilization,
+    工程师: DEFAULT_LEVEL_CONFIG.工程师.targetUtilization,
+    高级工程师: DEFAULT_LEVEL_CONFIG.高级工程师.targetUtilization,
+    资深工程师: DEFAULT_LEVEL_CONFIG.资深工程师.targetUtilization,
+  };
+  const rows = db
+    .prepare(`SELECT exp_level, benchmark_rate, target_utilization FROM level_benchmarks`)
+    .all() as {
     exp_level: string;
     benchmark_rate: number;
+    target_utilization: number;
   }[];
   for (const r of rows) {
-    if (Number(r.benchmark_rate) > 0) map[r.exp_level] = Number(r.benchmark_rate);
+    if (Number(r.benchmark_rate) > 0) rawRateMap[r.exp_level] = Number(r.benchmark_rate);
+    if (Number(r.target_utilization) > 0 && Number(r.target_utilization) <= 1) {
+      utilMap[r.exp_level] = Number(r.target_utilization);
+    }
   }
-  return map;
+  const standardRateMap: Record<string, number> = {};
+  for (const lvl of Object.keys(rawRateMap)) {
+    standardRateMap[lvl] = calcStandardRate(rawRateMap[lvl], utilMap[lvl] ?? 1);
+  }
+  return { rawRateMap, utilMap, standardRateMap };
 }
 
 function buildProjectStaffingComparison(
@@ -473,7 +494,7 @@ function buildProjectStaffingComparison(
   demands: Record<string, any>[],
   hideFinancials: boolean
 ) {
-  const rateMap = getBenchmarkRateMap();
+  const { rawRateMap, utilMap, standardRateMap } = getLevelBenchmarkMaps();
   const demandMap = new Map<number, Record<string, any>>();
   for (const d of demands) {
     demandMap.set(Number(d.id), d);
@@ -481,13 +502,14 @@ function buildProjectStaffingComparison(
 
   // 记录每个槽位已入组人数（按 id 顺序前 demand_headcount 个为在编，超出为超编）
   const slotMemberCounters = new Map<number, number>();
-  const slotAssignedCost = new Map<number, number>();
+  const slotAssignedRawCost = new Map<number, number>();
 
   let filledHeadcount = 0;
   let unplannedHeadcount = 0;
+  let overQuotaHeadcount = 0;
   let mismatchCount = 0;
-  let totalInTeamEstimatedCost = 0;
-  let totalUnplannedCost = 0;
+  let totalInTeamEstimatedRawCost = 0;
+  let totalUnplannedRawCost = 0;
 
   const enrichedMembers = members.map((m) => {
     if (m.member_status !== '在组') {
@@ -499,16 +521,19 @@ function buildProjectStaffingComparison(
     }
 
     const engRole = String(m.engineer_job_role || m.assigned_job_role || '');
-    const engLevel = String(m.exp_level || '工程师');
-    const actualRate = Number(m.standard_rate || rateMap[engLevel] || DEFAULT_LEVEL_CONFIG.工程师.benchmarkRate);
+    const engLevel = String(m.engineer_exp_level || m.exp_level || '工程师');
+    const rawEngRate = Number(
+      m.standard_rate || rawRateMap[engLevel] || DEFAULT_LEVEL_CONFIG.工程师.benchmarkRate
+    );
+    const engUtil = utilMap[engLevel] ?? DEFAULT_LEVEL_CONFIG.工程师.targetUtilization;
+    const actualRate = calcStandardRate(rawEngRate, engUtil);
     const linkedDemand = m.demand_id ? demandMap.get(Number(m.demand_id)) : undefined;
 
     let matchStatus = '计划外';
     let matchDetail = '计划外增补';
     let slotHours = Number(m.estimated_hours || 0);
-    let slotBudgetCost = 0;
-    let memberEstimatedCost = Math.round(actualRate * slotHours);
-    let costDiff = memberEstimatedCost;
+    let slotBudgetRawCost = 0;
+    let memberRawCost = actualRate * slotHours;
 
     if (linkedDemand) {
       const dId = Number(linkedDemand.id);
@@ -519,18 +544,25 @@ function buildProjectStaffingComparison(
       const reqHc = Math.max(1, Number(linkedDemand.demand_headcount || 1));
       const reqRole = String(linkedDemand.job_role);
       const reqLevel = String(linkedDemand.exp_level);
-      const reqRate = rateMap[reqLevel] ?? DEFAULT_LEVEL_CONFIG.工程师.benchmarkRate;
+      const reqRate = standardRateMap[reqLevel] ?? getDefaultStandardRate('工程师');
       const perPersonHrs = Number(linkedDemand.demand_hours || 0) / reqHc;
 
       if (nextCnt > reqHc) {
         matchStatus = '超编';
         matchDetail = `槽位 ${reqRole}·${reqLevel} 已满编 (${reqHc}人)，此人为超编增补`;
         mismatchCount += 1;
-        slotHours = Number(m.estimated_hours || perPersonHrs || 0);
-        slotBudgetCost = 0;
-        memberEstimatedCost = Math.round(actualRate * slotHours);
-        costDiff = memberEstimatedCost;
-        totalUnplannedCost += memberEstimatedCost;
+        unplannedHeadcount += 1;
+        overQuotaHeadcount += 1;
+        slotHours = Math.max(
+          0,
+          m.estimated_hours !== null && m.estimated_hours !== undefined && m.estimated_hours !== ''
+            ? Number(m.estimated_hours)
+            : perPersonHrs
+        );
+        slotBudgetRawCost = 0;
+        memberRawCost = actualRate * slotHours;
+        totalUnplannedRawCost += memberRawCost;
+        slotAssignedRawCost.set(dId, (slotAssignedRawCost.get(dId) || 0) + memberRawCost);
       } else {
         filledHeadcount += 1;
         if (engRole !== reqRole) {
@@ -554,42 +586,45 @@ function buildProjectStaffingComparison(
           }
         }
         slotHours = perPersonHrs;
-        slotBudgetCost = Math.round(reqRate * perPersonHrs);
-        memberEstimatedCost = Math.round(actualRate * perPersonHrs);
-        costDiff = memberEstimatedCost - slotBudgetCost;
-        slotAssignedCost.set(dId, (slotAssignedCost.get(dId) || 0) + memberEstimatedCost);
+        slotBudgetRawCost = reqRate * perPersonHrs;
+        memberRawCost = actualRate * perPersonHrs;
+        slotAssignedRawCost.set(dId, (slotAssignedRawCost.get(dId) || 0) + memberRawCost);
       }
-      totalInTeamEstimatedCost += memberEstimatedCost;
+      totalInTeamEstimatedRawCost += memberRawCost;
     } else {
       unplannedHeadcount += 1;
       mismatchCount += 1;
-      totalUnplannedCost += memberEstimatedCost;
-      totalInTeamEstimatedCost += memberEstimatedCost;
+      totalUnplannedRawCost += memberRawCost;
+      totalInTeamEstimatedRawCost += memberRawCost;
     }
 
     if (hideFinancials) {
       const { standard_rate: _sr, ...safeM } = m;
       return {
         ...safeM,
+        exp_level: engLevel,
         match_status: matchStatus,
         match_detail: matchDetail,
       };
     }
 
+    const slotBudgetCost = Math.round(slotBudgetRawCost);
+    const memberEstimatedCost = Math.round(memberRawCost);
     return {
       ...m,
+      exp_level: engLevel,
       match_status: matchStatus,
       match_detail: matchDetail,
       slot_hours: Math.round(slotHours * 10) / 10,
       slot_budget_cost: slotBudgetCost,
       member_estimated_cost: memberEstimatedCost,
-      cost_diff: costDiff,
+      cost_diff: memberEstimatedCost - slotBudgetCost,
     };
   });
 
   let totalDemandHeadcount = 0;
-  let totalBudgetCost = 0;
-  let totalVacancyBudgetCost = 0;
+  let totalBudgetRawCost = 0;
+  let totalVacancyBudgetRawCost = 0;
 
   const enrichedDemands = demands.map((d) => {
     const dId = Number(d.id);
@@ -598,16 +633,18 @@ function buildProjectStaffingComparison(
     const perPersonHrs = Math.round((reqHrs / reqHc) * 10) / 10;
     const assignedTotal = slotMemberCounters.get(dId) || 0;
     const inQuotaCount = Math.min(reqHc, assignedTotal);
-    const reqRate = rateMap[String(d.exp_level)] ?? DEFAULT_LEVEL_CONFIG.工程师.benchmarkRate;
-    const budgetCost = Math.round(reqHrs * reqRate);
+    const reqRate = standardRateMap[String(d.exp_level)] ?? getDefaultStandardRate('工程师');
+    const budgetRawCost = reqHrs * reqRate;
+    const budgetCost = Math.round(budgetRawCost);
     const vacancyCount = Math.max(0, reqHc - inQuotaCount);
-    const vacancyCost = Math.round(vacancyCount * (reqHrs / reqHc) * reqRate);
-    const assignedCost = slotAssignedCost.get(dId) || 0;
-    const projectedSlotCost = assignedCost + vacancyCost;
+    const vacancyRawCost = vacancyCount * (reqHrs / reqHc) * reqRate;
+    const assignedRawCost = slotAssignedRawCost.get(dId) || 0;
+    const assignedCost = Math.round(assignedRawCost);
+    const projectedSlotCost = Math.round(assignedRawCost + vacancyRawCost);
 
     totalDemandHeadcount += reqHc;
-    totalBudgetCost += budgetCost;
-    totalVacancyBudgetCost += vacancyCost;
+    totalBudgetRawCost += budgetRawCost;
+    totalVacancyBudgetRawCost += vacancyRawCost;
 
     if (hideFinancials) {
       return {
@@ -620,6 +657,7 @@ function buildProjectStaffingComparison(
     return {
       ...d,
       per_person_hours: perPersonHrs,
+      standard_rate: reqRate,
       benchmark_rate: reqRate,
       budget_cost: budgetCost,
       assigned_count: assignedTotal,
@@ -629,7 +667,9 @@ function buildProjectStaffingComparison(
     };
   });
 
-  const projectedLaborCost = totalInTeamEstimatedCost + totalVacancyBudgetCost;
+  const totalBudgetCost = Math.round(totalBudgetRawCost);
+  const projectedLaborCost = Math.round(totalInTeamEstimatedRawCost + totalVacancyBudgetRawCost);
+  const totalUnplannedCost = Math.round(totalUnplannedRawCost);
   const laborCostDiff = projectedLaborCost - totalBudgetCost;
   const baselineQuote = Number(project.baseline_quote || 0);
 
@@ -638,12 +678,14 @@ function buildProjectStaffingComparison(
         total_demand_headcount: totalDemandHeadcount,
         filled_headcount: filledHeadcount,
         unplanned_headcount: unplannedHeadcount,
+        over_quota_headcount: overQuotaHeadcount,
         mismatch_count: mismatchCount,
       }
     : {
         total_demand_headcount: totalDemandHeadcount,
         filled_headcount: filledHeadcount,
         unplanned_headcount: unplannedHeadcount,
+        over_quota_headcount: overQuotaHeadcount,
         mismatch_count: mismatchCount,
         budget_labor_cost: totalBudgetCost,
         projected_labor_cost: projectedLaborCost,
@@ -684,6 +726,7 @@ projectsAndDispatchRouter.get('/projects/:id', requireAuth, (req, res) => {
   const members = db
     .prepare(
       `SELECT pm.*, e.engineer_code, e.name as engineer_name, e.job_role as engineer_job_role,
+              e.exp_level as engineer_exp_level,
               e.resource_type, e.home_business,
               ${isEngineerViewer ? '' : 'e.standard_rate,'}
               e.status as engineer_status
@@ -886,6 +929,11 @@ projectsAndDispatchRouter.post(
       for (const row of customDemands) {
         if (!row?.jobRole || !row?.expLevel) {
           res.status(400).json({ error: '岗位配置明细中存在未选择的岗位或职级' });
+          return;
+        }
+        const normLvl = normalizeExpLevel(row.expLevel);
+        if (!normLvl) {
+          res.status(400).json({ error: `岗位配置明细中的经验等级无效：${row.expLevel}` });
           return;
         }
         const hc = Number(row.demandHeadcount);
@@ -2397,6 +2445,11 @@ projectsAndDispatchRouter.post(
       res.status(400).json({ error: '岗位和经验等级必须分开填写且不能为空' });
       return;
     }
+    const normExpLevel = normalizeExpLevel(expLevel);
+    if (!normExpLevel) {
+      res.status(400).json({ error: `无效的经验等级：${expLevel}` });
+      return;
+    }
     const hcVal = demandHeadcount !== undefined ? Number(demandHeadcount) : 1;
     const hrVal = demandHours !== undefined ? Number(demandHours) : 0;
     if (!Number.isFinite(hcVal) || hcVal < 1) {
@@ -2421,10 +2474,11 @@ projectsAndDispatchRouter.post(
       res.status(400).json({ error: '已终止项目不可新增岗位需求，请先重新启动项目' });
       return;
     }
+    const cleanStageInput = String(stageName || '').trim();
     const validStage =
-      stageName && proj
-        ? mapStageToProjectCategory(stageName, proj.project_category, projectId)
-        : stageName || '全周期';
+      !cleanStageInput || cleanStageInput === '全周期'
+        ? '全周期'
+        : mapStageToProjectCategory(cleanStageInput, proj.project_category, projectId);
 
     const r = db
       .prepare(
@@ -2436,7 +2490,7 @@ projectsAndDispatchRouter.post(
         projectId,
         validStage,
         jobRole,
-        normalizeExpLevel(expLevel) || expLevel,
+        normExpLevel,
         Number(demandHeadcount || 1),
         Number(demandHours || 0),
         fulfillStatus || '待到位',
@@ -2484,6 +2538,15 @@ projectsAndDispatchRouter.patch(
       res.status(400).json({ error: '需求工时必须为非负数字' });
       return;
     }
+    let nextExpLevel = existing.exp_level;
+    if (expLevel !== undefined) {
+      const norm = normalizeExpLevel(expLevel);
+      if (!norm) {
+        res.status(400).json({ error: `无效的经验等级：${expLevel}` });
+        return;
+      }
+      nextExpLevel = norm;
+    }
     db.prepare(
       `UPDATE project_role_demands
        SET stage_name = ?, job_role = ?, exp_level = ?, demand_headcount = ?, demand_hours = ?, fulfill_status = ?
@@ -2491,7 +2554,7 @@ projectsAndDispatchRouter.patch(
     ).run(
       stageName !== undefined ? stageName : existing.stage_name,
       jobRole ?? existing.job_role,
-      expLevel !== undefined ? normalizeExpLevel(expLevel) || expLevel : existing.exp_level,
+      nextExpLevel,
       demandHeadcount !== undefined ? Number(demandHeadcount) : existing.demand_headcount,
       demandHours !== undefined ? Number(demandHours) : existing.demand_hours,
       fulfillStatus ?? existing.fulfill_status,
@@ -3804,6 +3867,15 @@ function insertSingleDispatchInTx(
     }
   }
 
+  let resolvedExpLevel = normalizeExpLevel(eng.exp_level) || eng.exp_level;
+  if (expLevel !== undefined && String(expLevel).trim() !== '') {
+    const norm = normalizeExpLevel(expLevel);
+    if (!norm) {
+      throw new Error(`无效的经验等级：${expLevel}`);
+    }
+    resolvedExpLevel = norm;
+  }
+
   const code = nextCode('DSP', 'dispatches', 'dispatch_code');
   const r = db
     .prepare(
@@ -3822,7 +3894,7 @@ function insertSingleDispatchInTx(
       eng.id,
       jobRole || member.assigned_job_role,
       Number(headcount || 1),
-      expLevel || eng.exp_level,
+      resolvedExpLevel,
       Number(dispatchHours),
       dispatchType || '周计划',
       resolved.effDateType,
@@ -3893,6 +3965,7 @@ projectsAndDispatchRouter.post(
       });
 
       notifyDispatchAssigned({
+        dispatchCode: inserted.dispatchCode,
         engineerId: inserted.eng.id,
         projectName: proj.name,
         weekCode: inserted.weekCode,
@@ -3997,6 +4070,7 @@ projectsAndDispatchRouter.post(
       const c = created[i];
       const row = items[i] || {};
       notifyDispatchAssigned({
+        dispatchCode: c.dispatchCode,
         engineerId: c.engineerId,
         projectName: proj.name,
         weekCode: c.weekCode,
