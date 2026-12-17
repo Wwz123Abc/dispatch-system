@@ -4,6 +4,50 @@
 
 ---
 
+## `v2.6.3` 正式上线前全栈终审与全面加固 — 2026-12-17 13:45
+
+- **财务与考勤计算口径完全统一**：项目及各阶段派工成本、报工成本与预算成本统一按「标准单价」核算，消除预算与实际对比偏差；钉钉考勤一键同步快照完整保留加班工时；月度结算一经确认归档即自动锁定当月报工与考勤，重算时自动跳过已确认记录防止误覆盖。
+- **全流程状态机与权限防线加固**：补充暂停/已终止/已归档项目及已完成阶段的派工、报工、审批与改期拦截；项目归档自动收口未结派工与在组/借用关系；账号停用同步停用工程师档案并移出主计划供给，改名同步更新显示名；收紧无 PM 归属项目、调度立项指定 PM、质量记录成本脱敏及 PM 报表/调整台账隔离。
+- **服务器安全与高并发稳定性提升**：启用代理真实 IP 识别以防全员共享限流桶，补齐 SQLite 并发锁等待与优雅停机 WAL 落盘，企业微信回调与跳转全面切换为 HTTPS 默认地址并修复并发刷新竞态。
+- **前端防重提交与移动端体验完善**：全应用接入异常边界兜底、请求超时提示与高频按钮防重提交锁；锁定本月考勤快照增加二次确认弹窗；修复弹窗报错被遮挡、移动端抽屉联动及报表导出异常提示。
+- **立项排期联动、容量重算与界面细节再完善**：立项阶段预算锁定不再被新增全周期需求覆盖；项目阶段排期严格按顺序校验，清空排期或主计划回写时自动保护「已到位」岗位需求；项目归档、终止与重启同步重算同周跨项目超派工状态，暂停恢复同步刷新阶段停留起点，并修补钉钉考勤导入请假工时计算与派工/账号弹窗布局细节。
+
+---
+
+## 主计划阶段二与阶段三升级（`v2.6.0`–`v2.6.2`）：AI 平衡建议、拖拽模拟、多方案比选与调整单回写 — 2026-12-17 09:50
+
+- **AI 平衡建议与交互式拖拽模拟**：主计划新增「AI 平衡与拖拽模拟」页签，支持一键生成平衡建议（优先调整长周期与标准项目、保护紧急/重要项目），可在甘特时间轴上直接拖拽阶段条或按周微调，实时对比调整前后的供需曲线、峰谷差与超载周数。
+- **五大硬约束实时校验**：模拟调整时自动拦截项目总周期超限、阶段顺序颠倒、AI 自动建议单阶段偏移超 14 天（人工拖拽不限）、阶段工时缩水及历史已发生时段改动，且不改动 D3 交付日期。
+- **多方案草稿存盘与对比**：支持保存多个模拟调整方案并在页面内对比各方案的超载周数、峰值缺口与预计工时，随时加载或删除草稿。
+- **可选大模型解释配置**：系统设置新增「AI 大模型配置」页签（仅管理员可用），支持配置兼容 OpenAI 的接口与模型以生成自然语言平衡说明；未配置或超时时自动切换内置规则引擎生成中文建议。
+- **逐项确认回写与调整单台账**：支持管理员与资源调度岗将模拟方案逐项确认并正式回写项目阶段日期（PM 与 HR 仅可查看模拟结果，无权回写），每次回写自动生成不可篡改的计划调整单，可在「计划调整单台账」按项目、来源、结论筛选并同步按当前筛选条件导出 CSV。
+- **合规性细节完善**：补充回写后二次拖拽联动、历史派工/报工前后双向保护、全量 5 类关键岗位瓶颈识别、模拟页周末加班参考明细实时刷新以及 AI 建议唯一编号在调整单中的完整留痕。
+- **主计划体验与界面升级**：将 9 个页签整合为「主计划核心 / HR 协同 / 排班与预警」三组工作流导航，顶部 KPI 按当前视角自动切换；模拟推演升级为支持直接左右拖动的横向时间轴甘特图（含 D3 红线、调整前虚线幽灵条、热区底色、悬浮趋势详情与待回写标签快捷撤销）。
+- **深度代码审查全面加固**：修复部分阶段设日期后后续阶段排期坍缩、全周期需求双倍计入工时、HR 新入职误按 8 小时算产能、跨月增员人头虚高、整周请假误计入周末加班、切换关键岗位覆盖阶段预算、下钻覆盖清空他周设置等 15 项问题，并强化硬约束④/⑤、AI 平衡引擎剪枝性能及双轴比例一致性。
+- **主计划人工放开与立项多维定位**：取消主计划人工拖拽与改期的 2 周上限（仅 AI 自动建议保留 2 周上限），支持在主计划直接模拟并回写项目「暂停 / 恢复 / 终止」并记入调整单；项目立项与详情新增「客户、部门、产品、业务线、BD、BU」6 维归属字段，支持项目列表多维筛选检索与资源详情展示。
+- **8 项细节与权限边界修复**：考勤导入严格核对表格月份与当前选定月份是否一致，防止误传错月数据覆盖工时与结算；修复主计划连续拖拽与保存草稿报错；统一手工周覆盖在模拟与正式回写时的周次平移结果，并限制手工周覆盖合计不可超过阶段可摊分预算；项目页禁止改动已完成阶段及把阶段结束日排到 D3 之后；切换草稿失败时不再污染当前方案编号且回写时校验草稿一致性；新增全周期岗位需求不再清空已手工保存的阶段工时；工程师退出项目后，项目经理仅可查看及确认其在组月份的考勤与月结，无权查看或确认退组后月份的数据。
+- **全栈深度审查与全面加固**：修复主计划极端周覆盖缩减归零、暂停项目恢复后无法顺带移期、阶段微调浮窗被遮挡及弹窗报错不可见等问题；打通项目设置页修改 D3 交付日及 6 维归属自动联想，锁定直接填报阶段预算不被全周期需求覆盖，补齐项目终态/暂停态守卫与批量派工切换周次刷新；收紧钉钉核对、工程师档案、异常看板、审计日志及调度岗批量代报的跨角色与退组权限隔离，修复钉钉加班双倍计数与考勤锁月/重复行校验，并通过 35 项全量自动化回归测试。
+
+---
+
+## 主计划阶段一升级：需求按周摊分看板、四系列与关键岗位、周末加班参考与 HR 未来供给 — 2026-12-17 09:38
+
+- **新增「需求趋势与缺口看板」**：在人力资源主计划中新增按工作日把阶段工时摊分到 ISO 周的趋势图，支持周/月切换、左轴标准工时与右轴折算人头双轴对比、前紧/均布/后紧曲线与手工周覆盖，以及点击柱子下钻查看并微调各项目阶段明细。
+- **四系列与关键岗位双标签汇总**：岗位新增「维保调试」，需求统计按机械、电气、软件、其他四大系列汇总（合计 100% 全量），并将机械高工、电气高工、软件高工、系统工程师、项目管理纳入关键岗位独立筛选视图（不重复计数），支持单条需求手工覆盖。
+- **周末加班自动测算与 HR 参考表**：正常周按 40h/周测算，缺口率超 +15% 的紧张周自动按周六 48h/周、周日 56h/周阶梯计算所需加班标准工时与建议人次，新增「周末加班参考 (HR)」页签与导出表格。
+- **HR 未来供给维护与项目调度标记**：支持 HR/调度/管理员按未来 4 周（按周/人请假、调出、新入职，自动与周额度请假去重）及次月至年底（按月增减员）维护未来产能；项目主单新增「周期标记（长周期/标准/紧急）」与「重要度标记（标准/重要）」。
+
+---
+
+## 新增售前项目流程与看板区分及阶段预算直接填报 — 2026-12-16 19:27
+
+- **新增售前项目流程**：项目立项弹窗顶部支持切换「正式项目立项」与「售前项目登记」，售前项目只需填基础信息并自动生成 `PRE-` 编号，期间可正常拉人进组、周派工、报工并计入月结与人力主计划；确定推进时支持一键「转为正式项目」，补全模板、报价与阶段预算后无缝转正并 100% 保留售前成员与历史工时。
+- **全系统看板与列表区分售前与正式**：项目页拆分「正式项目」与「售前项目」页签，进度泳道看板顶部单辟「售前项目专区」；运营管控总览拆分展示正式在研数与售前跟进数；报表分析、人力资源主计划、派工与报工均支持筛选并带 `[售前]` 标识。
+- **阶段预算支持直接填报预计工时与成本**：立项与阶段预算调整改为直接填写各阶段预计工时与预计成本，系统实时自动反算占比。
+- **细节优化**：项目详情抽屉第 4 个页签更名为「项目设置、移交与验收」，PM 移交入口更直观。
+
+---
+
 ## 登录页升级、标准单价口径优化与全系统体验完善 — 2026-12-16 17:08
 
 - **全新「智造实景全息」登录页**：上线新版品牌视觉登录界面，适配电脑端与手机端访问，保留账号密码与企业微信扫码/免登入口。
@@ -470,21 +514,21 @@
 
 ### 全面深度审查修复与体验/运维加固（第一批 + 第二批全量落地）
 1. **核心权限与业务流程修复（P0）**：
-   - **立项指定 PM 与项目移交**：[projectsAndDispatch.ts](file:///C:/Users/w/Desktop/Dispatch%20System/server/routes/projectsAndDispatch.ts)、[authAndMaster.ts](file:///C:/Users/w/Desktop/Dispatch%20System/server/routes/authAndMaster.ts) 新增 `/api/users/pm-options`；[ProjectsPage.tsx](file:///C:/Users/w/Desktop/Dispatch%20System/src/pages/ProjectsPage.tsx) 立项登记与项目设置页签支持指定并移交「负责项目经理（PM）」，彻底解决管理员/调度岗代立项后实际 PM 无权审批工时/加班的问题。
+   - **立项指定 PM 与项目移交**：[projectsAndDispatch.ts](../server/routes/projectsAndDispatch.ts)、[authAndMaster.ts](../server/routes/authAndMaster.ts) 新增 `/api/users/pm-options`；[ProjectsPage.tsx](../src/pages/ProjectsPage.tsx) 立项登记与项目设置页签支持指定并移交「负责项目经理（PM）」，彻底解决管理员/调度岗代立项后实际 PM 无权审批工时/加班的问题。
    - **RBAC 全链路加固**：
-     - [projectsAndDispatch.ts](file:///C:/Users/w/Desktop/Dispatch%20System/server/routes/projectsAndDispatch.ts)：`GET /api/projects/:id` 对工程师角色脱敏成员单价（`standard_rate`）与项目成本字段；新增 `assertCanManageProject` 校验 PM 仅可操作本人负责项目；
-     - [auth.ts](file:///C:/Users/w/Desktop/Dispatch%20System/server/auth.ts)：`verifyToken` 改用 `crypto.timingSafeEqual`，`requireAuth` 实时查库校验 `is_active` 与最新角色，账号停用/改角色即时生效；
-     - [timesheetsAndSettlement.ts](file:///C:/Users/w/Desktop/Dispatch%20System/server/routes/timesheetsAndSettlement.ts)：`POST /api/timesheets` 严格限制仅 `admin/dispatcher/pm/engineer` 可提交（拦截 `hr`）并校验 PM 项目归属。
-   - **钉钉半天请假不双扣 & CSV 表头精准匹配**：[dingtalk.ts](file:///C:/Users/w/Desktop/Dispatch%20System/server/routes/dingtalk.ts) 修复 `sync-to-snapshots` 对净出勤工时重复减 `leave_hours` 的缺陷，并修复 `import-csv` 中「应出勤工时」误匹配为「实际出勤工时」的表头优先级问题；同时升级 `/api/dingtalk/sync` 在 Token 鉴权后自动按手机号匹配钉钉 `userid` 并拉取考勤打卡明细。
+     - [projectsAndDispatch.ts](../server/routes/projectsAndDispatch.ts)：`GET /api/projects/:id` 对工程师角色脱敏成员单价（`standard_rate`）与项目成本字段；新增 `assertCanManageProject` 校验 PM 仅可操作本人负责项目；
+     - [auth.ts](../server/auth.ts)：`verifyToken` 改用 `crypto.timingSafeEqual`，`requireAuth` 实时查库校验 `is_active` 与最新角色，账号停用/改角色即时生效；
+     - [timesheetsAndSettlement.ts](../server/routes/timesheetsAndSettlement.ts)：`POST /api/timesheets` 严格限制仅 `admin/dispatcher/pm/engineer` 可提交（拦截 `hr`）并校验 PM 项目归属。
+   - **钉钉半天请假不双扣 & CSV 表头精准匹配**：[dingtalk.ts](../server/routes/dingtalk.ts) 修复 `sync-to-snapshots` 对净出勤工时重复减 `leave_hours` 的缺陷，并修复 `import-csv` 中「应出勤工时」误匹配为「实际出勤工时」的表头优先级问题；同时升级 `/api/dingtalk/sync` 在 Token 鉴权后自动按手机号匹配钉钉 `userid` 并拉取考勤打卡明细。
 2. **数据一致性与时区/编码加固（P1）**：
-   - **北京时间（UTC+8）本地日期统一**：[domain.ts](file:///C:/Users/w/Desktop/Dispatch%20System/src/shared/domain.ts) 新增 `getLocalDateStr`、`getLocalDateOffsetStr`、`getLocalDateTimeStr`，全栈清理 `toISOString()` 导致凌晨 00:00–07:59 日期错位与审批时间慢 8 小时问题。
-   - **超额待审工时微调与锁月防篡改**：[timesheetsAndSettlement.ts](file:///C:/Users/w/Desktop/Dispatch%20System/server/routes/timesheetsAndSettlement.ts) 放宽主管修改待审超额工时的旧版硬拦截，并拦截非管理员修改/审批/补报「已结算锁定月份」的历史工时。
-   - **业务线重命名级联 + 驳回加班重提 + 账号重置密码 + GBK CSV 兼容**：业务线改名事务级联同步项目与工程师档案；周末加班被驳回后按原工时重提自动重置为「待批」；[AdminSettingsPage.tsx](file:///C:/Users/w/Desktop/Dispatch%20System/src/pages/AdminSettingsPage.tsx) 补齐「编辑 / 重置密码」弹窗并将页签更名为「岗位模板库」；[api.ts](file:///C:/Users/w/Desktop/Dispatch%20System/src/api.ts) 新增 `readCsvFileWithEncoding` 自动识别 UTF-8 / GB18030 中文 Excel CSV。
+   - **北京时间（UTC+8）本地日期统一**：[domain.ts](../src/shared/domain.ts) 新增 `getLocalDateStr`、`getLocalDateOffsetStr`、`getLocalDateTimeStr`，全栈清理 `toISOString()` 导致凌晨 00:00–07:59 日期错位与审批时间慢 8 小时问题。
+   - **超额待审工时微调与锁月防篡改**：[timesheetsAndSettlement.ts](../server/routes/timesheetsAndSettlement.ts) 放宽主管修改待审超额工时的旧版硬拦截，并拦截非管理员修改/审批/补报「已结算锁定月份」的历史工时。
+   - **业务线重命名级联 + 驳回加班重提 + 账号重置密码 + GBK CSV 兼容**：业务线改名事务级联同步项目与工程师档案；周末加班被驳回后按原工时重提自动重置为「待批」；[AdminSettingsPage.tsx](../src/pages/AdminSettingsPage.tsx) 补齐「编辑 / 重置密码」弹窗并将页签更名为「岗位模板库」；[api.ts](../src/api.ts) 新增 `readCsvFileWithEncoding` 自动识别 UTF-8 / GB18030 中文 Excel CSV。
 3. **全站弹窗美化、检索分页、移动端适配与服务器运维（P2）**：
-   - **全站消除原生弹窗**：新增 [ActionDialog.tsx](file:///C:/Users/w/Desktop/Dispatch%20System/src/components/ActionDialog.tsx)，替换全站全部 12 处 `window.prompt()` / `window.confirm()`。
+   - **全站消除原生弹窗**：新增 [ActionDialog.tsx](../src/components/ActionDialog.tsx)，替换全站全部 12 处 `window.prompt()` / `window.confirm()`。
    - **高频页面检索筛选与分页**：为项目列表、工程师列表、报工台账、派工列表与全链路审计日志（含后端 `module`/`keyword`/`limit`/`offset` 支持）补齐搜索筛选与分页。
-   - **移动端抽屉菜单 + 待审报工撤回**：[App.tsx](file:///C:/Users/w/Desktop/Dispatch%20System/src/App.tsx) 新增窄屏/手机端自适应抽屉侧边栏；[TimesheetsPage.tsx](file:///C:/Users/w/Desktop/Dispatch%20System/src/pages/TimesheetsPage.tsx) 支持工程师撤回本人「待审/驳回」报工单（`DELETE /api/timesheets/:id`）。
-   - **SQLite 索引、定时 WAL 落盘与自动备份**：[db.ts](file:///C:/Users/w/Desktop/Dispatch%20System/server/db.ts) 新增 11 条高频索引；[index.ts](file:///C:/Users/w/Desktop/Dispatch%20System/server/index.ts) 新增 `/api/system/info`（支持 `ERS_ENV_LABEL=内网测试环境`、`ERS_DEMO_MODE`）、30 分钟定时 WAL checkpoint 及 `SIGTERM`/`SIGINT` 优雅停机；内网服 `172.16.9.62` 配置每日 03:00 自动热备份脚本（保留 30 天）；下线本机 `localhost:5173`，全面收敛至内网测试服 `http://172.16.9.62:3080`。
+   - **移动端抽屉菜单 + 待审报工撤回**：[App.tsx](../src/App.tsx) 新增窄屏/手机端自适应抽屉侧边栏；[TimesheetsPage.tsx](../src/pages/TimesheetsPage.tsx) 支持工程师撤回本人「待审/驳回」报工单（`DELETE /api/timesheets/:id`）。
+   - **SQLite 索引、定时 WAL 落盘与自动备份**：[db.ts](../server/db.ts) 新增 11 条高频索引；[index.ts](../server/index.ts) 新增 `/api/system/info`（支持 `ERS_ENV_LABEL=内网测试环境`、`ERS_DEMO_MODE`）、30 分钟定时 WAL checkpoint 及 `SIGTERM`/`SIGINT` 优雅停机；内网服 `172.16.9.62` 配置每日 03:00 自动热备份脚本（保留 30 天）；下线本机 `localhost:5173`，全面收敛至内网测试服 `http://172.16.9.62:3080`。
 
 ---
 
@@ -492,9 +536,9 @@
 
 ### 上线前全量代码审查加固与手册同步
 1. **生产级隐患修复**：
-   - [initProd.ts](file:///C:/Users/w/Desktop/Dispatch%20System/server/initProd.ts)：补齐生产纯净库初始化时的默认 `business_lines`（4 条基础业务线）、`stage_templates`（技术研发类 6 阶段 / 产品设计类 7 阶段）与 `dingtalk_config (id=1)` 初始化，确保纯净库开箱即可立项、配置钉钉。
-   - [dingtalk.ts](file:///C:/Users/w/Desktop/Dispatch%20System/server/routes/dingtalk.ts)：将 `PUT /api/dingtalk/config` 改为 `INSERT ... ON CONFLICT(id) DO UPDATE` 幂等写入，并将默认月份/模板日期改为动态当前日期。
-   - 清理前后端硬编码日期兜底（[TimesheetsPage.tsx](file:///C:/Users/w/Desktop/Dispatch%20System/src/pages/TimesheetsPage.tsx)、[ProjectsPage.tsx](file:///C:/Users/w/Desktop/Dispatch%20System/src/pages/ProjectsPage.tsx)、[DispatchPage.tsx](file:///C:/Users/w/Desktop/Dispatch%20System/src/pages/DispatchPage.tsx)、[timesheetsAndSettlement.ts](file:///C:/Users/w/Desktop/Dispatch%20System/server/routes/timesheetsAndSettlement.ts)、[projectsAndDispatch.ts](file:///C:/Users/w/Desktop/Dispatch%20System/server/routes/projectsAndDispatch.ts)），统一改为动态 `getCurrentWeekCode()` / `getCurrentMonthCode()` / 当天日期。
+   - [initProd.ts](../server/initProd.ts)：补齐生产纯净库初始化时的默认 `business_lines`（4 条基础业务线）、`stage_templates`（技术研发类 6 阶段 / 产品设计类 7 阶段）与 `dingtalk_config (id=1)` 初始化，确保纯净库开箱即可立项、配置钉钉。
+   - [dingtalk.ts](../server/routes/dingtalk.ts)：将 `PUT /api/dingtalk/config` 改为 `INSERT ... ON CONFLICT(id) DO UPDATE` 幂等写入，并将默认月份/模板日期改为动态当前日期。
+   - 清理前后端硬编码日期兜底（[TimesheetsPage.tsx](../src/pages/TimesheetsPage.tsx)、[ProjectsPage.tsx](../src/pages/ProjectsPage.tsx)、[DispatchPage.tsx](../src/pages/DispatchPage.tsx)、[timesheetsAndSettlement.ts](../server/routes/timesheetsAndSettlement.ts)、[projectsAndDispatch.ts](../server/routes/projectsAndDispatch.ts)），统一改为动态 `getCurrentWeekCode()` / `getCurrentMonthCode()` / 当天日期。
 2. **全套手册与 Word 同步**：
    - 全面核对并更新 `00`～`07` 手册及标准口径表（同步内网地址 `http://172.16.9.62:3080`、简化一审与免审直通口径、钉钉考勤核对页签、自定义岗位模板库），并重新导出全部 9 份 Word 文档。
 
@@ -503,7 +547,7 @@
 ## v1.9.2 — 2026-12-11 10:42
 
 ### 服务器容器化部署
-- **新增 Docker 生产部署配置**：在项目根目录新增 [Dockerfile](file:///C:/Users/w/Desktop/Dispatch%20System/Dockerfile)（基于 `node:24-slim`、`TZ=Asia/Shanghai`）、[docker-compose.yml](file:///C:/Users/w/Desktop/Dispatch%20System/docker-compose.yml) 与 [.dockerignore](file:///C:/Users/w/Desktop/Dispatch%20System/.dockerignore)。
+- **新增 Docker 生产部署配置**：在项目根目录新增 [Dockerfile](../Dockerfile)（基于 `node:24-slim`、`TZ=Asia/Shanghai`）、[docker-compose.yml](../docker-compose.yml) 与 [.dockerignore](../.dockerignore)。
 - **生产部署上线**：已部署至内网服务器 `172.16.9.62:/opt/dispatch-system`，容器名 `ers-dispatch-system`，映射独立端口 **`3080`**（避开原有 `22/80/443/3306/5080/5432/8000/15080` 全部端口），挂载 `/opt/dispatch-system/data:/app/data` 持久化 SQLite 数据库与 JWT 密钥。
 
 ---
@@ -511,7 +555,7 @@
 ## v1.9.1 — 2026-12-11 10:36
 
 ### 视觉升级
-- **登录页面仿科瑞技术官网主页风格重构**（[LoginPage.tsx](file:///C:/Users/w/Desktop/Dispatch%20System/src/pages/LoginPage.tsx)）：
+- **登录页面仿科瑞技术官网主页风格重构**（[LoginPage.tsx](../src/pages/LoginPage.tsx)）：
   - 顶部采用白底企业导航条 + 科瑞环形飞翼 SVG 标志（`#005BAC` 钴蓝 + `#E8831A` 琥珀橙点缀）与右上角标志性实心钴蓝方块。
   - 主体采用左深右白分栏：左侧还原科瑞官网紫-靛-钴蓝弧形波纹与透视科技网格视觉，支持 3 组智能制造/调度定位标语切换；右侧采用纯白工程风锐利直角表单、`SIGN IN` 水印、钴蓝主登录按钮与密码显隐开关，并保留 6 个预置验收账号一键填充。
   - 底部呼应科瑞官网深海蓝（`#031836`）企业页脚栏。
@@ -522,10 +566,10 @@
 
 ### 新增：钉钉考勤核对面板
 1. **双通道数据接入**：
-   - 新增 [dingtalk.ts](file:///C:/Users/w/Desktop/Dispatch%20System/server/routes/dingtalk.ts) 与数据库表 `dingtalk_config`、`dingtalk_daily_records`、`dingtalk_reconciliations`。
+   - 新增 [dingtalk.ts](../server/routes/dingtalk.ts) 与数据库表 `dingtalk_config`、`dingtalk_daily_records`、`dingtalk_reconciliations`。
    - 支持 **钉钉每日考勤 CSV 导入**（兼容常见中文表头自动映射）与标准模板下载（`GET /api/dingtalk/template.csv`），同时预留钉钉开放平台 `AppKey / AppSecret / AgentId / CorpId` 配置与一键测试同步入口（`AppSecret` 脱敏返回）。
 2. **「人 × 月度汇总 + 逐日明细」两层联动核对与 4 类异常标红**：
-   - 在 [SettlementPage.tsx](file:///C:/Users/w/Desktop/Dispatch%20System/src/pages/SettlementPage.tsx) 新增第 3 个页签 **「钉钉考勤核对」**（[DingtalkReconcilePanel.tsx](file:///C:/Users/w/Desktop/Dispatch%20System/src/components/DingtalkReconcilePanel.tsx)）。
+   - 在 [SettlementPage.tsx](../src/pages/SettlementPage.tsx) 新增第 3 个页签 **「钉钉考勤核对」**（[DingtalkReconcilePanel.tsx](../src/components/DingtalkReconcilePanel.tsx)）。
    - 以「系统全部非驳回报工」对比「钉钉实际出勤 + 加班」（容差 `±0.5h`），自动识别 **超报、漏报（含打卡未报工）、请假冲突、加班不一致** 4 类异常；点击任意工程师行可展开逐日考勤与报工对比明细。
 3. **闭环联动与权限隔离**：
    - HR 与系统管理员支持标记人工核实状态（`待核对 / 已核实一致 / 异常待跟进` + 备注）、**一键将钉钉月度汇总同步写入「月度考勤快照台账」**（自动跳过已结算锁定记录）及导出核对差异 CSV（UTF-8 BOM）；PM 与工程师只读查看（工程师仅看本人）。
@@ -537,22 +581,22 @@
 ### 岗位模板库全面升级
 - **支持自由新建 / 复制 / 重命名 / 删除整套岗位模板**：
   - 新增 `template_sets` 表及 `/api/template-sets` 完整 CRUD 接口（支持基于已有模板一键复制明细；重命名同步级联明细与历史项目；已被项目引用的模板禁止删除）。
-  - [AdminSettingsPage.tsx](file:///C:/Users/w/Desktop/Dispatch%20System/src/pages/AdminSettingsPage.tsx)「岗位模板库」页签新增「新建整套模板」面板与模板管理标签栏（实时统计每套模板的行数、总人数、总工时）。
-  - [ProjectsPage.tsx](file:///C:/Users/w/Desktop/Dispatch%20System/src/pages/ProjectsPage.tsx) 立项弹窗、[projectsAndDispatch.ts](file:///C:/Users/w/Desktop/Dispatch%20System/server/routes/projectsAndDispatch.ts) 立项汇总与 [ReportsPage.tsx](file:///C:/Users/w/Desktop/Dispatch%20System/src/pages/ReportsPage.tsx) 四段差异筛选全面改用动态模板库联动。
+  - [AdminSettingsPage.tsx](../src/pages/AdminSettingsPage.tsx)「岗位模板库」页签新增「新建整套模板」面板与模板管理标签栏（实时统计每套模板的行数、总人数、总工时）。
+  - [ProjectsPage.tsx](../src/pages/ProjectsPage.tsx) 立项弹窗、[projectsAndDispatch.ts](../server/routes/projectsAndDispatch.ts) 立项汇总与 [ReportsPage.tsx](../src/pages/ReportsPage.tsx) 四段差异筛选全面改用动态模板库联动。
 
 ---
 
 ## v1.7.2 — 2026-12-11 10:05
 
 ### 交互体验优化
-- **周次输入框旁实时显示日期范围（`MM/DD ~ MM/DD`）**：在 [domain.ts](file:///C:/Users/w/Desktop/Dispatch%20System/src/shared/domain.ts) 新增 `formatWeekCodeRange()`，并在工作台总览（[DashboardPage.tsx](file:///C:/Users/w/Desktop/Dispatch%20System/src/pages/DashboardPage.tsx)）、人力资源主计划（[MasterPlanPage.tsx](file:///C:/Users/w/Desktop/Dispatch%20System/src/pages/MasterPlanPage.tsx)）、周派工与借用审批顶部与批量派工弹窗（[DispatchPage.tsx](file:///C:/Users/w/Desktop/Dispatch%20System/src/pages/DispatchPage.tsx)）及工时报工与审核（[TimesheetsPage.tsx](file:///C:/Users/w/Desktop/Dispatch%20System/src/pages/TimesheetsPage.tsx)）全部 6 处周次输入框旁实时展示周一～周日日期范围。
+- **周次输入框旁实时显示日期范围（`MM/DD ~ MM/DD`）**：在 [domain.ts](../src/shared/domain.ts) 新增 `formatWeekCodeRange()`，并在工作台总览（[DashboardPage.tsx](../src/pages/DashboardPage.tsx)）、人力资源主计划（[MasterPlanPage.tsx](../src/pages/MasterPlanPage.tsx)）、周派工与借用审批顶部与批量派工弹窗（[DispatchPage.tsx](../src/pages/DispatchPage.tsx)）及工时报工与审核（[TimesheetsPage.tsx](../src/pages/TimesheetsPage.tsx)）全部 6 处周次输入框旁实时展示周一～周日日期范围。
 
 ---
 
 ## v1.7.1 — 2026-12-11 09:49
 
 ### 表单精简
-- **项目立项表单移除「概览经验等级要求」**：在 [ProjectsPage.tsx](file:///C:/Users/w/Desktop/Dispatch%20System/src/pages/ProjectsPage.tsx) 中删除「概览经验等级要求」下拉框及前端状态，减少立项时的冗余填写（后端保留主责工程师等级作为兼容兜底）；同步更新 [02-项目经理与主管操作手册.md](file:///C:/Users/w/Desktop/Dispatch%20System/docs/02-%E9%A1%B9%E7%9B%AE%E7%BB%8F%E7%90%86%E4%B8%8E%E4%B8%BB%E7%AE%A1%E6%93%8D%E4%BD%9C%E6%89%8B%E5%86%8C.md) 并刷新 Word 手册。
+- **项目立项表单移除「概览经验等级要求」**：在 [ProjectsPage.tsx](../src/pages/ProjectsPage.tsx) 中删除「概览经验等级要求」下拉框及前端状态，减少立项时的冗余填写（后端保留主责工程师等级作为兼容兜底）；同步更新 [02-项目经理与主管操作手册.md](./02-项目经理与主管操作手册.md) 并刷新 Word 手册。
 
 ---
 
@@ -578,7 +622,7 @@
    - **共享类型与前端界面**：`src/shared/domain.ts` 将 `UserRole` 由 `'finance'` 调整为 `'hr'`（显示名称 `HR`）；同步更新 `App.tsx` 菜单权限、`LoginPage.tsx` 演示账号卡片、`SettlementPage.tsx` 与 `DashboardPage.tsx` 角色校验及文案。
    - **后端 RBAC 与种子数据**：全面更新 `authAndMaster.ts`、`projectsAndDispatch.ts`、`timesheetsAndSettlement.ts` 中的 `requireRoles` 校验为 `'hr'`；`server/seed.ts` 演示账号调整为 `hr`（显示名 `HR·人事绩效`，部门 `人力资源部`，初始密码 `Erp@2026`）；`server/verify.ts` 同步更新为 `hr` 账号验证。
    - **数据库平滑迁移**：`server/db.ts` 更新 `users.role` 的 `CHECK` 约束为 `('admin', 'dispatcher', 'pm', 'engineer', 'hr')`，并在 `initSchema()` 内新增旧库自动迁移逻辑（自动将既有 `'finance'` 角色及默认账号 `finance` 迁移为 `'hr'` / `hr`，并同步修正审计日志 `operator_role`）。
-   - **操作手册同步**：新增 [04-HR操作手册.md](file:///C:/Users/w/Desktop/Dispatch%20System/docs/04-HR%E6%93%8D%E4%BD%9C%E6%89%8B%E5%86%8C.md) 替换原财务岗手册，并同步更新 `00`～`07` 全套手册中的角色名称与账号引用。
+   - **操作手册同步**：新增 [04-HR操作手册.md](./04-HR操作手册.md) 替换原财务岗手册，并同步更新 `00`～`07` 全套手册中的角色名称与账号引用。
 
 ---
 

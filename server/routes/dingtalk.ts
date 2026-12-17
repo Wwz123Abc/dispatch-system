@@ -126,17 +126,21 @@ export function buildDingtalkReconciliation(
             `SELECT DISTINCT e.* FROM engineers e
              WHERE EXISTS (
                SELECT 1 FROM project_members pm JOIN projects p ON p.id = pm.project_id
-               WHERE pm.engineer_id = e.id AND pm.member_status = '在组' AND p.pm_user_id = ?
-             ) OR EXISTS (
-               SELECT 1 FROM dispatches d JOIN projects p ON p.id = d.project_id
-               WHERE d.engineer_id = e.id AND p.pm_user_id = ?
-             ) OR EXISTS (
-               SELECT 1 FROM timesheets t JOIN projects p ON p.id = t.project_id
-               WHERE t.engineer_id = e.id AND p.pm_user_id = ?
+               WHERE pm.engineer_id = e.id
+                 AND p.pm_user_id = ?
+                 AND (TRIM(COALESCE(pm.join_date, '')) = '' OR substr(TRIM(pm.join_date), 1, 7) <= ?)
+                 AND (
+                   pm.member_status = '在组'
+                   OR (
+                     pm.member_status = '已退出'
+                     AND TRIM(COALESCE(pm.exit_date, '')) != ''
+                     AND substr(TRIM(pm.exit_date), 1, 7) >= ?
+                   )
+                 )
              )
              ORDER BY e.id ASC`
           )
-          .all(pmUserIdFilter, pmUserIdFilter, pmUserIdFilter)
+          .all(pmUserIdFilter, monthCode, monthCode)
       : db.prepare(`SELECT * FROM engineers ORDER BY id ASC`).all()
   ) as Record<string, any>[];
 
@@ -263,11 +267,11 @@ export function buildDingtalkReconciliation(
           dayAnomalies.push('请假冲突');
         }
         // 2. 漏报 / 超报
-        if (dtActual > 0 && daySysTotal <= 0) {
+        if (dtTotal > 0 && daySysTotal <= 0) {
           dayAnomalies.push('漏报');
         } else if (daySysTotal > dtTotal + 0.5) {
           dayAnomalies.push('超报');
-        } else if (dtActual > 0 && daySysTotal < dtActual - 0.5) {
+        } else if (dtTotal > 0 && daySysTotal < dtTotal - 0.5) {
           dayAnomalies.push('漏报');
         }
         // 3. 加班不一致
@@ -470,6 +474,17 @@ dingtalkRouter.post(
       }
 
       const accessToken = data.access_token;
+      const lockedEngSet = new Set<number>();
+      for (const r of db
+        .prepare(`SELECT engineer_id FROM attendance_snapshots WHERE month_code = ? AND is_latest = 1 AND is_settled = 1`)
+        .all(monthCode) as { engineer_id: number }[]) {
+        lockedEngSet.add(Number(r.engineer_id));
+      }
+      for (const r of db
+        .prepare(`SELECT engineer_id FROM monthly_settlements WHERE month_code = ? AND is_confirmed = 1`)
+        .all(monthCode) as { engineer_id: number }[]) {
+        lockedEngSet.add(Number(r.engineer_id));
+      }
       // 尝试按工程师档案 contact（11位手机号）匹配钉钉 userid 并拉取当月考勤明细
       let matchedUsers = 0;
       let pulledCount = 0;
@@ -630,16 +645,18 @@ dingtalkRouter.post(
 
                 if (val.onMs && val.offMs && val.offMs > val.onMs) {
                   const spanH = (val.offMs - val.onMs) / 3600000;
-                  actualH = Number(Math.min(16, Math.max(0, spanH > 5 ? spanH - 1 : spanH)).toFixed(2));
+                  const workedH = Number(Math.min(16, Math.max(0, spanH > 5 ? spanH - 1 : spanH)).toFixed(2));
                   if (isWeekend) {
-                    overtimeH = actualH;
+                    actualH = 0;
+                    overtimeH = workedH;
                   } else {
-                    if (val.hasLeaveApproval && actualH < shouldAttendH) {
-                      leaveH = Number(Math.max(0, shouldAttendH - actualH).toFixed(2));
+                    actualH = Math.min(shouldAttendH, workedH);
+                    if (val.hasLeaveApproval && workedH < shouldAttendH) {
+                      leaveH = Number(Math.max(0, shouldAttendH - workedH).toFixed(2));
                       attStatus = '半天请假';
                     }
-                    if (actualH > shouldAttendH) {
-                      overtimeH = Number((actualH - shouldAttendH).toFixed(2));
+                    if (workedH > shouldAttendH) {
+                      overtimeH = Number((workedH - shouldAttendH).toFixed(2));
                     }
                   }
                 } else if (val.on || val.off) {
@@ -657,6 +674,9 @@ dingtalkRouter.post(
                   attStatus = '请假';
                 }
 
+                if (lockedEngSet.has(engId)) {
+                  continue;
+                }
                 upsertApiStmt.run(
                   engId,
                   wd.slice(0, 7),
@@ -767,6 +787,11 @@ dingtalkRouter.post(
       res.status(400).json({ error: '请上传或粘贴钉钉考勤 CSV 内容' });
       return;
     }
+    const selectedMonth = String(monthCode || '').trim();
+    if (selectedMonth && !isValidMonthCode(selectedMonth)) {
+      res.status(400).json({ error: `无效月份格式：${selectedMonth}（应为 YYYY-MM）` });
+      return;
+    }
 
     const lines = csvText
       .replace(/^\uFEFF/, '')
@@ -812,6 +837,20 @@ dingtalkRouter.post(
     let imported = 0;
     let updated = 0;
     const errors: string[] = [];
+    const seenKeys = new Set<string>();
+    const settledMonths = new Set(
+      (
+        db.prepare(`SELECT DISTINCT month_code FROM attendance_snapshots WHERE is_settled = 1`).all() as {
+          month_code: string;
+        }[]
+      ).map((r) => r.month_code)
+    );
+    const checkSettledEngStmt = db.prepare(
+      `SELECT 1 FROM attendance_snapshots WHERE engineer_id = ? AND month_code = ? AND is_settled = 1 LIMIT 1`
+    );
+    const checkConfirmedSettlementStmt = db.prepare(
+      `SELECT 1 FROM monthly_settlements WHERE engineer_id = ? AND month_code = ? AND is_confirmed = 1 LIMIT 1`
+    );
 
     const checkExistStmt = db.prepare(
       `SELECT id FROM dingtalk_daily_records WHERE engineer_id = ? AND work_date = ?`
@@ -860,6 +899,23 @@ dingtalkRouter.post(
           continue;
         }
         const rowMonth = toMonthCode(workDate);
+        if (selectedMonth && rowMonth !== selectedMonth) {
+          errors.push(`第 ${i + 1} 行：日期 ${workDate} 属于 ${rowMonth}，与当前选定月份 ${selectedMonth} 不一致`);
+          continue;
+        }
+        const dupKey = `${eng.id}:${workDate}`;
+        if (seenKeys.has(dupKey)) {
+          errors.push(`第 ${i + 1} 行：工程师「${eng.name}」在 ${workDate} 存在重复记录`);
+          continue;
+        }
+        seenKeys.add(dupKey);
+        if (
+          (settledMonths.has(rowMonth) && checkSettledEngStmt.get(eng.id, rowMonth)) ||
+          Boolean(checkConfirmedSettlementStmt.get(eng.id, rowMonth))
+        ) {
+          errors.push(`第 ${i + 1} 行：${rowMonth} 考勤快照或月度结算已锁定归档，禁止导入覆盖`);
+          continue;
+        }
         const shouldRaw = (cols[colShould] ?? '').trim();
         const actualRaw = (cols[colActual] ?? '').trim();
         const otRaw = (cols[colOt] ?? '').trim();
@@ -884,9 +940,10 @@ dingtalkRouter.post(
           otH > 24 ||
           !Number.isFinite(leaveH) ||
           leaveH < 0 ||
-          leaveH > 24
+          leaveH > 24 ||
+          actualH + otH + leaveH > 24
         ) {
-          errors.push(`第 ${i + 1} 行：工时数值无效（须为 0 ~ 24 之间的数字）`);
+          errors.push(`第 ${i + 1} 行：工时数值无效（各项须为 0~24 且单日出勤+加班+请假合计不可超过 24h）`);
           continue;
         }
         const checkIn = (cols[colIn] || '').trim();
@@ -1028,7 +1085,7 @@ dingtalkRouter.post(
       .prepare(
         `SELECT engineer_id,
                 COALESCE(SUM(should_attend_hours), 0) as should_h,
-                COALESCE(SUM(actual_attend_hours), 0) as actual_h,
+                COALESCE(SUM(actual_attend_hours), 0) + COALESCE(SUM(overtime_hours), 0) as actual_h,
                 COALESCE(SUM(leave_hours), 0) as leave_h
          FROM dingtalk_daily_records
          WHERE month_code = ?
@@ -1046,6 +1103,14 @@ dingtalkRouter.post(
       return;
     }
 
+    const confirmedSet = new Set<number>(
+      (
+        db
+          .prepare(`SELECT engineer_id FROM monthly_settlements WHERE month_code = ? AND is_confirmed = 1`)
+          .all(monthCode) as { engineer_id: number }[]
+      ).map((x) => Number(x.engineer_id))
+    );
+
     let synced = 0;
     let skippedSettled = 0;
 
@@ -1055,7 +1120,7 @@ dingtalkRouter.post(
         const shouldH = Number(Number(r.should_h).toFixed(2));
         const actualH = Number(Number(r.actual_h).toFixed(2));
         const leaveH = Number(Number(r.leave_h).toFixed(2));
-        // 钉钉每日 actual_attend_hours 已为扣除请假后的净出勤工时，不再重复扣减 leaveH
+        // 钉钉每日 actual_attend_hours + overtime_hours 已含出勤与加班净工时，不再重复扣减 leaveH
         const availH = Number(Math.max(0, actualH).toFixed(2));
 
         const existing = db
@@ -1064,7 +1129,7 @@ dingtalkRouter.post(
           )
           .get(r.engineer_id, monthCode) as Record<string, any> | undefined;
 
-        if (existing && existing.is_settled) {
+        if ((existing && existing.is_settled) || confirmedSet.has(r.engineer_id)) {
           skippedSettled++;
           continue;
         }

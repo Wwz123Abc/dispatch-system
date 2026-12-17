@@ -8,9 +8,30 @@ import {
   ArrowRight,
   RefreshCw,
   TrendingUp,
+  BarChart3,
+  Clock,
+  UserPlus,
+  X,
+  Trash2,
+  SlidersHorizontal,
+  Sparkles,
+  Save,
+  RotateCcw,
+  CheckCircle2,
+  ClipboardList,
 } from 'lucide-react';
-import { apiFetch, downloadCsv, fmtPct, type CurrentUser } from '../api';
-import { getCurrentWeekCode, formatWeekCodeRange, JOB_ROLES } from '../shared/domain';
+import { apiFetch, downloadCsv, fmtMoney, fmtPct, type CurrentUser } from '../api';
+import { MasterPlanGanttSim } from '../components/MasterPlanGanttSim';
+import {
+  EXP_LEVELS,
+  getCurrentMonthCode,
+  getCurrentWeekCode,
+  formatWeekCodeRange,
+  JOB_ROLES,
+  KEY_ROLE_TYPES,
+  ROLE_SERIES,
+  STAGE_DISTRIBUTION_CURVES,
+} from '../shared/domain';
 
 interface TrendPoint {
   label: string;
@@ -158,6 +179,251 @@ const TrendLineChart: React.FC<{
   );
 };
 
+const DemandSupplyDualAxisChart: React.FC<{
+  buckets: any[];
+  selectedWeek: string | null;
+  onSelectBucket: (b: any) => void;
+}> = ({ buckets, selectedWeek, onSelectBucket }) => {
+  const width = 920;
+  const height = 290;
+  const padL = 56;
+  const padR = 54;
+  const padT = 26;
+  const padB = 46;
+  const plotW = width - padL - padR;
+  const plotH = height - padT - padB;
+
+  const maxH = Math.max(
+    40,
+    ...buckets.flatMap((b) => [b.demandHours || 0, b.effectiveSupplyHours || 0, b.normalSupplyHours || 0])
+  );
+  const yMaxH = Math.ceil(maxH / 20) * 20;
+  const refBucket =
+    buckets.find((b) => Number(b.demandHours) > 0 && Number(b.demandHeadcount) > 0) ||
+    buckets.find((b) => Number(b.effectiveSupplyHours) > 0 && Number(b.supplyHeadcount) > 0);
+  const refUnitStd = refBucket
+    ? Number(refBucket.demandHours) > 0 && Number(refBucket.demandHeadcount) > 0
+      ? Number(refBucket.demandHours) / Number(refBucket.demandHeadcount)
+      : Number(refBucket.effectiveSupplyHours) / Number(refBucket.supplyHeadcount)
+    : Number(buckets[0]?.avgPersonWeekStdHours) || 32;
+  const yMaxHead = yMaxH / Math.max(1, refUnitStd);
+
+  const slotW = buckets.length > 0 ? plotW / buckets.length : plotW;
+  const barW = Math.min(26, Math.max(10, slotW * 0.34));
+  const yAtH = (h: number) => padT + plotH - (h / yMaxH) * plotH;
+
+  // Gap rate line mapped to secondary visual band or proportional to plotH (-50% ~ +100%)
+  const clampRate = (r: number) => Math.max(-0.5, Math.min(1.0, r));
+  const yAtRate = (r: number) => padT + plotH - ((clampRate(r) + 0.5) / 1.5) * plotH;
+
+  const ticks = [0, 0.25, 0.5, 0.75, 1];
+  const ratePolyline =
+    buckets.length > 1
+      ? buckets
+          .map((b, i) => {
+            const cx = padL + slotW * (i + 0.5);
+            return `${cx.toFixed(1)},${yAtRate(Number(b.normalGapRate || 0)).toFixed(1)}`;
+          })
+          .join(' ')
+      : '';
+
+  return (
+    <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 sm:p-5 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-semibold text-slate-900">
+            需求 vs 供给双轴趋势与缺口看板（点击任意柱子可下钻阶段清单）
+          </h3>
+          <p className="text-xs text-slate-500">
+            左轴：标准工时（h） · 右轴：折算人头（人） · 缺口率 &gt; +15% 判紧张（启用周六/周日加班），&lt; -20% 判闲置
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-700">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-3 h-3 rounded-sm bg-indigo-600 inline-block" /> 需求标准工时
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-3 h-3 rounded-sm bg-slate-400 inline-block" /> 正常 40h 供给
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-3 h-3 rounded-sm bg-amber-400 inline-block" /> 启用周末加班供给
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-4 h-0.5 bg-rose-600 inline-block" /> 40h基准缺口率
+          </span>
+        </div>
+      </div>
+
+      <div className="w-full overflow-x-auto">
+        <svg viewBox={`0 0 ${width} ${height}`} className="w-full min-w-[680px] h-72">
+          {ticks.map((t) => {
+            const y = padT + plotH * (1 - t);
+            const valH = Math.round(yMaxH * t);
+            const valHead = (yMaxHead * t).toFixed(1);
+            return (
+              <g key={t}>
+                <line x1={padL} y1={y} x2={width - padR} y2={y} stroke="#e2e8f0" strokeDasharray="3 3" />
+                <text x={padL - 8} y={y + 3} textAnchor="end" className="fill-slate-500 text-[10px]">
+                  {valH}h
+                </text>
+                <text x={width - padR + 8} y={y + 3} textAnchor="start" className="fill-indigo-500 text-[10px]">
+                  {valHead}人
+                </text>
+              </g>
+            );
+          })}
+
+          {/* +15% 紧张警戒线 */}
+          <line
+            x1={padL}
+            y1={yAtRate(0.15)}
+            x2={width - padR}
+            y2={yAtRate(0.15)}
+            stroke="#e11d48"
+            strokeDasharray="4 3"
+            strokeOpacity="0.45"
+          />
+          <text x={width - padR - 4} y={yAtRate(0.15) - 3} textAnchor="end" className="fill-rose-600 text-[9px]">
+            +15% 紧张线
+          </text>
+
+          {/* -20% 闲置参考线 */}
+          <line
+            x1={padL}
+            y1={yAtRate(-0.2)}
+            x2={width - padR}
+            y2={yAtRate(-0.2)}
+            stroke="#059669"
+            strokeDasharray="4 3"
+            strokeOpacity="0.45"
+          />
+          <text x={width - padR - 4} y={yAtRate(-0.2) + 10} textAnchor="end" className="fill-emerald-700 text-[9px]">
+            -20% 闲置线
+          </text>
+
+          {buckets.map((b, i) => {
+            const cx = padL + slotW * (i + 0.5);
+            const demX = cx - barW - 2;
+            const supX = cx + 2;
+            const demY = yAtH(b.demandHours || 0);
+            const demH = Math.max(0, padT + plotH - demY);
+
+            const normSup = b.normalSupplyHours || 0;
+            const effSup = b.effectiveSupplyHours || normSup;
+            const normY = yAtH(normSup);
+            const normH = Math.max(0, padT + plotH - normY);
+            const effY = yAtH(effSup);
+            const extraOtH = Math.max(0, normY - effY);
+            const isSelected = selectedWeek === b.weekCode;
+            const isTight = b.tensionStatus === '紧张';
+
+            return (
+              <g
+                key={b.weekCode}
+                onClick={() => onSelectBucket(b)}
+                className="cursor-pointer group"
+              >
+                <title>
+                  {`${b.weekCode} (${b.tensionStatus} · ${b.overtimeMode})\n需求: ${b.demandHours}h (${b.demandHeadcount}人)\n40h基准供给: ${b.normalSupplyHours}h\n有效供给: ${b.effectiveSupplyHours}h (${b.supplyHeadcount}人)\n基准缺口率: ${(Number(b.normalGapRate || 0) * 100).toFixed(1)}%`}
+                </title>
+                {isSelected && (
+                  <rect
+                    x={cx - slotW * 0.45}
+                    y={padT - 4}
+                    width={slotW * 0.9}
+                    height={plotH + 8}
+                    rx={6}
+                    fill="#eef2ff"
+                    stroke="#6366f1"
+                    strokeWidth="1"
+                  />
+                )}
+                <rect
+                  x={demX}
+                  y={demY}
+                  width={barW}
+                  height={demH}
+                  rx={3}
+                  fill={isTight ? '#4338ca' : '#4f46e5'}
+                  className="group-hover:opacity-85"
+                />
+                <rect
+                  x={supX}
+                  y={normY}
+                  width={barW}
+                  height={normH}
+                  rx={extraOtH > 0 ? 0 : 3}
+                  fill="#94a3b8"
+                  className="group-hover:opacity-85"
+                />
+                {extraOtH > 0 && (
+                  <rect
+                    x={supX}
+                    y={effY}
+                    width={barW}
+                    height={extraOtH}
+                    rx={3}
+                    fill="#f59e0b"
+                    className="group-hover:opacity-85"
+                  />
+                )}
+                <text
+                  x={cx}
+                  y={height - 20}
+                  textAnchor="middle"
+                  className={`text-[10px] font-mono ${isSelected ? 'fill-indigo-700 font-bold' : 'fill-slate-600'}`}
+                >
+                  {String(b.weekCode).replace(/^\d{4}-/, '')}
+                </text>
+                <text
+                  x={cx}
+                  y={height - 7}
+                  textAnchor="middle"
+                  className={`text-[9px] ${
+                    b.tensionStatus === '紧张'
+                      ? 'fill-rose-600 font-semibold'
+                      : b.tensionStatus === '闲置'
+                      ? 'fill-emerald-600'
+                      : 'fill-slate-400'
+                  }`}
+                >
+                  {b.tensionStatus}
+                </text>
+              </g>
+            );
+          })}
+
+          {ratePolyline && (
+            <polyline
+              fill="none"
+              stroke="#e11d48"
+              strokeWidth="2"
+              points={ratePolyline}
+            />
+          )}
+          {buckets.map((b, i) => {
+            const cx = padL + slotW * (i + 0.5);
+            const cy = yAtRate(Number(b.normalGapRate || 0));
+            return (
+              <circle
+                key={`pt-${b.weekCode}`}
+                cx={cx}
+                cy={cy}
+                r={3.5}
+                fill="#e11d48"
+                stroke="#ffffff"
+                strokeWidth="1.5"
+                onClick={() => onSelectBucket(b)}
+                className="cursor-pointer"
+              />
+            );
+          })}
+        </svg>
+      </div>
+    </div>
+  );
+};
+
 interface MasterPlanPageProps {
   user: CurrentUser;
   onNavigate?: (tab: string) => void;
@@ -166,16 +432,227 @@ interface MasterPlanPageProps {
 export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate }) => {
   const [granularity, setGranularity] = useState<'week' | 'month'>('week');
   const [startWeek, setStartWeek] = useState(getCurrentWeekCode);
-  const [horizon, setHorizon] = useState(4);
+  const [horizon, setHorizon] = useState(8);
   const [jobRole, setJobRole] = useState('');
-  const [tab, setTab] = useState<'balance' | 'matrix' | 'gaps' | 'trend'>('matrix');
+  const [lifecycle, setLifecycle] = useState<'all' | 'formal' | 'presales'>('all');
+  const [seriesFilter, setSeriesFilter] = useState('');
+  const [keyRoleFilter, setKeyRoleFilter] = useState('');
+  const [projectIdFilter, setProjectIdFilter] = useState('');
+  const [tab, setTab] = useState<'demand' | 'overtime' | 'supply' | 'simulate' | 'adjustments' | 'matrix' | 'balance' | 'gaps' | 'trend'>('demand');
   const [data, setData] = useState<any>(null);
+  const [demandData, setDemandData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [simData, setSimData] = useState<any>(null);
+  const [simItems, setSimItems] = useState<any[]>([]);
+  const [simStatusChanges, setSimStatusChanges] = useState<
+    { projectId: number; targetStatus: '进行中' | '暂停' | '已终止' }[]
+  >([]);
+  const [simSourceType, setSimSourceType] = useState<'AI建议' | '手工拖拽' | '混合模拟'>('手工拖拽');
+  const [simBusy, setSimBusy] = useState(false);
+  const [simError, setSimError] = useState('');
+  const [simNotice, setSimNotice] = useState('');
+  const [simExplanation, setSimExplanation] = useState('');
+  const [simExplainSource, setSimExplainSource] = useState('');
+  const [simSupplementary, setSimSupplementary] = useState<any[]>([]);
+  const [scenarios, setScenarios] = useState<any[]>([]);
+  const [activeScenarioId, setActiveScenarioId] = useState<number | null>(null);
+  const [activeAdviceId, setActiveAdviceId] = useState<string>('');
+  const [scenarioNameInput, setScenarioNameInput] = useState('');
+  const [showSaveScenario, setShowSaveScenario] = useState(false);
+  const [showApplyModal, setShowApplyModal] = useState(false);
+  const [applyDecisions, setApplyDecisions] = useState<any[]>([]);
+  const [applyStatusDecisions, setApplyStatusDecisions] = useState<any[]>([]);
+  const [applySubmitting, setApplySubmitting] = useState(false);
+  const [hoveredSimWeek, setHoveredSimWeek] = useState<string | null>(null);
+  const [adjustmentsList, setAdjustmentsList] = useState<any[]>([]);
+  const [adjProjectOptions, setAdjProjectOptions] = useState<any[]>([]);
+  const [adjProjectFilter, setAdjProjectFilter] = useState('');
+  const [adjSourceFilter, setAdjSourceFilter] = useState('');
+  const [adjDecisionFilter, setAdjDecisionFilter] = useState('');
+  const [drillBucket, setDrillBucket] = useState<any>(null);
+  const [editingStage, setEditingStage] = useState<any>(null);
+  const [stageSchedErr, setStageSchedErr] = useState('');
+  const [stageSchedForm, setStageSchedForm] = useState({
+    planStartDate: '',
+    planEndDate: '',
+    distributionCurve: '均布',
+    overrideWeek: '',
+    overrideHours: '',
+  });
+  const [otGroupBy, setOtGroupBy] = useState<'series' | 'role'>('series');
+  const [otOnlyNeed, setOtOnlyNeed] = useState(true);
+  const [supplyList, setSupplyList] = useState<any[]>([]);
+  const [engineers, setEngineers] = useState<any[]>([]);
+  const [supplyToast, setSupplyToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [shortForm, setShortForm] = useState({
+    periodKey: getCurrentWeekCode(),
+    changeType: '请假',
+    engineerId: '',
+    personName: '',
+    jobRole: '机械',
+    expLevel: '工程师',
+    deltaBaseHours: 8,
+    notes: '',
+  });
+  const [longForm, setLongForm] = useState({
+    periodKey: getCurrentMonthCode(),
+    changeType: '增员',
+    jobRole: '机械',
+    expLevel: '工程师',
+    deltaHeadcount: 1,
+    notes: '',
+  });
   const [trendYear, setTrendYear] = useState<number>(() => new Date().getFullYear());
   const [trendPeriod, setTrendPeriod] = useState<'week' | 'month' | 'quarter' | 'year'>('month');
   const [seniorFilter, setSeniorFilter] = useState<'all_senior' | '高级工程师' | '资深工程师'>('all_senior');
   const [trendData, setTrendData] = useState<any>(null);
   const [trendLoading, setTrendLoading] = useState(false);
+
+  const canEditSupply = ['admin', 'dispatcher', 'hr'].includes(user.role);
+  const canApplyMasterPlan = ['admin', 'dispatcher'].includes(user.role);
+  const canSaveScenario = ['admin', 'dispatcher', 'pm'].includes(user.role);
+  const canEditStageSchedule = (projPmUserId?: number | null) =>
+    user.role === 'admin' || user.role === 'dispatcher' || (user.role === 'pm' && (!projPmUserId || Number(projPmUserId) === Number(user.id)));
+
+  const buildSimParams = () => ({
+    granularity: 'week' as const,
+    startWeek,
+    horizon: granularity === 'week' ? horizon : 8,
+    lifecycle,
+    series: seriesFilter || undefined,
+    keyRoleOnly: keyRoleFilter === 'ALL_KEY' ? true : undefined,
+    keyRoleType: keyRoleFilter && keyRoleFilter !== 'ALL_KEY' ? keyRoleFilter : undefined,
+    projectId: projectIdFilter ? Number(projectIdFilter) : undefined,
+  });
+
+  const toSimInputItems = (items: any[]) =>
+    (Array.isArray(items) ? items : []).map((it: any) => ({
+      projectId: Number(it.projectId),
+      stageId: Number(it.stageId),
+      newStartDate: String(it.newStartDate || it.afterStartDate || ''),
+      newEndDate: String(it.newEndDate || it.afterEndDate || ''),
+      deltaWeeks: it.deltaWeeks,
+    }));
+
+  const runSimulation = async (
+    nextItems: any[],
+    nextSource?: 'AI建议' | '手工拖拽' | '混合模拟',
+    nextStatusChanges?: { projectId: number; targetStatus: '进行中' | '暂停' | '已终止' }[]
+  ): Promise<boolean> => {
+    setSimBusy(true);
+    setSimError('');
+    const normalizedPayloadItems = toSimInputItems(nextItems);
+    const effectiveStatusChanges = nextStatusChanges !== undefined ? nextStatusChanges : simStatusChanges;
+    try {
+      const res = await apiFetch('/api/master-plan/simulate', {
+        method: 'POST',
+        body: JSON.stringify({
+          params: buildSimParams(),
+          items: normalizedPayloadItems,
+          projectStatusChanges: effectiveStatusChanges,
+        }),
+      });
+      setSimData(res);
+      setSimItems(toSimInputItems(res.items || normalizedPayloadItems));
+      if (nextStatusChanges !== undefined) setSimStatusChanges(nextStatusChanges);
+      if (nextSource) setSimSourceType(nextSource);
+      return true;
+    } catch (err: any) {
+      setSimError(err?.message || '模拟违反主计划约束，已自动回退');
+      return false;
+    } finally {
+      setSimBusy(false);
+    }
+  };
+
+  const handleGenerateAiAdvice = async () => {
+    setSimBusy(true);
+    setSimError('');
+    setSimNotice('');
+    setActiveScenarioId(null);
+    try {
+      const res = await apiFetch('/api/master-plan/balance/advise', {
+        method: 'POST',
+        body: JSON.stringify(buildSimParams()),
+      });
+      setSimData(res);
+      const items = (res.proposedItems || []).map((m: any) => ({
+        projectId: m.projectId,
+        stageId: m.stageId,
+        newStartDate: m.afterStartDate,
+        newEndDate: m.afterEndDate,
+        deltaWeeks: m.deltaWeeks,
+      }));
+      setSimItems(items);
+      setSimStatusChanges([]);
+      setSimSourceType('AI建议');
+      setActiveAdviceId(String(res.adviceId || ''));
+      setSimExplanation(res.explanation || '');
+      setSimExplainSource(res.explanationSource || '规则引擎内置解释');
+      setSimSupplementary(res.supplementaryAdvice || []);
+      setSimNotice(
+        `AI 已生成 ${items.length} 项平衡建议（${res.adviceId || 'ADV'}，草稿态，尚未回写主计划）`
+      );
+    } catch (err: any) {
+      setSimError(err?.message || '生成 AI 建议失败');
+    } finally {
+      setSimBusy(false);
+    }
+  };
+
+  const shiftStageByDays = async (projectId: number, st: any, deltaDays: number) => {
+    const addDays = (iso: string, days: number) => {
+      const d = new Date(`${iso}T00:00:00Z`);
+      d.setUTCDate(d.getUTCDate() + days);
+      return d.toISOString().slice(0, 10);
+    };
+    const nextStart = addDays(st.simStartDate, deltaDays);
+    const nextEnd = addDays(st.simEndDate, deltaDays);
+    const diffBaseDays = Math.round(
+      (new Date(`${nextStart}T00:00:00Z`).getTime() - new Date(`${st.baseStartDate}T00:00:00Z`).getTime()) /
+        86400000
+    );
+    const nextDeltaWeeks = Math.round(diffBaseDays / 7);
+    const others = simItems.filter((x) => Number(x.stageId) !== Number(st.stageId));
+    const nextItems =
+      nextStart === st.baseStartDate && nextEnd === st.baseEndDate
+        ? others
+        : [
+            ...others,
+            {
+              projectId,
+              stageId: st.stageId,
+              newStartDate: nextStart,
+              newEndDate: nextEnd,
+              deltaWeeks: nextDeltaWeeks,
+            },
+          ];
+    const nextSrc = simSourceType === 'AI建议' || simSourceType === '混合模拟' ? '混合模拟' : '手工拖拽';
+    const ok = await runSimulation(nextItems, nextSrc);
+    if (ok) setActiveScenarioId(null);
+  };
+
+  const loadScenariosAndAdjustments = async () => {
+    try {
+      const [scRes, adjRes] = await Promise.all([
+        apiFetch('/api/master-plan/scenarios'),
+        apiFetch(
+          `/api/master-plan/adjustments?${new URLSearchParams({
+            ...(adjProjectFilter ? { projectId: adjProjectFilter } : {}),
+            ...(adjSourceFilter ? { sourceType: adjSourceFilter } : {}),
+            ...(adjDecisionFilter ? { decision: adjDecisionFilter } : {}),
+          }).toString()}`
+        ),
+      ]);
+      setScenarios(scRes.scenarios || []);
+      setAdjustmentsList(adjRes.adjustments || []);
+      if (Array.isArray(adjRes.projectOptions)) {
+        setAdjProjectOptions(adjRes.projectOptions);
+      }
+    } catch {
+      // ignore non-critical load error
+    }
+  };
 
   const load = async () => {
     setLoading(true);
@@ -186,10 +663,46 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
         horizon: String(horizon),
       });
       if (jobRole) params.set('jobRole', jobRole);
-      const res = await apiFetch(`/api/master-plan?${params.toString()}`);
+      if (lifecycle !== 'all') params.set('lifecycle', lifecycle);
+
+      const dParams = new URLSearchParams({
+        granularity,
+        startWeek,
+        horizon: String(horizon),
+      });
+      if (lifecycle !== 'all') dParams.set('lifecycle', lifecycle);
+      if (seriesFilter) dParams.set('series', seriesFilter);
+      if (keyRoleFilter === 'ALL_KEY') dParams.set('keyRoleOnly', 'true');
+      else if (keyRoleFilter) dParams.set('keyRoleType', keyRoleFilter);
+      if (projectIdFilter) dParams.set('projectId', projectIdFilter);
+
+      const [res, dRes] = await Promise.all([
+        apiFetch(`/api/master-plan?${params.toString()}`),
+        apiFetch(`/api/master-plan/demand-by-week?${dParams.toString()}`),
+      ]);
       setData(res);
+      setDemandData(dRes);
+      if (drillBucket && Array.isArray(dRes?.buckets)) {
+        const updated = dRes.buckets.find((b: any) => b.weekCode === drillBucket.weekCode);
+        if (updated) setDrillBucket(updated);
+      }
+    } catch {
+      // ignore invalid intermediate filter state
     } finally {
       setLoading(false);
+    }
+  };
+
+  const loadSupplyAndEngineers = async () => {
+    try {
+      const [sRes, eRes] = await Promise.all([
+        apiFetch('/api/future-supply'),
+        apiFetch('/api/engineers'),
+      ]);
+      setSupplyList(sRes.adjustments || []);
+      setEngineers(eRes.engineers || []);
+    } catch {
+      // ignore non-critical load error
     }
   };
 
@@ -202,37 +715,105 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
         seniorFilter,
       });
       if (jobRole) params.set('jobRole', jobRole);
+      if (lifecycle !== 'all') params.set('lifecycle', lifecycle);
       const res = await apiFetch(`/api/master-plan/trend?${params.toString()}`);
       setTrendData(res);
+    } catch {
+      // ignore non-critical trend load error
     } finally {
       setTrendLoading(false);
     }
   };
 
   useEffect(() => {
+    if (!/^\d{4}-W\d{2}$/i.test(startWeek.trim())) return;
     load();
-  }, [granularity, startWeek, horizon, jobRole]);
+  }, [granularity, startWeek, horizon, jobRole, lifecycle, seriesFilter, keyRoleFilter, projectIdFilter]);
+
+  useEffect(() => {
+    loadSupplyAndEngineers();
+    loadScenariosAndAdjustments();
+  }, []);
+
+  useEffect(() => {
+    loadScenariosAndAdjustments();
+  }, [adjProjectFilter, adjSourceFilter, adjDecisionFilter]);
+
+  useEffect(() => {
+    if (tab === 'simulate' && !simBusy && /^\d{4}-W\d{2}$/i.test(startWeek.trim())) {
+      void runSimulation(simItems);
+    }
+  }, [tab, startWeek, horizon, lifecycle, seriesFilter, keyRoleFilter, projectIdFilter]);
 
   useEffect(() => {
     loadTrend();
-  }, [trendYear, trendPeriod, seniorFilter, jobRole]);
+  }, [trendYear, trendPeriod, seniorFilter, jobRole, lifecycle]);
 
   const handleGranularityChange = (next: 'week' | 'month') => {
     setGranularity(next);
-    setHorizon(next === 'week' ? 4 : 3);
+    setHorizon(next === 'week' ? 8 : 6);
   };
 
   const handleExport = () => {
+    if (tab === 'demand') {
+      const dParams = new URLSearchParams({
+        granularity,
+        startWeek,
+        horizon: String(horizon),
+      });
+      if (lifecycle !== 'all') dParams.set('lifecycle', lifecycle);
+      if (seriesFilter) dParams.set('series', seriesFilter);
+      if (keyRoleFilter === 'ALL_KEY') dParams.set('keyRoleOnly', 'true');
+      else if (keyRoleFilter) dParams.set('keyRoleType', keyRoleFilter);
+      if (projectIdFilter) dParams.set('projectId', projectIdFilter);
+      downloadCsv(
+        `/api/exports/master-plan-demand?${dParams.toString()}`,
+        `master_plan_demand_${granularity}_${startWeek}.csv`
+      ).catch((err: any) => setSupplyToast({ type: 'err', text: err?.message || '导出需求明细失败' }));
+      return;
+    }
+    if (tab === 'overtime') {
+      const oParams = new URLSearchParams({
+        granularity,
+        startWeek,
+        horizon: String(horizon),
+        groupBy: otGroupBy,
+        onlyNeed: otOnlyNeed ? 'true' : 'false',
+      });
+      if (lifecycle !== 'all') oParams.set('lifecycle', lifecycle);
+      if (seriesFilter) oParams.set('series', seriesFilter);
+      if (keyRoleFilter === 'ALL_KEY') oParams.set('keyRoleOnly', 'true');
+      else if (keyRoleFilter) oParams.set('keyRoleType', keyRoleFilter);
+      if (projectIdFilter) oParams.set('projectId', projectIdFilter);
+      downloadCsv(
+        `/api/exports/master-plan-overtime?${oParams.toString()}`,
+        `hr_weekend_overtime_${otGroupBy}_${startWeek}.csv`
+      ).catch((err: any) => setSupplyToast({ type: 'err', text: err?.message || '导出加班测算失败' }));
+      return;
+    }
+    if (tab === 'adjustments') {
+      const aParams = new URLSearchParams();
+      if (adjProjectFilter) aParams.set('projectId', adjProjectFilter);
+      if (adjSourceFilter) aParams.set('sourceType', adjSourceFilter);
+      if (adjDecisionFilter) aParams.set('decision', adjDecisionFilter);
+      const qs = aParams.toString();
+      downloadCsv(
+        `/api/exports/master-plan-adjustments${qs ? `?${qs}` : ''}`,
+        'master_plan_adjustments.csv'
+      ).catch((err: any) => setSupplyToast({ type: 'err', text: err?.message || '导出调整台账失败' }));
+      return;
+    }
     const params = new URLSearchParams({
       granularity,
       startWeek,
       horizon: String(horizon),
     });
     if (jobRole) params.set('jobRole', jobRole);
+    if (lifecycle !== 'all') params.set('lifecycle', lifecycle);
     downloadCsv(
       `/api/exports/master-plan?${params.toString()}`,
       `master_plan_${granularity}_${startWeek}.csv`
-    );
+    ).catch((err: any) => setSupplyToast({ type: 'err', text: err?.message || '导出主计划失败' }));
   };
 
   const summary = data?.summary || {
@@ -249,6 +830,24 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
   const roleBalanceMatrix: any[] = data?.roleBalanceMatrix || [];
   const engineerMatrix: any[] = data?.engineerMatrix || [];
   const gaps: any[] = data?.gaps || [];
+  const isV17Tab = ['demand', 'simulate', 'overtime', 'supply', 'adjustments'].includes(tab);
+  const v17Summary = demandData?.summary || {
+    totalDemandHours: 0,
+    totalDemandCost: 0,
+    totalNormalSupplyHours: 0,
+    totalEffectiveSupplyHours: 0,
+    totalHardGapHours: 0,
+    tightCount: 0,
+    idleCount: 0,
+    avgDemandHeadcount: 0,
+    avgSupplyHeadcount: 0,
+  };
+  const v17TotalOtStdHours = Math.round(
+    ((demandData?.buckets || []) as any[]).reduce(
+      (s, b) => s + Number(b.satOtStdHours || 0) + Number(b.sunOtStdHours || 0),
+      0
+    ) * 10
+  ) / 10;
 
   return (
     <div className="space-y-5">
@@ -309,27 +908,41 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                 <option value={4}>未来 4 周</option>
                 <option value={8}>未来 8 周</option>
                 <option value={12}>未来 12 周</option>
+                <option value={16}>未来 16 周</option>
               </>
             ) : (
               <>
                 <option value={3}>未来 3 个月</option>
                 <option value={6}>未来 6 个月</option>
+                <option value={12}>未来 12 个月</option>
               </>
             )}
           </select>
 
           <select
-            value={jobRole}
-            onChange={(e) => setJobRole(e.target.value)}
+            value={lifecycle}
+            onChange={(e) => setLifecycle(e.target.value as 'all' | 'formal' | 'presales')}
             className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
           >
-            <option value="">全部岗位</option>
-            {JOB_ROLES.map((r) => (
-              <option key={r} value={r}>
-                {r}
-              </option>
-            ))}
+            <option value="all">全部项目（含售前）</option>
+            <option value="formal">仅正式项目</option>
+            <option value="presales">仅售前项目</option>
           </select>
+
+          {!isV17Tab && (
+            <select
+              value={jobRole}
+              onChange={(e) => setJobRole(e.target.value)}
+              className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+            >
+              <option value="">全部岗位</option>
+              {JOB_ROLES.map((r) => (
+                <option key={r} value={r}>
+                  {r}
+                </option>
+              ))}
+            </select>
+          )}
 
           <button
             onClick={load}
@@ -349,99 +962,247 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
         </div>
       </div>
 
-      {/* 4 张汇总 KPI 卡 */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-          <span className="text-xs text-slate-500">规划期剩余需求总工时</span>
-          <div className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
-            {summary.totalDemandHours}h
+      {supplyToast && (
+        <div
+          className={`p-3 rounded-xl border flex items-center justify-between text-xs ${
+            supplyToast.type === 'err'
+              ? 'bg-rose-50 border-rose-200 text-rose-700'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+          }`}
+        >
+          <span>{supplyToast.text}</span>
+          <button type="button" onClick={() => setSupplyToast(null)} className="underline cursor-pointer">
+            关闭
+          </button>
+        </div>
+      )}
+
+      {/* 4 张汇总 KPI 卡（按当前视角自动切换 V1.7 供需口径 / 排班口径） */}
+      {isV17Tab && demandData ? (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+            <div className="flex items-center justify-between">
+              <span className="text-xs text-slate-500">规划期标准工时需求</span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-medium">
+                核算工价口径
+              </span>
+            </div>
+            <div className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+              {v17Summary.totalDemandHours}h
+            </div>
+            <div className="text-xs text-slate-500 mt-1 tabular-nums">
+              核算成本：<strong>{fmtMoney(v17Summary.totalDemandCost)}</strong> · 均周 {v17Summary.avgDemandHeadcount} 人
+            </div>
           </div>
-          <div className="text-xs text-slate-400 mt-1">
-            已下发正式派工：{summary.totalExistingDispatched}h
+
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+            <div className="flex items-center justify-between">
+              <span className="text-xs text-slate-500">可用标准产能（含加班口径）</span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-medium">
+                折算利用率
+              </span>
+            </div>
+            <div className="text-2xl font-bold text-indigo-600 mt-1 tabular-nums">
+              {v17Summary.totalEffectiveSupplyHours}h
+            </div>
+            <div className="text-xs text-slate-500 mt-1 tabular-nums">
+              40h 基准：{v17Summary.totalNormalSupplyHours}h · 均周 {v17Summary.avgSupplyHeadcount} 人
+            </div>
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+            <div className="flex items-center justify-between">
+              <span className="text-xs text-slate-500">供需错配周期</span>
+              <span className="text-[10px] text-slate-400">&gt;+15% 紧张 · &lt;-20% 闲置</span>
+            </div>
+            <div className="text-2xl font-bold mt-1 tabular-nums flex items-baseline gap-2">
+              <span className="text-rose-600">{v17Summary.tightCount} 紧张</span>
+              <span className="text-slate-300 text-base">/</span>
+              <span className="text-emerald-600">{v17Summary.idleCount} 闲置</span>
+            </div>
+            <div className="text-xs text-slate-400 mt-1">
+              建议通过「AI 平衡与拖拽模拟」削峰填谷
+            </div>
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+            <div className="flex items-center justify-between">
+              <span className="text-xs text-slate-500">周末加班参考 &amp; 硬缺口</span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 font-medium">
+                HR 协同
+              </span>
+            </div>
+            <div className="text-2xl font-bold text-amber-700 mt-1 tabular-nums">
+              {v17TotalOtStdHours}h
+            </div>
+            <div className="text-xs text-slate-500 mt-1 tabular-nums">
+              超 56h/周 极限硬缺口：
+              <strong className={v17Summary.totalHardGapHours > 0 ? 'text-rose-600' : 'text-emerald-600'}>
+                {v17Summary.totalHardGapHours}h
+              </strong>
+            </div>
           </div>
         </div>
-
-        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-          <span className="text-xs text-slate-500">可用总产能 & 综合负载率</span>
-          <div className="text-2xl font-bold text-indigo-600 mt-1 tabular-nums">
-            {summary.totalCapacityHours}h
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+            <span className="text-xs text-slate-500">规划期剩余需求总工时</span>
+            <div className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+              {summary.totalDemandHours}h
+            </div>
+            <div className="text-xs text-slate-400 mt-1">
+              已下发正式派工：{summary.totalExistingDispatched}h
+            </div>
           </div>
-          <div className="text-xs text-slate-500 mt-1">
-            规划后总负载率：<strong>{fmtPct(summary.overallLoadRate)}</strong>
+
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+            <span className="text-xs text-slate-500">可用总产能 & 综合负载率</span>
+            <div className="text-2xl font-bold text-indigo-600 mt-1 tabular-nums">
+              {summary.totalCapacityHours}h
+            </div>
+            <div className="text-xs text-slate-500 mt-1">
+              规划后总负载率：<strong>{fmtPct(summary.overallLoadRate)}</strong>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+            <span className="text-xs text-slate-500">主计划建议新增排班</span>
+            <div className="text-2xl font-bold text-emerald-600 mt-1 tabular-nums">
+              {summary.totalPlannedHours}h
+            </div>
+            <div className="text-xs text-slate-400 mt-1">
+              含高配低用匹配：{summary.overqualifiedCount} 项
+            </div>
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+            <span className="text-xs text-slate-500">未满足岗位缺口</span>
+            <div
+              className={`text-2xl font-bold mt-1 tabular-nums ${
+                summary.totalGapHours > 0 ? 'text-rose-600' : 'text-emerald-600'
+              }`}
+            >
+              {summary.totalGapHours}h
+            </div>
+            <div className="text-xs text-slate-500 mt-1">
+              缺口项数：<strong>{summary.gapCount}</strong> 条
+            </div>
           </div>
         </div>
+      )}
 
-        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-          <span className="text-xs text-slate-500">主计划建议新增排班</span>
-          <div className="text-2xl font-bold text-emerald-600 mt-1 tabular-nums">
-            {summary.totalPlannedHours}h
-          </div>
-          <div className="text-xs text-slate-400 mt-1">
-            含高配低用匹配：{summary.overqualifiedCount} 项
-          </div>
-        </div>
-
-        <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-          <span className="text-xs text-slate-500">未满足岗位缺口</span>
-          <div
-            className={`text-2xl font-bold mt-1 tabular-nums ${
-              summary.totalGapHours > 0 ? 'text-rose-600' : 'text-emerald-600'
+      {/* 分组工作流导航栏 */}
+      <div className="bg-white rounded-xl border border-slate-200 p-2 shadow-sm flex flex-wrap items-center gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-1 pr-2 border-r border-slate-200">
+          <span className="text-[10px] font-semibold text-slate-400 px-1.5 uppercase">主计划核心</span>
+          <button
+            onClick={() => setTab('demand')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
+              tab === 'demand'
+                ? 'bg-indigo-600 text-white shadow-sm'
+                : 'text-slate-600 hover:bg-slate-100'
             }`}
           >
-            {summary.totalGapHours}h
-          </div>
-          <div className="text-xs text-slate-500 mt-1">
-            缺口项数：<strong>{summary.gapCount}</strong> 条
-          </div>
+            <BarChart3 className="w-3.5 h-3.5" />
+            需求趋势与缺口看板
+          </button>
+          <button
+            onClick={() => setTab('simulate')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
+              tab === 'simulate'
+                ? 'bg-violet-600 text-white shadow-sm'
+                : 'text-slate-600 hover:bg-violet-50 hover:text-violet-700'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            AI 平衡与拖拽模拟
+          </button>
+          <button
+            onClick={() => setTab('adjustments')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
+              tab === 'adjustments'
+                ? 'bg-indigo-600 text-white shadow-sm'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <ClipboardList className="w-3.5 h-3.5" />
+            计划调整单 ({adjustmentsList.length})
+          </button>
         </div>
-      </div>
 
-      {/* 三联动页签切换 */}
-      <div className="flex items-center gap-2 overflow-x-auto whitespace-nowrap no-scrollbar border-b border-slate-200">
-        <button
-          onClick={() => setTab('matrix')}
-          className={`inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-medium border-b-2 cursor-pointer ${
-            tab === 'matrix'
-              ? 'border-indigo-600 text-indigo-700'
-              : 'border-transparent text-slate-500 hover:text-slate-700'
-          }`}
-        >
-          <Users className="w-3.5 h-3.5" />
-          工程师排班负荷矩阵（派工指引）
-        </button>
-        <button
-          onClick={() => setTab('balance')}
-          className={`inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-medium border-b-2 cursor-pointer ${
-            tab === 'balance'
-              ? 'border-indigo-600 text-indigo-700'
-              : 'border-transparent text-slate-500 hover:text-slate-700'
-          }`}
-        >
-          <Layers className="w-3.5 h-3.5" />
-          岗位/等级供需平衡热力表
-        </button>
-        <button
-          onClick={() => setTab('gaps')}
-          className={`inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-medium border-b-2 cursor-pointer ${
-            tab === 'gaps'
-              ? 'border-indigo-600 text-indigo-700'
-              : 'border-transparent text-slate-500 hover:text-slate-700'
-          }`}
-        >
-          <AlertTriangle className="w-3.5 h-3.5" />
-          缺口与调配建议清单 ({gaps.length})
-        </button>
-        <button
-          onClick={() => setTab('trend')}
-          className={`inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-medium border-b-2 cursor-pointer ${
-            tab === 'trend'
-              ? 'border-indigo-600 text-indigo-700'
-              : 'border-transparent text-slate-500 hover:text-slate-700'
-          }`}
-        >
-          <TrendingUp className="w-3.5 h-3.5" />
-          全年需求与实际折线图
-        </button>
+        <div className="flex flex-wrap items-center gap-1 pr-2 border-r border-slate-200">
+          <span className="text-[10px] font-semibold text-slate-400 px-1.5 uppercase">HR 协同</span>
+          <button
+            onClick={() => setTab('overtime')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
+              tab === 'overtime'
+                ? 'bg-amber-600 text-white shadow-sm'
+                : 'text-slate-600 hover:bg-amber-50 hover:text-amber-700'
+            }`}
+          >
+            <Clock className="w-3.5 h-3.5" />
+            周末加班参考
+          </button>
+          <button
+            onClick={() => setTab('supply')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
+              tab === 'supply'
+                ? 'bg-emerald-600 text-white shadow-sm'
+                : 'text-slate-600 hover:bg-emerald-50 hover:text-emerald-700'
+            }`}
+          >
+            <UserPlus className="w-3.5 h-3.5" />
+            未来供给维护 ({supplyList.length})
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1">
+          <span className="text-[10px] font-semibold text-slate-400 px-1.5 uppercase">排班与预警</span>
+          <button
+            onClick={() => setTab('matrix')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
+              tab === 'matrix'
+                ? 'bg-slate-800 text-white shadow-sm'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            负荷矩阵
+          </button>
+          <button
+            onClick={() => setTab('balance')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
+              tab === 'balance'
+                ? 'bg-slate-800 text-white shadow-sm'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            岗位平衡表
+          </button>
+          <button
+            onClick={() => setTab('gaps')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
+              tab === 'gaps'
+                ? 'bg-rose-600 text-white shadow-sm'
+                : 'text-slate-600 hover:bg-rose-50 hover:text-rose-700'
+            }`}
+          >
+            <AlertTriangle className="w-3.5 h-3.5" />
+            缺口预警 ({gaps.length})
+          </button>
+          <button
+            onClick={() => setTab('trend')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
+              tab === 'trend'
+                ? 'bg-slate-800 text-white shadow-sm'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <TrendingUp className="w-3.5 h-3.5" />
+            全年折线图
+          </button>
+        </div>
       </div>
 
       {loading ? (
@@ -450,6 +1211,668 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
         </div>
       ) : (
         <>
+          {/* V1.7 共享维度筛选条（需求看板与模拟推演联动） */}
+          {(tab === 'demand' || tab === 'simulate') && demandData && (
+            <div className="bg-white rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-slate-500 font-medium">维度筛选：</span>
+                <select
+                  value={seriesFilter}
+                  onChange={(e) => setSeriesFilter(e.target.value)}
+                  className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="">全部四系列（100%全量）</option>
+                  {ROLE_SERIES.map((s) => (
+                    <option key={s} value={s}>{s}</option>
+                  ))}
+                </select>
+                <select
+                  value={keyRoleFilter}
+                  onChange={(e) => setKeyRoleFilter(e.target.value)}
+                  className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="">全量岗位（含非关键）</option>
+                  <option value="ALL_KEY">仅关键岗位合计</option>
+                  {KEY_ROLE_TYPES.map((k) => (
+                    <option key={k} value={k}>关键岗位：{k}</option>
+                  ))}
+                </select>
+                <select
+                  value={projectIdFilter}
+                  onChange={(e) => setProjectIdFilter(e.target.value)}
+                  className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white max-w-[220px]"
+                >
+                  <option value="">全部在研项目</option>
+                  {(demandData.projectOptions || []).map((p: any) => (
+                    <option key={p.id} value={p.id}>
+                      {p.isPresales ? '[售前] ' : ''}{p.projectCode} · {p.name}
+                    </option>
+                  ))}
+                </select>
+                {(seriesFilter || keyRoleFilter || projectIdFilter) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSeriesFilter('');
+                      setKeyRoleFilter('');
+                      setProjectIdFilter('');
+                    }}
+                    className="px-2 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
+                  >
+                    清空筛选
+                  </button>
+                )}
+              </div>
+              <div className="text-[11px] text-slate-600 tabular-nums">
+                四系列守恒：机械 <strong>{demandData.seriesVerification?.seriesTotals?.机械系列 ?? 0}h</strong> + 电气{' '}
+                <strong>{demandData.seriesVerification?.seriesTotals?.电气系列 ?? 0}h</strong> + 软件{' '}
+                <strong>{demandData.seriesVerification?.seriesTotals?.软件系列 ?? 0}h</strong> + 其他{' '}
+                <strong>{demandData.seriesVerification?.seriesTotals?.其他系列 ?? 0}h</strong> ={' '}
+                <strong className="text-indigo-700">{demandData.seriesVerification?.fourSeriesSum ?? 0}h</strong>
+                <span className="ml-2 text-slate-400">
+                  （关键岗位子集：{demandData.seriesVerification?.keyRoleTotalHours ?? 0}h）
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* 阶段一核心视图：需求趋势与缺口看板 */}
+          {tab === 'demand' && demandData && (
+            <div className="space-y-4">
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+                  <div className="text-slate-500">规划期需求标准工时</div>
+                  <div className="text-2xl font-bold text-indigo-700 mt-1 tabular-nums">
+                    {demandData.summary?.totalDemandHours ?? 0}h
+                  </div>
+                  <div className="text-slate-500 mt-1 tabular-nums">
+                    折算周均 {demandData.summary?.avgDemandHeadcount ?? 0} 人 · 核算估算 {fmtMoney(demandData.summary?.totalDemandCost ?? 0)}
+                  </div>
+                </div>
+                <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+                  <div className="text-slate-500">有效供给产能（含紧张周加班）</div>
+                  <div className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+                    {demandData.summary?.totalEffectiveSupplyHours ?? 0}h
+                  </div>
+                  <div className="text-slate-500 mt-1 tabular-nums">
+                    正常 40h 基准：{demandData.summary?.totalNormalSupplyHours ?? 0}h（约 {demandData.summary?.avgSupplyHeadcount ?? 0} 人）
+                  </div>
+                </div>
+                <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+                  <div className="text-slate-500">资源紧张 / 闲置周期</div>
+                  <div className="text-2xl font-bold mt-1 tabular-nums">
+                    <span className="text-rose-600">{demandData.summary?.tightCount ?? 0}</span>
+                    <span className="text-slate-400 text-base mx-1">/</span>
+                    <span className="text-emerald-600">{demandData.summary?.idleCount ?? 0}</span>
+                  </div>
+                  <div className="text-slate-500 mt-1">紧张（&gt;+15%） / 闲置（&lt;-20%）</div>
+                </div>
+                <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
+                  <div className="text-slate-500">加班后剩余硬缺口</div>
+                  <div
+                    className={`text-2xl font-bold mt-1 tabular-nums ${
+                      (demandData.summary?.totalHardGapHours ?? 0) > 0 ? 'text-rose-600' : 'text-emerald-600'
+                    }`}
+                  >
+                    {demandData.summary?.totalHardGapHours ?? 0}h
+                  </div>
+                  <div className="text-slate-500 mt-1">超出 56h/周 极限部分需错峰或外包</div>
+                </div>
+              </div>
+
+              <DemandSupplyDualAxisChart
+                buckets={demandData.buckets || []}
+                selectedWeek={drillBucket?.weekCode || null}
+                onSelectBucket={(b) => setDrillBucket(b)}
+              />
+
+              <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
+                <table className="w-full min-w-[920px] text-xs text-left">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                    <tr>
+                      <th className="px-3 py-2.5">周期</th>
+                      <th className="px-3 py-2.5 text-right">需求工时 / 人头</th>
+                      <th className="px-3 py-2.5 text-right">40h基准供给</th>
+                      <th className="px-3 py-2.5 text-right">基准缺口 / 缺口率</th>
+                      <th className="px-3 py-2.5 text-center">状态 / 模式</th>
+                      <th className="px-3 py-2.5 text-right">有效供给(含加班)</th>
+                      <th className="px-3 py-2.5 text-right">周六加班(HR参考)</th>
+                      <th className="px-3 py-2.5 text-right">周日加班(HR参考)</th>
+                      <th className="px-3 py-2.5 text-right">剩余硬缺口</th>
+                      <th className="px-3 py-2.5 text-right">阶段下钻</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 tabular-nums">
+                    {(demandData.buckets || []).map((b: any) => (
+                      <tr key={b.weekCode} className="hover:bg-slate-50/70">
+                        <td className="px-3 py-2.5 font-mono font-semibold text-slate-800">{b.weekCode}</td>
+                        <td className="px-3 py-2.5 text-right">
+                          <span className="font-semibold text-indigo-700">{b.demandHours}h</span>
+                          <span className="text-slate-400 ml-1">({b.demandHeadcount}人)</span>
+                        </td>
+                        <td className="px-3 py-2.5 text-right text-slate-700">{b.normalSupplyHours}h</td>
+                        <td className="px-3 py-2.5 text-right">
+                          <span className={b.normalGapHours > 0 ? 'text-rose-600 font-semibold' : 'text-emerald-700'}>
+                            {b.normalGapHours > 0 ? `+${b.normalGapHours}` : b.normalGapHours}h
+                          </span>
+                          <span className="text-slate-400 ml-1">({(Number(b.normalGapRate || 0) * 100).toFixed(1)}%)</span>
+                        </td>
+                        <td className="px-3 py-2.5 text-center">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                              b.tensionStatus === '紧张'
+                                ? 'bg-rose-100 text-rose-700'
+                                : b.tensionStatus === '闲置'
+                                ? 'bg-emerald-100 text-emerald-700'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            {b.tensionStatus} · {b.overtimeMode}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-medium text-slate-900">
+                          {b.effectiveSupplyHours}h <span className="text-slate-400">({b.supplyHeadcount}人)</span>
+                        </td>
+                        <td className="px-3 py-2.5 text-right text-amber-700">
+                          {b.satOtStdHours > 0 ? `${b.satOtStdHours}h / ${b.satOtHeadcount}人` : '-'}
+                        </td>
+                        <td className="px-3 py-2.5 text-right text-rose-700">
+                          {b.sunOtStdHours > 0 ? `${b.sunOtStdHours}h / ${b.sunOtHeadcount}人` : '-'}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-semibold text-rose-600">
+                          {b.remainingHardGapHours > 0 ? `${b.remainingHardGapHours}h` : '0h'}
+                        </td>
+                        <td className="px-3 py-2.5 text-right">
+                          <button
+                            type="button"
+                            onClick={() => setDrillBucket(b)}
+                            className="px-2 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded cursor-pointer"
+                          >
+                            阶段明细 ({(b.drilldownStages || []).length})
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* 周末加班参考 (HR) 页签 */}
+          {tab === 'overtime' && demandData && (
+            <div className="space-y-4">
+              <div className="bg-white rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-slate-500 font-medium">统计维度：</span>
+                  <button
+                    type="button"
+                    onClick={() => setOtGroupBy('series')}
+                    className={`px-3 py-1.5 rounded-lg cursor-pointer ${
+                      otGroupBy === 'series' ? 'bg-indigo-600 text-white font-semibold' : 'bg-slate-100 text-slate-700'
+                    }`}
+                  >
+                    按四系列汇总
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOtGroupBy('role')}
+                    className={`px-3 py-1.5 rounded-lg cursor-pointer ${
+                      otGroupBy === 'role' ? 'bg-indigo-600 text-white font-semibold' : 'bg-slate-100 text-slate-700'
+                    }`}
+                  >
+                    按岗位细分
+                  </button>
+                  <label className="ml-2 inline-flex items-center gap-1.5 cursor-pointer text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={otOnlyNeed}
+                      onChange={(e) => setOtOnlyNeed(e.target.checked)}
+                    />
+                    <span>仅显示需加班 / 紧张周</span>
+                  </label>
+                </div>
+                <span className="text-slate-500">
+                  注：紧张周（缺口率 &gt; +15%）先启用周六 48h/周，仍不足再叠加周日 56h/周；不紧张周加班为 0
+                </span>
+              </div>
+
+              {(() => {
+                const rawList = otGroupBy === 'series' ? demandData.overtimeBySeries || [] : demandData.overtimeByRole || [];
+                const rows = otOnlyNeed
+                  ? rawList.filter((r: any) => r.tensionStatus === '紧张' || r.satOtStdHours > 0 || r.sunOtStdHours > 0)
+                  : rawList;
+                const sumSatHead = rows.reduce((s: number, r: any) => s + Number(r.satOtHeadcount || 0), 0);
+                const sumSatBase = rows.reduce((s: number, r: any) => s + Number(r.satOtBaseHours || 0), 0);
+                const sumSunHead = rows.reduce((s: number, r: any) => s + Number(r.sunOtHeadcount || 0), 0);
+                const sumSunBase = rows.reduce((s: number, r: any) => s + Number(r.sunOtBaseHours || 0), 0);
+                return (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                      <div className="bg-amber-50 border border-amber-200 rounded-xl p-4">
+                        <div className="text-amber-800">规划期周六加班参考合计</div>
+                        <div className="text-xl font-bold text-amber-900 mt-1 tabular-nums">
+                          {sumSatHead} 人次 · {sumSatBase}h 考勤工时
+                        </div>
+                      </div>
+                      <div className="bg-rose-50 border border-rose-200 rounded-xl p-4">
+                        <div className="text-rose-800">规划期周日加班参考合计</div>
+                        <div className="text-xl font-bold text-rose-900 mt-1 tabular-nums">
+                          {sumSunHead} 人次 · {sumSunBase}h 考勤工时
+                        </div>
+                      </div>
+                      <div className="bg-white border border-slate-200 rounded-xl p-4">
+                        <div className="text-slate-600">当前筛选命中条目</div>
+                        <div className="text-xl font-bold text-slate-900 mt-1 tabular-nums">{rows.length} 条</div>
+                      </div>
+                    </div>
+
+                    <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
+                      <table className="w-full min-w-[880px] text-xs text-left">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                          <tr>
+                            <th className="px-3 py-2.5">ISO 周次</th>
+                            <th className="px-3 py-2.5">{otGroupBy === 'series' ? '岗位系列' : '岗位名称'}</th>
+                            <th className="px-3 py-2.5 text-right">需求标准工时</th>
+                            <th className="px-3 py-2.5 text-right">40h基准供给</th>
+                            <th className="px-3 py-2.5 text-right">基准缺口率</th>
+                            <th className="px-3 py-2.5 text-center">状态</th>
+                            <th className="px-3 py-2.5 text-right">周六(标准h / 人次 / 考勤h)</th>
+                            <th className="px-3 py-2.5 text-right">周日(标准h / 人次 / 考勤h)</th>
+                            <th className="px-3 py-2.5 text-right">加班后硬缺口</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 tabular-nums">
+                          {rows.length === 0 ? (
+                            <tr>
+                              <td colSpan={9} className="px-4 py-8 text-center text-slate-400">
+                                当前规划周期内暂无需要周末加班的紧张周
+                              </td>
+                            </tr>
+                          ) : (
+                            rows.map((r: any, idx: number) => (
+                              <tr key={`${r.weekCode}-${r.category}-${idx}`} className="hover:bg-slate-50/70">
+                                <td className="px-3 py-2.5 font-mono font-semibold text-slate-800">{r.weekCode}</td>
+                                <td className="px-3 py-2.5 font-medium text-slate-900">{r.category}</td>
+                                <td className="px-3 py-2.5 text-right text-indigo-700 font-semibold">{r.demandHours}h</td>
+                                <td className="px-3 py-2.5 text-right">{r.normalSupplyHours}h</td>
+                                <td className="px-3 py-2.5 text-right">
+                                  {(Number(r.normalGapRate || 0) * 100).toFixed(1)}%
+                                </td>
+                                <td className="px-3 py-2.5 text-center">
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                                      r.tensionStatus === '紧张'
+                                        ? 'bg-rose-100 text-rose-700'
+                                        : r.tensionStatus === '闲置'
+                                        ? 'bg-emerald-100 text-emerald-700'
+                                        : 'bg-slate-100 text-slate-700'
+                                    }`}
+                                  >
+                                    {r.tensionStatus}
+                                  </span>
+                                </td>
+                                <td className="px-3 py-2.5 text-right text-amber-800 font-medium">
+                                  {r.satOtStdHours > 0
+                                    ? `${r.satOtStdHours}h / ${r.satOtHeadcount}人 / ${r.satOtBaseHours}h`
+                                    : '-'}
+                                </td>
+                                <td className="px-3 py-2.5 text-right text-rose-700 font-medium">
+                                  {r.sunOtStdHours > 0
+                                    ? `${r.sunOtStdHours}h / ${r.sunOtHeadcount}人 / ${r.sunOtBaseHours}h`
+                                    : '-'}
+                                </td>
+                                <td className="px-3 py-2.5 text-right font-semibold text-rose-600">
+                                  {r.remainingHardGapHours > 0 ? `${r.remainingHardGapHours}h` : '0h'}
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
+          )}
+
+          {/* 未来供给维护 (HR) 页签 */}
+          {tab === 'supply' && (
+            <div className="space-y-5 text-xs">
+              {!canEditSupply && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900">
+                  当前角色为只读视图：未来供给变动由 HR、资源调度岗或系统管理员维护。
+                </div>
+              )}
+
+              {/* 短期（未来4周按周/人） */}
+              <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    短期未来供给维护（未来 4 周 · 按周 / 人精细维护）
+                  </h3>
+                  <p className="text-slate-500 mt-0.5">
+                    用于提前登记未来 4 周的请假、调出或新入职占位；同一人员同一周的请假会自动与周额度表取较大值去重，绝不重复扣减。
+                  </p>
+                </div>
+
+                {canEditSupply && (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      setSupplyToast(null);
+                      try {
+                        await apiFetch('/api/future-supply', {
+                          method: 'POST',
+                          body: JSON.stringify({
+                            scopeType: 'week_person',
+                            periodKey: shortForm.periodKey,
+                            changeType: shortForm.changeType,
+                            engineerId: shortForm.changeType !== '新入职' && shortForm.engineerId ? Number(shortForm.engineerId) : undefined,
+                            personName: shortForm.changeType === '新入职' ? shortForm.personName : undefined,
+                            jobRole: shortForm.jobRole,
+                            expLevel: shortForm.expLevel,
+                            deltaHeadcount: 1,
+                            deltaBaseHours:
+                              shortForm.changeType === '请假'
+                                ? Number(shortForm.deltaBaseHours || 0)
+                                : 40,
+                            notes: shortForm.notes,
+                          }),
+                        });
+                        setSupplyToast({ type: 'ok', text: '短期未来供给变动已保存，趋势看板实时刷新！' });
+                        setShortForm((prev) => ({ ...prev, personName: '', notes: '' }));
+                        await Promise.all([loadSupplyAndEngineers(), load()]);
+                      } catch (err: any) {
+                        setSupplyToast({ type: 'err', text: err?.message || '保存失败' });
+                      }
+                    }}
+                    className="grid grid-cols-1 sm:grid-cols-6 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200"
+                  >
+                    <input
+                      required
+                      value={shortForm.periodKey}
+                      onChange={(e) => setShortForm({ ...shortForm, periodKey: e.target.value })}
+                      placeholder="周次如 2026-W51"
+                      className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white font-mono"
+                    />
+                    <select
+                      value={shortForm.changeType}
+                      onChange={(e) => {
+                        const nextType = e.target.value;
+                        setShortForm({
+                          ...shortForm,
+                          changeType: nextType,
+                          deltaBaseHours: nextType === '请假' ? 8 : 40,
+                        });
+                      }}
+                      className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                    >
+                      <option value="请假">请假</option>
+                      <option value="调出">调出</option>
+                      <option value="新入职">新入职</option>
+                    </select>
+                    {shortForm.changeType === '新入职' ? (
+                      <>
+                        <input
+                          required
+                          value={shortForm.personName}
+                          onChange={(e) => setShortForm({ ...shortForm, personName: e.target.value })}
+                          placeholder="待入职姓名/编号 *"
+                          className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                        />
+                        <select
+                          value={shortForm.jobRole}
+                          onChange={(e) => setShortForm({ ...shortForm, jobRole: e.target.value })}
+                          className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                        >
+                          {JOB_ROLES.map((r) => (
+                            <option key={r} value={r}>{r}</option>
+                          ))}
+                        </select>
+                        <select
+                          value={shortForm.expLevel}
+                          onChange={(e) => setShortForm({ ...shortForm, expLevel: e.target.value })}
+                          className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                        >
+                          {EXP_LEVELS.map((l) => (
+                            <option key={l} value={l}>{l}</option>
+                          ))}
+                        </select>
+                      </>
+                    ) : (
+                      <select
+                        required
+                        value={shortForm.engineerId}
+                        onChange={(e) => setShortForm({ ...shortForm, engineerId: e.target.value })}
+                        className="sm:col-span-2 px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                      >
+                        <option value="">选择在职工程师...</option>
+                        {engineers.map((eng) => (
+                          <option key={eng.id} value={eng.id}>
+                            {eng.name} ({eng.job_role}/{eng.exp_level})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    {shortForm.changeType === '请假' && (
+                      <input
+                        type="number"
+                        min={1}
+                        max={40}
+                        value={shortForm.deltaBaseHours}
+                        onChange={(e) => setShortForm({ ...shortForm, deltaBaseHours: Number(e.target.value) })}
+                        placeholder="请假小时(h)"
+                        className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                      />
+                    )}
+                    <input
+                      value={shortForm.notes}
+                      onChange={(e) => setShortForm({ ...shortForm, notes: e.target.value })}
+                      placeholder="备注说明"
+                      className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                    />
+                    <button
+                      type="submit"
+                      className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg cursor-pointer"
+                    >
+                      + 添加短期变动
+                    </button>
+                  </form>
+                )}
+
+                <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                  <table className="w-full text-left">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                      <tr>
+                        <th className="px-3 py-2">周次</th>
+                        <th className="px-3 py-2">类型</th>
+                        <th className="px-3 py-2">人员 / 占位</th>
+                        <th className="px-3 py-2">系列 / 岗位 / 职级</th>
+                        <th className="px-3 py-2 text-right">基准工时</th>
+                        <th className="px-3 py-2">备注</th>
+                        {canEditSupply && <th className="px-3 py-2 text-right">操作</th>}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {supplyList.filter((x) => x.scope_type === 'week_person').map((x) => (
+                        <tr key={x.id}>
+                          <td className="px-3 py-2 font-mono">{x.period_key}</td>
+                          <td className="px-3 py-2">{x.change_type}</td>
+                          <td className="px-3 py-2 font-medium">{x.engineer_name || x.person_name}</td>
+                          <td className="px-3 py-2">
+                            {x.series} · {x.job_role} ({x.exp_level})
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums">{x.delta_base_hours}h</td>
+                          <td className="px-3 py-2 text-slate-500">{x.notes || '-'}</td>
+                          {canEditSupply && (
+                            <td className="px-3 py-2 text-right">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await apiFetch(`/api/future-supply/${x.id}`, { method: 'DELETE' });
+                                    await Promise.all([loadSupplyAndEngineers(), load()]);
+                                    setSupplyToast({ type: 'ok', text: '已删除未来供给变动记录' });
+                                  } catch (err: any) {
+                                    setSupplyToast({ type: 'err', text: err?.message || '删除未来供给变动失败' });
+                                  }
+                                }}
+                                className="text-rose-600 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" /> 删除
+                              </button>
+                            </td>
+                          )}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* 中长期（次月至年底按月/岗位职级） */}
+              <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    中长期未来供给维护（次月至年底 · 按月 / 岗位职级）
+                  </h3>
+                  <p className="text-slate-500 mt-0.5">
+                    用于按月规划编制增员或减员，主计划将按每月对应周的工作日比例折算至标准产能。
+                  </p>
+                </div>
+
+                {canEditSupply && (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      setSupplyToast(null);
+                      try {
+                        await apiFetch('/api/future-supply', {
+                          method: 'POST',
+                          body: JSON.stringify({
+                            scopeType: 'month_role',
+                            periodKey: longForm.periodKey,
+                            changeType: longForm.changeType,
+                            jobRole: longForm.jobRole,
+                            expLevel: longForm.expLevel,
+                            deltaHeadcount: Number(longForm.deltaHeadcount || 1),
+                            deltaBaseHours: 0,
+                            notes: longForm.notes,
+                          }),
+                        });
+                        setSupplyToast({ type: 'ok', text: '中长期供给计划已保存，趋势看板实时刷新！' });
+                        setLongForm((prev) => ({ ...prev, notes: '' }));
+                        await Promise.all([loadSupplyAndEngineers(), load()]);
+                      } catch (err: any) {
+                        setSupplyToast({ type: 'err', text: err?.message || '保存失败' });
+                      }
+                    }}
+                    className="grid grid-cols-1 sm:grid-cols-6 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200"
+                  >
+                    <input
+                      type="month"
+                      required
+                      value={longForm.periodKey}
+                      onChange={(e) => setLongForm({ ...longForm, periodKey: e.target.value })}
+                      className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                    />
+                    <select
+                      value={longForm.changeType}
+                      onChange={(e) => setLongForm({ ...longForm, changeType: e.target.value })}
+                      className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                    >
+                      <option value="增员">增员</option>
+                      <option value="减员">减员</option>
+                    </select>
+                    <select
+                      value={longForm.jobRole}
+                      onChange={(e) => setLongForm({ ...longForm, jobRole: e.target.value })}
+                      className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                    >
+                      {JOB_ROLES.map((r) => (
+                        <option key={r} value={r}>{r}</option>
+                      ))}
+                    </select>
+                    <select
+                      value={longForm.expLevel}
+                      onChange={(e) => setLongForm({ ...longForm, expLevel: e.target.value })}
+                      className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                    >
+                      {EXP_LEVELS.map((l) => (
+                        <option key={l} value={l}>{l}</option>
+                      ))}
+                    </select>
+                    <input
+                      type="number"
+                      min={0.5}
+                      step={0.5}
+                      value={longForm.deltaHeadcount}
+                      onChange={(e) => setLongForm({ ...longForm, deltaHeadcount: Number(e.target.value) })}
+                      placeholder="人数"
+                      className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                    />
+                    <button
+                      type="submit"
+                      className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-lg cursor-pointer"
+                    >
+                      + 添加月度规划
+                    </button>
+                  </form>
+                )}
+
+                <div className="overflow-x-auto border border-slate-200 rounded-lg">
+                  <table className="w-full text-left">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                      <tr>
+                        <th className="px-3 py-2">月份</th>
+                        <th className="px-3 py-2">类型</th>
+                        <th className="px-3 py-2">系列 / 岗位 / 职级</th>
+                        <th className="px-3 py-2 text-right">增减人数</th>
+                        <th className="px-3 py-2">备注</th>
+                        {canEditSupply && <th className="px-3 py-2 text-right">操作</th>}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {supplyList.filter((x) => x.scope_type === 'month_role').map((x) => (
+                        <tr key={x.id}>
+                          <td className="px-3 py-2 font-mono">{x.period_key}</td>
+                          <td className="px-3 py-2">{x.change_type}</td>
+                          <td className="px-3 py-2">
+                            {x.series} · {x.job_role} ({x.exp_level})
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums">{x.delta_headcount} 人</td>
+                          <td className="px-3 py-2 text-slate-500">{x.notes || '-'}</td>
+                          {canEditSupply && (
+                            <td className="px-3 py-2 text-right">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await apiFetch(`/api/future-supply/${x.id}`, { method: 'DELETE' });
+                                    await Promise.all([loadSupplyAndEngineers(), load()]);
+                                    setSupplyToast({ type: 'ok', text: '已删除未来供给变动记录' });
+                                  } catch (err: any) {
+                                    setSupplyToast({ type: 'err', text: err?.message || '删除未来供给变动失败' });
+                                  }
+                                }}
+                                className="text-rose-600 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" /> 删除
+                              </button>
+                            </td>
+                          )}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* 视图 1：工程师排班负荷矩阵 */}
           {tab === 'matrix' && (
             <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
@@ -519,19 +1942,29 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                               {cell.existingProjects.map((ep: any) => (
                                 <div
                                   key={`ex-${ep.projectCode}`}
-                                  className="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 flex justify-between gap-1"
+                                  className={`text-[11px] px-1.5 py-0.5 rounded flex justify-between gap-1 ${
+                                    ep.isPresales ? 'bg-amber-50 text-amber-800 border border-amber-200' : 'bg-slate-100 text-slate-700'
+                                  }`}
                                 >
-                                  <span className="truncate">{ep.projectName}</span>
+                                  <span className="truncate">
+                                    {ep.isPresales ? '[售前] ' : ''}
+                                    {ep.projectName}
+                                  </span>
                                   <span className="shrink-0 font-mono">{ep.hours}h</span>
                                 </div>
                               ))}
                               {cell.plannedAllocations.map((pa: any) => (
                                 <div
                                   key={`pl-${pa.projectCode}`}
-                                  className="text-[11px] px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 flex justify-between gap-1"
+                                  className={`text-[11px] px-1.5 py-0.5 rounded border flex justify-between gap-1 ${
+                                    pa.isPresales
+                                      ? 'bg-amber-50 text-amber-900 border-amber-300'
+                                      : 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                                  }`}
                                 >
                                   <span className="truncate">
                                     {pa.isUrgent && '🔥 '}
+                                    {pa.isPresales ? '[售前] ' : ''}
                                     {pa.projectName}
                                     {pa.isOverqualified && ' (高配)'}
                                   </span>
@@ -634,7 +2067,12 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                         <td className="px-4 py-3 font-medium text-slate-900">
                           {g.isUrgent && (
                             <span className="mr-1.5 px-1.5 py-0.5 text-[10px] bg-rose-100 text-rose-700 rounded">
-                              D3紧急
+                              {g.isPresales ? '售前节点紧急' : 'D3紧急'}
+                            </span>
+                          )}
+                          {g.isPresales && (
+                            <span className="mr-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-semibold">
+                              售前
                             </span>
                           )}
                           {g.projectName}
@@ -795,7 +2233,1254 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
               )}
             </div>
           )}
+
+          {/* 阶段二：AI 平衡建议、图上拖拽模拟与多方案草稿 */}
+          {tab === 'simulate' && (
+            <div className="space-y-4 text-xs">
+              <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={simBusy}
+                    onClick={handleGenerateAiAdvice}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white font-medium rounded-lg cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    {simBusy ? '正在推演...' : '一键生成 AI 平衡建议'}
+                  </button>
+                  {canSaveScenario && (
+                    <button
+                      type="button"
+                      disabled={simBusy || !simData}
+                      onClick={() => {
+                        setScenarioNameInput(`平衡方案_${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`);
+                        setShowSaveScenario(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 font-medium rounded-lg cursor-pointer"
+                    >
+                      <Save className="w-3.5 h-3.5" /> 临时存盘草稿 ({scenarios.length})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={simBusy}
+                    onClick={() => {
+                      setSimExplanation('');
+                      setSimSupplementary([]);
+                      setSimNotice('');
+                      setActiveScenarioId(null);
+                      setActiveAdviceId('');
+                      void runSimulation([], '手工拖拽', []);
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" /> 重置模拟
+                  </button>
+                </div>
+
+                {canApplyMasterPlan ? (
+                  <button
+                    type="button"
+                    disabled={(simItems.length === 0 && simStatusChanges.length === 0) || simBusy}
+                    onClick={() => {
+                      const items = (simData?.items || simData?.proposedItems || []).map((it: any) => ({
+                        projectId: it.projectId,
+                        projectName: it.projectName,
+                        stageId: it.stageId,
+                        stageName: it.stageName,
+                        beforeStartDate: it.beforeStartDate,
+                        beforeEndDate: it.beforeEndDate,
+                        afterStartDate: it.afterStartDate,
+                        afterEndDate: it.afterEndDate,
+                        deltaWeeks: it.deltaWeeks,
+                        decision: '采纳' as const,
+                        reason: simSourceType === 'AI建议' ? '采纳 AI 错峰平衡建议' : '采纳模拟拖拽调整',
+                      }));
+                      const stItems = (simData?.projectStatusChanges || []).map((sc: any) => ({
+                        projectId: sc.projectId,
+                        projectName: sc.projectName,
+                        beforeStatus: sc.beforeStatus,
+                        targetStatus: sc.afterStatus,
+                        decision: '采纳' as const,
+                        reason: `主计划全局平衡：项目${sc.afterStatus}`,
+                      }));
+                      setApplyDecisions(items);
+                      setApplyStatusDecisions(stItems);
+                      setShowApplyModal(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white font-medium rounded-lg cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" /> 确认并回写主计划 ({simItems.length + simStatusChanges.length} 项)
+                  </button>
+                ) : (
+                  <span className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1.5 rounded-lg">
+                    模拟与草稿仅限推演，正式回写主计划需由管理员或资源调度岗执行
+                  </span>
+                )}
+              </div>
+
+              {simError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-300 text-rose-800 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-medium">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>{simError}</span>
+                  </div>
+                  <button type="button" onClick={() => setSimError('')} className="underline cursor-pointer">
+                    关闭
+                  </button>
+                </div>
+              )}
+              {simNotice && (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 flex items-center justify-between gap-2">
+                  <span>{simNotice}</span>
+                  <button type="button" onClick={() => setSimNotice('')} className="underline cursor-pointer">
+                    关闭
+                  </button>
+                </div>
+              )}
+
+              {/* 待回写阶段与项目状态调整标签栏（支持单项快速撤销） */}
+              {(simItems.length > 0 || simStatusChanges.length > 0) && simData && (
+                <div className="bg-indigo-50/70 border border-indigo-200 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-indigo-950">
+                    当前待回写调整（{simItems.length + simStatusChanges.length} 项）：
+                  </span>
+                  {(simData.projectStatusChanges || []).map((sc: any) => (
+                    <span
+                      key={`chip-st-${sc.projectId}`}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border shadow-2xs ${
+                        sc.afterStatus === '已终止'
+                          ? 'bg-rose-50 border-rose-300 text-rose-900'
+                          : 'bg-amber-50 border-amber-300 text-amber-900'
+                      }`}
+                    >
+                      <span className="font-medium">{sc.projectName} · 整项目状态</span>
+                      <span className="font-mono text-[10px] font-semibold">
+                        {sc.beforeStatus} → {sc.afterStatus}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={simBusy}
+                        onClick={async () => {
+                          const nextSt = simStatusChanges.filter((x) => Number(x.projectId) !== Number(sc.projectId));
+                          const ok = await runSimulation(simItems, undefined, nextSt);
+                          if (ok) setActiveScenarioId(null);
+                        }}
+                        className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                        title="撤销此项目状态变更"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  ))}
+                  {(simData.items || simData.proposedItems || []).map((it: any) => (
+                    <span
+                      key={`chip-${it.stageId}`}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white border border-indigo-300 text-indigo-900 shadow-2xs"
+                    >
+                      <span className="font-medium">{it.projectName} · {it.stageName}</span>
+                      <span className="font-mono text-[10px] text-indigo-600">
+                        {it.deltaWeeks >= 0 ? `+${it.deltaWeeks}周` : `${it.deltaWeeks}周`} ({it.afterStartDate.slice(5)}~{it.afterEndDate.slice(5)})
+                      </span>
+                      <button
+                        type="button"
+                        disabled={simBusy}
+                        onClick={async () => {
+                          const next = simItems.filter((x) => Number(x.stageId) !== Number(it.stageId));
+                          const ok = await runSimulation(next);
+                          if (ok) setActiveScenarioId(null);
+                        }}
+                        className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                        title="撤销此项调整"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {simData && (
+                <>
+                  {/* 调整前后核心指标对比 */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div className="bg-white rounded-xl border border-slate-200 p-3.5">
+                      <div className="text-slate-500">Σ|缺口率|（越低越均衡）</div>
+                      <div className="text-lg font-bold mt-1 tabular-nums flex items-center gap-2">
+                        <span className="text-slate-500">{Number(simData.beforeMetrics?.sumAbsGapRate || 0).toFixed(2)}</span>
+                        <ArrowRight className="w-4 h-4 text-slate-400" />
+                        <span
+                          className={
+                            Number(simData.afterMetrics?.sumAbsGapRate || 0) <
+                            Number(simData.beforeMetrics?.sumAbsGapRate || 0)
+                              ? 'text-emerald-600'
+                              : 'text-indigo-700'
+                          }
+                        >
+                          {Number(simData.afterMetrics?.sumAbsGapRate || 0).toFixed(2)}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="bg-white rounded-xl border border-slate-200 p-3.5">
+                      <div className="text-slate-500">紧张周数（&gt; +15%）</div>
+                      <div className="text-lg font-bold mt-1 tabular-nums flex items-center gap-2">
+                        <span className="text-slate-500">{simData.beforeMetrics?.tightWeeks ?? 0} 周</span>
+                        <ArrowRight className="w-4 h-4 text-slate-400" />
+                        <span className="text-rose-600">{simData.afterMetrics?.tightWeeks ?? 0} 周</span>
+                      </div>
+                    </div>
+                    <div className="bg-white rounded-xl border border-slate-200 p-3.5">
+                      <div className="text-slate-500">周末加班参考 (HR联动)</div>
+                      <div className="text-lg font-bold mt-1 tabular-nums flex items-center gap-2">
+                        <span className="text-slate-500">{simData.beforeMetrics?.totalOtStdHours ?? 0}h</span>
+                        <ArrowRight className="w-4 h-4 text-slate-400" />
+                        <span className="text-amber-700">{simData.afterMetrics?.totalOtStdHours ?? 0}h</span>
+                      </div>
+                    </div>
+                    <div className="bg-white rounded-xl border border-slate-200 p-3.5">
+                      <div className="text-slate-500">剩余硬缺口（超 56h/周）</div>
+                      <div className="text-lg font-bold mt-1 tabular-nums flex items-center gap-2">
+                        <span className="text-slate-500">{simData.beforeMetrics?.totalHardGapHours ?? 0}h</span>
+                        <ArrowRight className="w-4 h-4 text-slate-400" />
+                        <span className="text-indigo-700">{simData.afterMetrics?.totalHardGapHours ?? 0}h</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 调整前后趋势对比双曲线（支持热区底色与悬浮联动详情） */}
+                  {(() => {
+                    const bBuckets = simData.baseline?.buckets || [];
+                    const aBuckets = simData.simulated?.buckets || [];
+                    const width = 920;
+                    const height = 225;
+                    const padL = 52;
+                    const padR = 24;
+                    const padT = 22;
+                    const padB = 34;
+                    const plotW = width - padL - padR;
+                    const plotH = height - padT - padB;
+                    const maxV = Math.max(
+                      40,
+                      ...bBuckets.map((x: any) => x.demandHours || 0),
+                      ...aBuckets.map((x: any) =>
+                        Math.max(x.demandHours || 0, x.effectiveSupplyHours || 0, x.normalSupplyHours || 0)
+                      )
+                    );
+                    const yMax = Math.ceil(maxV / 20) * 20;
+                    const colW = aBuckets.length > 0 ? plotW / aBuckets.length : plotW;
+                    const xAt = (i: number) =>
+                      aBuckets.length <= 1 ? padL + plotW / 2 : padL + (i + 0.5) * colW;
+                    const yAt = (v: number) => padT + plotH - (v / yMax) * plotH;
+                    const line = (arr: any[], key: string) =>
+                      arr.map((x, i) => `${xAt(i).toFixed(1)},${yAt(Number(x[key] || 0)).toFixed(1)}`).join(' ');
+                    const areaPoints =
+                      aBuckets.length > 1
+                        ? `${xAt(0).toFixed(1)},${yAt(0).toFixed(1)} ${line(aBuckets, 'demandHours')} ${xAt(aBuckets.length - 1).toFixed(1)},${yAt(0).toFixed(1)}`
+                        : '';
+                    const hoveredIdx = hoveredSimWeek
+                      ? aBuckets.findIndex((b: any) => b.weekCode === hoveredSimWeek)
+                      : -1;
+                    const hBefore = hoveredIdx >= 0 ? bBuckets[hoveredIdx] : null;
+                    const hAfter = hoveredIdx >= 0 ? aBuckets[hoveredIdx] : null;
+                    const hDelta =
+                      hAfter && hBefore
+                        ? Math.round((Number(hAfter.demandHours || 0) - Number(hBefore.demandHours || 0)) * 10) / 10
+                        : 0;
+
+                    return (
+                      <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-slate-800">调整前后需求曲线对比（与下方甘特时间轴联动）</span>
+                            {hAfter && (
+                              <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 border border-indigo-200 text-indigo-900 text-[11px] tabular-nums">
+                                <strong>{hAfter.weekCode}</strong> · 调前 {hBefore?.demandHours ?? 0}h → 调后{' '}
+                                <strong>{hAfter.demandHours}h</strong>（
+                                <span className={hDelta <= 0 ? 'text-emerald-700' : 'text-rose-600'}>
+                                  {hDelta > 0 ? `+${hDelta}h` : `${hDelta}h`}
+                                </span>
+                                ）· 40h基准 {hAfter.normalSupplyHours}h · 有效供给 {hAfter.effectiveSupplyHours}h ·{' '}
+                                <span className={hAfter.tensionStatus === '紧张' ? 'text-rose-600 font-semibold' : hAfter.tensionStatus === '闲置' ? 'text-emerald-700 font-semibold' : 'text-slate-600'}>
+                                  {hAfter.tensionStatus}
+                                </span>
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-3 text-[11px]">
+                            <span className="inline-flex items-center gap-1">
+                              <span className="w-4 h-0.5 border-b-2 border-dashed border-slate-400 inline-block" /> 调整前需求
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                              <span className="w-4 h-0.5 bg-indigo-600 inline-block" /> 模拟后需求
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                              <span className="w-4 h-0.5 border-b-2 border-dotted border-slate-400 inline-block" /> 40h正常供给
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                              <span className="w-4 h-0.5 bg-emerald-600 inline-block" /> 有效供给(含加班)
+                            </span>
+                          </div>
+                        </div>
+                        <svg viewBox={`0 0 ${width} ${height}`} className="w-full min-w-[640px] h-52">
+                          <defs>
+                            <linearGradient id="simDemandGrad" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="0%" stopColor="#4f46e5" stopOpacity="0.18" />
+                              <stop offset="100%" stopColor="#4f46e5" stopOpacity="0.01" />
+                            </linearGradient>
+                          </defs>
+                          {/* 周次热区背景带 */}
+                          {aBuckets.map((b: any, i: number) => {
+                            const x0 = padL + i * colW;
+                            const isHov = hoveredSimWeek === b.weekCode;
+                            const fill = isHov
+                              ? 'rgba(99, 102, 241, 0.14)'
+                              : b.tensionStatus === '紧张'
+                              ? 'rgba(244, 63, 94, 0.06)'
+                              : b.tensionStatus === '闲置'
+                              ? 'rgba(16, 185, 129, 0.06)'
+                              : 'transparent';
+                            return (
+                              <rect
+                                key={`band-${b.weekCode}`}
+                                x={x0}
+                                y={padT}
+                                width={colW}
+                                height={plotH}
+                                fill={fill}
+                              />
+                            );
+                          })}
+                          {[0, 0.5, 1].map((r) => (
+                            <g key={r}>
+                              <line x1={padL} y1={yAt(yMax * r)} x2={width - padR} y2={yAt(yMax * r)} stroke="#e2e8f0" strokeDasharray="3 3" />
+                              <text x={padL - 6} y={yAt(yMax * r) + 3} textAnchor="end" className="fill-slate-400 text-[10px]">
+                                {Math.round(yMax * r)}h
+                              </text>
+                            </g>
+                          ))}
+                          {areaPoints && <polygon points={areaPoints} fill="url(#simDemandGrad)" />}
+                          {bBuckets.length > 1 && (
+                            <polyline fill="none" stroke="#94a3b8" strokeWidth="2" strokeDasharray="4 4" points={line(bBuckets, 'demandHours')} />
+                          )}
+                          {aBuckets.length > 1 && (
+                            <>
+                              <polyline fill="none" stroke="#cbd5e1" strokeWidth="1.5" strokeDasharray="2 3" points={line(aBuckets, 'normalSupplyHours')} />
+                              <polyline fill="none" stroke="#059669" strokeWidth="2" points={line(aBuckets, 'effectiveSupplyHours')} />
+                              <polyline fill="none" stroke="#4f46e5" strokeWidth="2.5" points={line(aBuckets, 'demandHours')} />
+                            </>
+                          )}
+                          {aBuckets.map((b: any, i: number) => {
+                            const x0 = padL + i * colW;
+                            const isHov = hoveredSimWeek === b.weekCode;
+                            return (
+                              <g
+                                key={b.weekCode}
+                                onMouseEnter={() => setHoveredSimWeek(b.weekCode)}
+                                onMouseLeave={() => setHoveredSimWeek(null)}
+                                className="cursor-pointer"
+                              >
+                                <rect x={x0} y={padT} width={colW} height={plotH + padB} fill="transparent" />
+                                <circle
+                                  cx={xAt(i)}
+                                  cy={yAt(b.demandHours || 0)}
+                                  r={isHov ? 5.5 : 3.5}
+                                  fill={b.tensionStatus === '紧张' ? '#e11d48' : '#4f46e5'}
+                                  stroke="#fff"
+                                  strokeWidth={1.5}
+                                />
+                                <text
+                                  x={xAt(i)}
+                                  y={height - 10}
+                                  textAnchor="middle"
+                                  className={`text-[10px] font-mono ${isHov ? 'fill-indigo-700 font-bold' : 'fill-slate-500'}`}
+                                >
+                                  {String(b.weekCode).replace(/^\d{4}-/, '')}
+                                </text>
+                              </g>
+                            );
+                          })}
+                        </svg>
+                      </div>
+                    );
+                  })()}
+
+                  {/* 交互式横向甘特时间轴拖拽模拟 */}
+                  <MasterPlanGanttSim
+                    buckets={simData.simulated?.buckets || []}
+                    ganttProjects={simData.ganttProjects || []}
+                    simBusy={simBusy}
+                    highlightedWeek={hoveredSimWeek}
+                    onHoverWeek={setHoveredSimWeek}
+                    onShiftStage={(projectId, stage, deltaDays) => {
+                      void shiftStageByDays(projectId, stage, deltaDays);
+                    }}
+                    onResetStage={async (stageId) => {
+                      const next = simItems.filter((x) => Number(x.stageId) !== Number(stageId));
+                      const ok = await runSimulation(next);
+                      if (ok) setActiveScenarioId(null);
+                    }}
+                    onChangeProjectStatus={async (projectId, targetStatus) => {
+                      const gp = (simData?.ganttProjects || []).find(
+                        (p: any) => Number(p.projectId) === Number(projectId)
+                      );
+                      const others = simStatusChanges.filter((x) => Number(x.projectId) !== Number(projectId));
+                      const isRevertToBase = !targetStatus || (gp && targetStatus === gp.baseStatus);
+                      const nextSt = isRevertToBase ? others : [...others, { projectId, targetStatus }];
+                      const nextItems =
+                        !isRevertToBase && targetStatus !== '进行中'
+                          ? simItems.filter((x) => Number(x.projectId) !== Number(projectId))
+                          : simItems;
+                      const nextSrc = simSourceType === 'AI建议' || simSourceType === '混合模拟' ? '混合模拟' : '手工拖拽';
+                      const ok = await runSimulation(nextItems, nextSrc, nextSt);
+                      if (ok) setActiveScenarioId(null);
+                    }}
+                  />
+
+                  {/* AI 决策解释 & 补充建议 */}
+                  {(simExplanation || simSupplementary.length > 0) && (
+                    <div className="bg-violet-50/50 border border-violet-200 rounded-xl p-4 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-violet-950 flex items-center gap-1.5">
+                          <Sparkles className="w-4 h-4 text-violet-600" /> AI 调度决策解释与补充建议
+                        </span>
+                        {simExplainSource && (
+                          <span className="px-2 py-0.5 rounded-full bg-white border border-violet-200 text-violet-700 text-[10px] font-medium">
+                            {simExplainSource}
+                          </span>
+                        )}
+                      </div>
+                      {simExplanation && <p className="text-slate-700 leading-relaxed">{simExplanation}</p>}
+                      {simSupplementary.length > 0 && (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                          {simSupplementary.map((adv: any, i: number) => (
+                            <div key={i} className="bg-white rounded-lg border border-violet-200/80 p-2.5">
+                              <div className="font-semibold text-violet-900">
+                                [{adv.type}] {adv.title}
+                              </div>
+                              <div className="text-slate-600 mt-0.5">{adv.detail}</div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* 模拟后周末加班参考明细（HR 实时联动） */}
+                  {(() => {
+                    const simOtRows = (simData.simulated?.overtimeBySeries || []).filter(
+                      (r: any) => Number(r.satOtStdHours || 0) > 0 || Number(r.sunOtStdHours || 0) > 0 || Number(r.remainingHardGapHours || 0) > 0
+                    );
+                    return (
+                      <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="font-semibold text-slate-900">
+                            模拟后周末加班参考明细（HR 实时联动）
+                          </div>
+                          <span className="text-[11px] text-slate-500">
+                            随 AI 建议与拖拽调整实时重算（按周 × 周六/周日 × 系列）
+                          </span>
+                        </div>
+                        {simOtRows.length === 0 ? (
+                          <div className="text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg py-2.5 px-3 text-center">
+                            模拟后各周各系列均可在 40h/周 正常产能内消化，暂无需要周末加班的紧张周
+                          </div>
+                        ) : (
+                          <div className="overflow-x-auto max-h-56 overflow-y-auto">
+                            <table className="w-full text-left">
+                              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 sticky top-0">
+                                <tr>
+                                  <th className="px-3 py-2">周次</th>
+                                  <th className="px-3 py-2">系列</th>
+                                  <th className="px-3 py-2">口径</th>
+                                  <th className="px-3 py-2 text-right">周六加班（人 / 基准h / 标准h）</th>
+                                  <th className="px-3 py-2 text-right">周日加班（人 / 基准h / 标准h）</th>
+                                  <th className="px-3 py-2 text-right">超56h硬缺口</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100 tabular-nums">
+                                {simOtRows.map((r: any, idx: number) => (
+                                  <tr key={`${r.weekCode}-${r.category}-${idx}`} className="hover:bg-slate-50/70">
+                                    <td className="px-3 py-1.5 font-mono text-slate-700">{r.weekCode}</td>
+                                    <td className="px-3 py-1.5 font-medium text-slate-900">{r.category}</td>
+                                    <td className="px-3 py-1.5">
+                                      <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px]">
+                                        {r.overtimeMode}
+                                      </span>
+                                    </td>
+                                    <td className="px-3 py-1.5 text-right text-amber-700">
+                                      {r.satOtHeadcount}人 / {r.satOtBaseHours}h / {r.satOtStdHours}h
+                                    </td>
+                                    <td className="px-3 py-1.5 text-right text-rose-700">
+                                      {r.sunOtHeadcount}人 / {r.sunOtBaseHours}h / {r.sunOtStdHours}h
+                                    </td>
+                                    <td className="px-3 py-1.5 text-right font-semibold text-rose-600">
+                                      {r.remainingHardGapHours > 0 ? `${r.remainingHardGapHours}h` : '—'}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                  {/* 已存盘候选方案对比列表 */}
+                  <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2.5">
+                    <div className="font-semibold text-slate-900">已存盘候选方案对比（草稿态，不进入正式计划）</div>
+                    {scenarios.length === 0 ? (
+                      <div className="text-slate-400 py-3 text-center">暂无存盘方案，可点击上方「临时存盘草稿」保存当前模拟对比</div>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left">
+                          <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                            <tr>
+                              <th className="px-3 py-2">方案编号 / 名称</th>
+                              <th className="px-3 py-2">来源</th>
+                              <th className="px-3 py-2">Σ|缺口率| 变化</th>
+                              <th className="px-3 py-2">紧张周</th>
+                              <th className="px-3 py-2">状态</th>
+                              <th className="px-3 py-2 text-right">操作</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 tabular-nums">
+                            {scenarios.map((sc) => (
+                              <tr key={sc.id} className={activeScenarioId === sc.id ? 'bg-indigo-50/50' : ''}>
+                                <td className="px-3 py-2">
+                                  <span className="font-mono text-slate-500 mr-1.5">{sc.scenario_code}</span>
+                                  <strong className="text-slate-900">{sc.name}</strong>
+                                </td>
+                                <td className="px-3 py-2">{sc.source_type}</td>
+                                <td className="px-3 py-2">
+                                  {Number(sc.before_sum_abs_gap_rate).toFixed(2)} →{' '}
+                                  <strong className="text-emerald-700">{Number(sc.after_sum_abs_gap_rate).toFixed(2)}</strong>
+                                </td>
+                                <td className="px-3 py-2">
+                                  {sc.before_tight_weeks} → {sc.after_tight_weeks} 周
+                                </td>
+                                <td className="px-3 py-2">
+                                  <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[10px]">
+                                    {sc.status}
+                                  </span>
+                                </td>
+                                <td className="px-3 py-2 text-right space-x-2">
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const loadedItems = (sc.items || []).map((it: any) => ({
+                                        projectId: it.projectId,
+                                        stageId: it.stageId,
+                                        newStartDate: it.afterStartDate || it.newStartDate,
+                                        newEndDate: it.afterEndDate || it.newEndDate,
+                                        deltaWeeks: it.deltaWeeks,
+                                      }));
+                                      const loadedStatus = Array.isArray(sc.projectStatusChanges)
+                                        ? sc.projectStatusChanges
+                                        : [];
+                                      const ok = await runSimulation(loadedItems, sc.source_type, loadedStatus);
+                                      if (ok) {
+                                        setActiveAdviceId('');
+                                        setActiveScenarioId(sc.status === '草稿' ? sc.id : null);
+                                        setSimExplanation(sc.explanation || '');
+                                        setSimSupplementary(sc.supplementary || []);
+                                      }
+                                    }}
+                                    className="text-indigo-600 hover:underline cursor-pointer"
+                                  >
+                                    载入模拟
+                                  </button>
+                                  {canApplyMasterPlan && (
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        try {
+                                          await apiFetch(`/api/master-plan/scenarios/${sc.id}`, { method: 'DELETE' });
+                                          if (activeScenarioId === sc.id) setActiveScenarioId(null);
+                                          await loadScenariosAndAdjustments();
+                                          setSimNotice(`已删除候选方案 ${sc.scenario_code}`);
+                                        } catch (err: any) {
+                                          setSimError(err?.message || '删除候选方案失败');
+                                        }
+                                      }}
+                                      className="text-rose-600 hover:underline cursor-pointer"
+                                    >
+                                      删除
+                                    </button>
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* 阶段三：计划调整单台账 */}
+          {tab === 'adjustments' && (
+            <div className="space-y-3 text-xs">
+              <div className="bg-white rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={adjProjectFilter}
+                    onChange={(e) => setAdjProjectFilter(e.target.value)}
+                    className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white max-w-[220px]"
+                  >
+                    <option value="">全部项目</option>
+                    {(() => {
+                      const merged = new Map<string, { id: number; projectCode: string; name: string }>();
+                      for (const p of demandData?.projectOptions || []) {
+                        merged.set(String(p.id), p);
+                      }
+                      for (const p of adjProjectOptions) {
+                        if (!merged.has(String(p.id))) merged.set(String(p.id), p);
+                      }
+                      return Array.from(merged.values()).map((p) => (
+                        <option key={p.id} value={String(p.id)}>
+                          {p.projectCode} · {p.name}
+                        </option>
+                      ));
+                    })()}
+                  </select>
+                  <select
+                    value={adjSourceFilter}
+                    onChange={(e) => setAdjSourceFilter(e.target.value)}
+                    className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="">全部来源</option>
+                    <option value="AI建议">AI建议</option>
+                    <option value="手工拖拽">手工拖拽</option>
+                    <option value="混合模拟">混合模拟</option>
+                  </select>
+                  <select
+                    value={adjDecisionFilter}
+                    onChange={(e) => setAdjDecisionFilter(e.target.value)}
+                    className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="">全部结论</option>
+                    <option value="采纳">采纳</option>
+                    <option value="修改后采纳">修改后采纳</option>
+                    <option value="驳回">驳回</option>
+                  </select>
+                </div>
+                <span className="text-slate-500">
+                  仅改写未来阶段与未到位需求窗口；D3 交付日、历史派工与已报工记录永久保留原样
+                </span>
+              </div>
+
+              <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
+                <table className="w-full min-w-[920px] text-left">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                    <tr>
+                      <th className="px-3 py-2.5">调整单号 / 来源</th>
+                      <th className="px-3 py-2.5">项目 / 阶段</th>
+                      <th className="px-3 py-2.5">调整前 → 调整后</th>
+                      <th className="px-3 py-2.5 text-center">结论</th>
+                      <th className="px-3 py-2.5">确认理由</th>
+                      <th className="px-3 py-2.5 text-right">Σ|缺口率|</th>
+                      <th className="px-3 py-2.5">操作人 / 时间</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 tabular-nums">
+                    {adjustmentsList.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
+                          暂无主计划调整单记录
+                        </td>
+                      </tr>
+                    ) : (
+                      adjustmentsList.map((a) => (
+                        <tr key={a.id} className="hover:bg-slate-50/60">
+                          <td className="px-3 py-2.5">
+                            <div className="font-mono font-semibold text-slate-800">{a.adjustment_code}</div>
+                            <div className="text-[10px] text-slate-500">
+                              {a.source_type} {a.source_ref ? `(${a.source_ref})` : ''}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <div className="font-medium text-slate-900">{a.project_name}</div>
+                            <div className="text-slate-500">{a.stage_name}</div>
+                          </td>
+                          <td className="px-3 py-2.5 font-mono text-[11px]">
+                            {a.change_type === '项目状态' ? (
+                              <>
+                                <span className="text-slate-500">{a.before_status}</span>
+                                <span className="mx-1">→</span>
+                                <span
+                                  className={`font-semibold ${
+                                    a.after_status === '已终止'
+                                      ? 'text-rose-700'
+                                      : a.after_status === '暂停'
+                                      ? 'text-amber-700'
+                                      : 'text-emerald-700'
+                                  }`}
+                                >
+                                  {a.after_status}
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <span className="text-slate-500">{a.before_start_date}~{a.before_end_date}</span>
+                                <span className="mx-1">→</span>
+                                <span className="text-indigo-700 font-semibold">{a.after_start_date}~{a.after_end_date}</span>
+                                <span className="ml-1 text-slate-400">({a.delta_weeks >= 0 ? `+${a.delta_weeks}` : a.delta_weeks}周)</span>
+                              </>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 text-center">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                                a.decision === '驳回'
+                                  ? 'bg-rose-100 text-rose-700'
+                                  : 'bg-emerald-100 text-emerald-700'
+                              }`}
+                            >
+                              {a.decision}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2.5 text-slate-700 max-w-xs">{a.reason}</td>
+                          <td className="px-3 py-2.5 text-right">
+                            {Number(a.before_gap_metric).toFixed(2)} → {Number(a.after_gap_metric).toFixed(2)}
+                          </td>
+                          <td className="px-3 py-2.5 text-slate-500">
+                            <div>{a.operator_name}</div>
+                            <div className="text-[10px]">{a.applied_at}</div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </>
+      )}
+
+      {/* 临时存盘候选方案弹窗 */}
+      {showSaveScenario && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-5 space-y-3 text-xs">
+            <h3 className="text-sm font-semibold text-slate-900">保存候选方案草稿</h3>
+            {simError && (
+              <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-300 text-rose-800 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{simError}</span>
+              </div>
+            )}
+            <input
+              value={scenarioNameInput}
+              onChange={(e) => setScenarioNameInput(e.target.value)}
+              placeholder="输入方案名称，如：方案A-长周期后移"
+              className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowSaveScenario(false)}
+                className="px-3 py-1.5 bg-slate-100 rounded-lg cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const res = await apiFetch('/api/master-plan/scenarios', {
+                      method: 'POST',
+                      body: JSON.stringify({
+                        name: scenarioNameInput,
+                        sourceType: simSourceType,
+                        params: buildSimParams(),
+                        items: toSimInputItems(simItems),
+                        projectStatusChanges: simStatusChanges,
+                        explanation: simExplanation,
+                        supplementaryAdvice: simSupplementary,
+                      }),
+                    });
+                    setShowSaveScenario(false);
+                    setActiveScenarioId(res.id);
+                    setSimNotice(`已存盘草稿方案 ${res.scenarioCode}`);
+                    await loadScenariosAndAdjustments();
+                  } catch (err: any) {
+                    setSimError(err?.message || '存盘失败');
+                  }
+                }}
+                className="px-3 py-1.5 bg-indigo-600 text-white rounded-lg font-medium cursor-pointer"
+              >
+                保存草稿
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 阶段三：逐条确认与回写主计划弹窗 */}
+      {showApplyModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-5 space-y-4 text-xs">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">确认回写主计划并生成调整单</h3>
+                <p className="text-slate-500 mt-0.5">
+                  仅回写项目阶段计划起止日与未到位岗位需求；D3 交付日、历史派工与已报工数据保持原样。
+                </p>
+              </div>
+              <button type="button" onClick={() => setShowApplyModal(false)} className="cursor-pointer text-slate-400 hover:text-slate-700">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            {simError && (
+              <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-300 text-rose-800 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{simError}</span>
+              </div>
+            )}
+            <div className="space-y-2.5">
+              {applyStatusDecisions.map((sd, idx) => (
+                <div
+                  key={`st-${sd.projectId}`}
+                  className={`border rounded-xl p-3 space-y-2 ${
+                    sd.targetStatus === '已终止'
+                      ? 'border-rose-300 bg-rose-50/60'
+                      : 'border-amber-300 bg-amber-50/50'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900">
+                      [整项目状态] {sd.projectName}
+                    </span>
+                    <span className="font-mono font-semibold text-slate-700">
+                      {sd.beforeStatus} → {sd.targetStatus}
+                    </span>
+                  </div>
+                  {sd.targetStatus === '已终止' && (
+                    <div className="text-[11px] text-rose-700">
+                      提示：采纳「已终止」将自动驳回待审报工、撤销/收口未完成派工、退出在组人员并释放周容量。
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
+                    <select
+                      value={sd.decision}
+                      onChange={(e) =>
+                        setApplyStatusDecisions((prev) =>
+                          prev.map((x, i) => (i === idx ? { ...x, decision: e.target.value } : x))
+                        )
+                      }
+                      className="px-2 py-1.5 border border-slate-300 rounded bg-white font-medium"
+                    >
+                      <option value="采纳">采纳</option>
+                      <option value="驳回">驳回</option>
+                    </select>
+                    <input
+                      value={sd.reason}
+                      onChange={(e) =>
+                        setApplyStatusDecisions((prev) =>
+                          prev.map((x, i) => (i === idx ? { ...x, reason: e.target.value } : x))
+                        )
+                      }
+                      placeholder="填写状态变更理由（必填）"
+                      className="sm:col-span-2 px-2 py-1.5 border border-slate-300 rounded bg-white"
+                    />
+                  </div>
+                </div>
+              ))}
+              {applyDecisions.map((d, idx) => (
+                <div key={d.stageId} className="border border-slate-200 rounded-xl p-3 space-y-2 bg-slate-50/50">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900">
+                      {d.projectName} · {d.stageName}
+                    </span>
+                    <span className="font-mono text-slate-500">
+                      原：{d.beforeStartDate} ~ {d.beforeEndDate}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-center">
+                    <select
+                      value={d.decision}
+                      onChange={(e) =>
+                        setApplyDecisions((prev) =>
+                          prev.map((x, i) => (i === idx ? { ...x, decision: e.target.value } : x))
+                        )
+                      }
+                      className="px-2 py-1.5 border border-slate-300 rounded bg-white font-medium"
+                    >
+                      <option value="采纳">采纳</option>
+                      <option value="修改后采纳">修改后采纳</option>
+                      <option value="驳回">驳回</option>
+                    </select>
+                    <input
+                      type="date"
+                      disabled={d.decision !== '修改后采纳'}
+                      value={d.afterStartDate}
+                      onChange={(e) => {
+                        const nextStart = e.target.value;
+                        setApplyDecisions((prev) =>
+                          prev.map((x, i) => {
+                            if (i !== idx) return x;
+                            const diffW =
+                              nextStart && x.beforeStartDate
+                                ? Math.round(
+                                    (new Date(`${nextStart}T00:00:00Z`).getTime() -
+                                      new Date(`${x.beforeStartDate}T00:00:00Z`).getTime()) /
+                                      (7 * 86400000)
+                                  )
+                                : x.deltaWeeks;
+                            return { ...x, afterStartDate: nextStart, deltaWeeks: diffW };
+                          })
+                        );
+                      }}
+                      className="px-2 py-1.5 border border-slate-300 rounded bg-white disabled:bg-slate-100"
+                    />
+                    <input
+                      type="date"
+                      disabled={d.decision !== '修改后采纳'}
+                      value={d.afterEndDate}
+                      onChange={(e) =>
+                        setApplyDecisions((prev) =>
+                          prev.map((x, i) => (i === idx ? { ...x, afterEndDate: e.target.value } : x))
+                        )
+                      }
+                      className="px-2 py-1.5 border border-slate-300 rounded bg-white disabled:bg-slate-100"
+                    />
+                    <input
+                      value={d.reason}
+                      onChange={(e) =>
+                        setApplyDecisions((prev) =>
+                          prev.map((x, i) => (i === idx ? { ...x, reason: e.target.value } : x))
+                        )
+                      }
+                      placeholder="填写理由（必填）"
+                      className="px-2 py-1.5 border border-slate-300 rounded bg-white"
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button type="button" onClick={() => setShowApplyModal(false)} className="px-4 py-2 bg-slate-100 rounded-lg cursor-pointer">
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={applySubmitting}
+                onClick={async () => {
+                  setApplySubmitting(true);
+                  setSimError('');
+                  try {
+                    const res = await apiFetch('/api/master-plan/apply', {
+                      method: 'POST',
+                      body: JSON.stringify({
+                        scenarioId: activeScenarioId || undefined,
+                        sourceType: simSourceType,
+                        sourceRef: activeAdviceId || undefined,
+                        items: applyDecisions,
+                        projectStatusChanges: applyStatusDecisions,
+                        params: buildSimParams(),
+                      }),
+                    });
+                    setShowApplyModal(false);
+                    setSimItems([]);
+                    setSimStatusChanges([]);
+                    setSimData(null);
+                    setActiveScenarioId(null);
+                    setActiveAdviceId('');
+                    setSimExplanation('');
+                    setSimExplainSource('');
+                    setSimSupplementary([]);
+                    setSimNotice(`主计划回写完成：采纳 ${res.adoptedCount} 项，驳回 ${res.rejectedCount} 项，已生成调整单！`);
+                    await Promise.all([load(), loadScenariosAndAdjustments()]);
+                    setTab('adjustments');
+                  } catch (err: any) {
+                    setSimError(err?.message || '回写失败');
+                  } finally {
+                    setApplySubmitting(false);
+                  }
+                }}
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-medium rounded-lg cursor-pointer"
+              >
+                {applySubmitting ? '正在回写...' : '确认回写并生成调整单'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 阶段明细下钻抽屉（支持授权角色快捷微调排期与手工覆盖） */}
+      {drillBucket && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex justify-end">
+          <div className="bg-white w-full max-w-2xl h-full overflow-y-auto shadow-2xl p-5 space-y-4 text-xs">
+            <div className="flex items-start justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">
+                  {drillBucket.weekCode} · 阶段需求下钻明细
+                </h3>
+                <p className="text-slate-500 mt-0.5 tabular-nums">
+                  需求 {drillBucket.demandHours}h ({drillBucket.demandHeadcount}人) · 40h基准供给 {drillBucket.normalSupplyHours}h ·{' '}
+                  {drillBucket.tensionStatus} ({drillBucket.overtimeMode})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setDrillBucket(null);
+                  setEditingStage(null);
+                  setStageSchedErr('');
+                }}
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {editingStage && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setStageSchedErr('');
+                  try {
+                    const overrides: Record<string, number> = {
+                      ...(editingStage.manualOverrides || {}),
+                    };
+                    if (stageSchedForm.overrideWeek.trim() && stageSchedForm.overrideHours !== '') {
+                      overrides[stageSchedForm.overrideWeek.trim().toUpperCase()] = Number(
+                        stageSchedForm.overrideHours
+                      );
+                    }
+                    await apiFetch(
+                      `/api/projects/${editingStage.projectId}/stages/${editingStage.stageId}/schedule`,
+                      {
+                        method: 'PATCH',
+                        body: JSON.stringify({
+                          planStartDate: stageSchedForm.planStartDate,
+                          planEndDate: stageSchedForm.planEndDate,
+                          distributionCurve: stageSchedForm.distributionCurve,
+                          manualWeeklyOverrides: overrides,
+                        }),
+                      }
+                    );
+                    setEditingStage(null);
+                    await load();
+                  } catch (err: any) {
+                    setStageSchedErr(err?.message || '保存阶段排期失败');
+                  }
+                }}
+                className="bg-indigo-50/60 border border-indigo-200 rounded-xl p-3.5 space-y-2.5"
+              >
+                {stageSchedErr && (
+                  <div className="p-2 rounded bg-rose-50 border border-rose-200 text-rose-700 text-[11px]">
+                    {stageSchedErr}
+                  </div>
+                )}
+                <div className="font-semibold text-indigo-900">
+                  快捷调整阶段排期：{editingStage.projectName} · {editingStage.stageName}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-slate-600 mb-1">阶段开始日</label>
+                    <input
+                      type="date"
+                      required
+                      value={stageSchedForm.planStartDate}
+                      onChange={(e) =>
+                        setStageSchedForm({ ...stageSchedForm, planStartDate: e.target.value })
+                      }
+                      className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-600 mb-1">阶段结束日</label>
+                    <input
+                      type="date"
+                      required
+                      value={stageSchedForm.planEndDate}
+                      onChange={(e) =>
+                        setStageSchedForm({ ...stageSchedForm, planEndDate: e.target.value })
+                      }
+                      className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-600 mb-1">摊分权重曲线</label>
+                    <select
+                      value={stageSchedForm.distributionCurve}
+                      onChange={(e) =>
+                        setStageSchedForm({ ...stageSchedForm, distributionCurve: e.target.value })
+                      }
+                      className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white"
+                    >
+                      {STAGE_DISTRIBUTION_CURVES.map((c) => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-slate-600 mb-1">手工覆盖周次（可选）</label>
+                    <input
+                      value={stageSchedForm.overrideWeek}
+                      onChange={(e) =>
+                        setStageSchedForm({ ...stageSchedForm, overrideWeek: e.target.value })
+                      }
+                      placeholder="如 2026-W51"
+                      className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-slate-600 mb-1">覆盖工时 (h)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={0.5}
+                      value={stageSchedForm.overrideHours}
+                      onChange={(e) =>
+                        setStageSchedForm({ ...stageSchedForm, overrideHours: e.target.value })
+                      }
+                      placeholder="留空不覆盖"
+                      className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white"
+                    />
+                  </div>
+                </div>
+                {Object.keys(editingStage.manualOverrides || {}).length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <span className="text-[11px] text-slate-600">已保留的手工覆盖：</span>
+                    {Object.entries(editingStage.manualOverrides as Record<string, number>).map(
+                      ([wc, hrs]) => (
+                        <span
+                          key={wc}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-indigo-200 text-indigo-800 font-mono text-[10px]"
+                        >
+                          {wc}: {hrs}h
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextOv = { ...(editingStage.manualOverrides || {}) };
+                              delete nextOv[wc];
+                              setEditingStage({ ...editingStage, manualOverrides: nextOv });
+                            }}
+                            className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                            title="移除此周手工覆盖"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      )
+                    )}
+                  </div>
+                )}
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingStage(null)}
+                    className="px-3 py-1 bg-white border border-slate-300 rounded cursor-pointer"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-3 py-1 bg-indigo-600 text-white rounded font-medium cursor-pointer"
+                  >
+                    保存并重算看板
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <div className="space-y-2.5">
+              {(drillBucket.drilldownStages || []).length === 0 ? (
+                <div className="text-center py-8 text-slate-400">该周期暂无项目阶段需求</div>
+              ) : (
+                (drillBucket.drilldownStages || []).map((st: any, idx: number) => (
+                  <div
+                    key={`${st.projectId}-${st.stageName}-${idx}`}
+                    className="border border-slate-200 rounded-xl p-3.5 space-y-2 bg-slate-50/40"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-slate-500">{st.projectCode}</span>
+                          {st.isPresales && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-semibold">
+                              售前
+                            </span>
+                          )}
+                          {st.cycleTag && st.cycleTag !== '标准' && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                st.cycleTag === '紧急'
+                                  ? 'bg-rose-100 text-rose-700'
+                                  : 'bg-sky-100 text-sky-700'
+                              }`}
+                            >
+                              {st.cycleTag}
+                            </span>
+                          )}
+                          {st.importanceTag === '重要' && (
+                            <span className="px-1.5 py-0.5 rounded bg-violet-100 text-violet-700 text-[10px] font-semibold">
+                              重要
+                            </span>
+                          )}
+                          <span className="font-semibold text-slate-900">{st.projectName}</span>
+                        </div>
+                        <div className="text-slate-600 mt-1">
+                          阶段：<strong>{st.stageName}</strong> · 窗口 {st.startDate} ~ {st.endDate}
+                          {st.isAutoWindow && (
+                            <span className="ml-1.5 px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px]">
+                              自动推算
+                            </span>
+                          )}
+                          <span className="ml-1.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px]">
+                            曲线：{st.curve}
+                          </span>
+                          {st.hasManualOverride && (
+                            <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold">
+                              已手工覆盖
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="text-right tabular-nums">
+                        <div className="text-sm font-bold text-indigo-700">{st.hours}h</div>
+                        <div className="text-[11px] text-slate-500">核算 {fmtMoney(st.standardCost)}</div>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-200/80 text-[11px] text-slate-600 tabular-nums">
+                      <span>
+                        机械 {st.seriesHours?.机械系列 || 0}h · 电气 {st.seriesHours?.电气系列 || 0}h · 软件{' '}
+                        {st.seriesHours?.软件系列 || 0}h · 其他 {st.seriesHours?.其他系列 || 0}h · 关键岗位 {st.keyRoleHours || 0}h
+                      </span>
+                      {st.stageId > 0 && canEditStageSchedule(st.pmUserId) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStageSchedErr('');
+                            setEditingStage(st);
+                            setStageSchedForm({
+                              planStartDate: st.startDate,
+                              planEndDate: st.endDate,
+                              distributionCurve: st.curve || '均布',
+                              overrideWeek: /^\d{4}-W\d{2}$/.test(drillBucket.weekCode) ? drillBucket.weekCode : '',
+                              overrideHours: '',
+                            });
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 bg-white border border-indigo-200 text-indigo-700 rounded hover:bg-indigo-50 cursor-pointer"
+                        >
+                          <SlidersHorizontal className="w-3 h-3" /> 调排期/覆盖
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

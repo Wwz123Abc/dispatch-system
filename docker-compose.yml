@@ -12,7 +12,7 @@ services:
       - PORT=3080
       - HOST=0.0.0.0
       - NODE_ENV=production
-      - ERS_ENV_LABEL=内网测试环境
+      - ERS_ENV_LABEL=正式运行环境
       - ERS_DEMO_MODE=false
       - ERS_BACKUP_ENABLED=true
       - ERS_BACKUP_HOUR=2

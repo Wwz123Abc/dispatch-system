@@ -19,6 +19,7 @@ export interface MasterPlanParams {
   startWeek?: string;
   horizon?: number;
   jobRole?: string;
+  lifecycle?: 'all' | 'formal' | 'presales';
 }
 
 const EXP_RANK = EXP_LEVEL_ORDER;
@@ -40,6 +41,8 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
   const baseWeek = params.startWeek?.trim() || getCurrentWeekCode();
   const baseMonday = weekCodeToDateRange(baseWeek).start;
   const filterRole = params.jobRole?.trim() || '';
+  const lifecycle: 'all' | 'formal' | 'presales' =
+    params.lifecycle === 'formal' || params.lifecycle === 'presales' ? params.lifecycle : 'all';
 
   const horizon =
     granularity === 'week'
@@ -82,12 +85,18 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
   const buckets = granularity === 'week' ? weekBuckets : monthBuckets;
 
   // 1. 读取所有「进行中」项目（按计划 D3 交付日升序：越紧急越优先）
+  const lifecycleWhere =
+    lifecycle === 'formal'
+      ? 'AND COALESCE(p.is_presales, 0) = 0'
+      : lifecycle === 'presales'
+      ? 'AND COALESCE(p.is_presales, 0) = 1'
+      : '';
   const activeProjects = db
     .prepare(
       `SELECT p.*, e.job_role as lead_job_role, e.exp_level as lead_exp_level
        FROM projects p
        LEFT JOIN engineers e ON e.id = p.lead_engineer_id
-       WHERE p.status = '进行中'
+       WHERE p.status = '进行中' ${lifecycleWhere}
        ORDER BY p.plan_d3_date ASC, p.id ASC`
     )
     .all() as Record<string, any>[];
@@ -106,6 +115,7 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
     projectId: number;
     projectCode: string;
     projectName: string;
+    isPresales: boolean;
     customerBusiness: string;
     planD3Date: string;
     isOpenPool: number;
@@ -177,6 +187,7 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
             projectId: proj.id,
             projectCode: proj.project_code,
             projectName: proj.name,
+            isPresales: Number(proj.is_presales || 0) === 1,
             customerBusiness: proj.customer_business || '',
             planD3Date: proj.plan_d3_date || '',
             isOpenPool: Number(proj.is_open_pool || 0),
@@ -257,7 +268,8 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
   const engineers = db
     .prepare(
       `SELECT * FROM engineers
-       ${filterRole ? 'WHERE job_role = ?' : ''}
+       WHERE COALESCE(is_active, 1) = 1
+       ${filterRole ? 'AND job_role = ?' : ''}
        ORDER BY CASE WHEN resource_type = 'CORE' THEN 0 ELSE 1 END, id ASC`
     )
     .all(...(filterRole ? [filterRole] : [])) as Record<string, any>[];
@@ -265,12 +277,13 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
   interface EngWeekState {
     capacityHours: number;
     existingDispatchedHours: number;
-    existingProjects: { projectCode: string; projectName: string; hours: number }[];
+    existingProjects: { projectCode: string; projectName: string; isPresales: boolean; hours: number }[];
     remainingCapacity: number;
     plannedAllocations: {
       projectId: number;
       projectCode: string;
       projectName: string;
+      isPresales: boolean;
       hours: number;
       isOverqualified: boolean;
       isUrgent: boolean;
@@ -299,12 +312,14 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
 
       const dispRows = db
         .prepare(
-          `SELECT d.dispatch_hours, p.project_code, p.name as project_name
+          `SELECT d.dispatch_hours, p.project_code, p.name as project_name, p.is_presales
            FROM dispatches d
            JOIN projects p ON p.id = d.project_id
-           WHERE d.engineer_id = ? AND UPPER(TRIM(d.week_code)) = ? AND d.dispatch_status NOT IN ('已撤销', '已顺延')`
+           WHERE d.engineer_id = ? AND UPPER(TRIM(d.week_code)) = ?
+             AND d.dispatch_status NOT IN ('已撤销', '已顺延')
+             AND p.status NOT IN ('已终止', '归档')`
         )
-        .all(eng.id, wc) as { dispatch_hours: number; project_code: string; project_name: string }[];
+        .all(eng.id, wc) as { dispatch_hours: number; project_code: string; project_name: string; is_presales: number }[];
 
       const existingSum = Number(
         dispRows.reduce((s, r) => s + Number(r.dispatch_hours || 0), 0).toFixed(2)
@@ -315,6 +330,7 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
         existingProjects: dispRows.map((r) => ({
           projectCode: r.project_code,
           projectName: r.project_name,
+          isPresales: Number(r.is_presales || 0) === 1,
           hours: Number(r.dispatch_hours || 0),
         })),
         remainingCapacity: Number(Math.max(0, weeklyCap - existingSum).toFixed(2)),
@@ -330,6 +346,7 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
     projectId: number;
     projectCode: string;
     projectName: string;
+    isPresales: boolean;
     planD3Date: string;
     jobRole: string;
     reqExpLevel: string;
@@ -347,6 +364,7 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
     projectId: number;
     projectCode: string;
     projectName: string;
+    isPresales: boolean;
     planD3Date: string;
     jobRole: string;
     expLevel: string;
@@ -413,6 +431,7 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
         projectId: slice.projectId,
         projectCode: slice.projectCode,
         projectName: slice.projectName,
+        isPresales: slice.isPresales,
         hours: take,
         isOverqualified,
         isUrgent: slice.isUrgent,
@@ -424,6 +443,7 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
         projectId: slice.projectId,
         projectCode: slice.projectCode,
         projectName: slice.projectName,
+        isPresales: slice.isPresales,
         planD3Date: slice.planD3Date,
         jobRole: slice.jobRole,
         reqExpLevel: slice.expLevel,
@@ -462,6 +482,7 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
         projectId: slice.projectId,
         projectCode: slice.projectCode,
         projectName: slice.projectName,
+        isPresales: slice.isPresales,
         planD3Date: slice.planD3Date,
         jobRole: slice.jobRole,
         expLevel: slice.expLevel,
@@ -528,10 +549,11 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
         existingDispatchedHours: number;
         plannedHours: number;
         totalLoadRate: number;
-        existingProjects: { projectCode: string; projectName: string; hours: number }[];
+        existingProjects: { projectCode: string; projectName: string; isPresales: boolean; hours: number }[];
         plannedAllocations: {
           projectCode: string;
           projectName: string;
+          isPresales: boolean;
           hours: number;
           isOverqualified: boolean;
           isUrgent: boolean;
@@ -544,10 +566,10 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
       let cap = 0;
       let existing = 0;
       let planned = 0;
-      const existMap: Record<string, { projectCode: string; projectName: string; hours: number }> = {};
+      const existMap: Record<string, { projectCode: string; projectName: string; isPresales: boolean; hours: number }> = {};
       const planMap: Record<
         string,
-        { projectCode: string; projectName: string; hours: number; isOverqualified: boolean; isUrgent: boolean }
+        { projectCode: string; projectName: string; isPresales: boolean; hours: number; isOverqualified: boolean; isUrgent: boolean }
       > = {};
 
       for (const wc of bWeeks) {
@@ -568,6 +590,7 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
             planMap[pa.projectCode] = {
               projectCode: pa.projectCode,
               projectName: pa.projectName,
+              isPresales: pa.isPresales,
               hours: pa.hours,
               isOverqualified: pa.isOverqualified,
               isUrgent: pa.isUrgent,
@@ -655,6 +678,7 @@ export interface AnnualTrendParams {
   period?: 'week' | 'month' | 'quarter' | 'year';
   jobRole?: string;
   seniorFilter?: 'all_senior' | '高级工程师' | '资深工程师' | '高级' | '专家';
+  lifecycle?: 'all' | 'formal' | 'presales';
 }
 
 export function buildAnnualDemandActualTrend(params: AnnualTrendParams) {
@@ -669,6 +693,14 @@ export function buildAnnualDemandActualTrend(params: AnnualTrendParams) {
     normSenior === '高级工程师' || normSenior === '资深工程师'
       ? normSenior
       : 'all_senior';
+  const lifecycle: 'all' | 'formal' | 'presales' =
+    params.lifecycle === 'formal' || params.lifecycle === 'presales' ? params.lifecycle : 'all';
+  const lifecycleWhere =
+    lifecycle === 'formal'
+      ? 'AND COALESCE(p.is_presales, 0) = 0'
+      : lifecycle === 'presales'
+      ? 'AND COALESCE(p.is_presales, 0) = 1'
+      : '';
 
   const matchesSenior = (level: string) => {
     const norm = normalizeExpLevel(level) || level;
@@ -734,7 +766,7 @@ export function buildAnnualDemandActualTrend(params: AnnualTrendParams) {
       `SELECT p.*, e.job_role as lead_job_role, e.exp_level as lead_exp_level
        FROM projects p
        LEFT JOIN engineers e ON e.id = p.lead_engineer_id
-       WHERE p.status != '已终止'`
+       WHERE p.status NOT IN ('已终止', '暂停') ${lifecycleWhere}`
     )
     .all() as Record<string, any>[];
 
@@ -794,7 +826,9 @@ export function buildAnnualDemandActualTrend(params: AnnualTrendParams) {
        FROM timesheets t
        JOIN engineers e ON e.id = t.engineer_id
        LEFT JOIN dispatches d ON d.id = t.dispatch_id
+       LEFT JOIN projects p ON p.id = t.project_id
        WHERE t.status = '通过' AND t.work_category = '项目有效工时'
+       ${lifecycle !== 'all' ? `AND t.project_id IS NOT NULL ${lifecycleWhere}` : ''}
        ${filterRole ? 'AND COALESCE(d.job_role, e.job_role) = ?' : ''}`
     )
     .all(...(filterRole ? [filterRole] : [])) as {
@@ -819,7 +853,9 @@ export function buildAnnualDemandActualTrend(params: AnnualTrendParams) {
       `SELECT d.week_code, d.dispatch_hours, d.job_role, d.exp_level, e.exp_level as eng_exp_level
        FROM dispatches d
        JOIN engineers e ON e.id = d.engineer_id
+       JOIN projects p ON p.id = d.project_id
        WHERE d.dispatch_status NOT IN ('已撤销', '已顺延')
+       ${lifecycleWhere}
        ${filterRole ? 'AND d.job_role = ?' : ''}`
     )
     .all(...(filterRole ? [filterRole] : [])) as {
@@ -868,6 +904,7 @@ export function buildAnnualDemandActualTrend(params: AnnualTrendParams) {
     period,
     jobRole: filterRole,
     seniorFilter,
+    lifecycle,
     summary: {
       totalDemand,
       totalActual,

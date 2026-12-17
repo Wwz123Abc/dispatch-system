@@ -77,6 +77,8 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
           setConfig((prev: any) => ({ ...prev, ...cfgRes.config, appSecret: '' }));
         }
       }
+    } catch (err: any) {
+      onToast({ type: 'err', text: err?.message || '加载钉钉考勤核对数据失败' });
     } finally {
       setLoading(false);
     }
@@ -100,12 +102,12 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
         body: JSON.stringify({ csvText: text, monthCode }),
       });
       await load();
-      const errTip =
-        res.errors && res.errors.length > 0
-          ? `（跳过 ${res.errors.length} 行：${res.errors[0]}）`
-          : '';
+      const hasErrors = Array.isArray(res.errors) && res.errors.length > 0;
+      const errTip = hasErrors
+        ? `（${res.errors.length} 行失败：${res.errors.slice(0, 3).join('；')}）`
+        : '';
       onToast({
-        type: 'ok',
+        type: hasErrors ? 'err' : 'ok',
         text: `钉钉考勤 CSV 导入完成：新增 ${res.imported} 条、更新 ${res.updated} 条${errTip}`,
       });
     } catch (err: any) {
@@ -303,6 +305,8 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
                   downloadCsv(
                     '/api/dingtalk/template.csv',
                     'dingtalk_attendance_template.csv'
+                  ).catch((err: any) =>
+                    onToast({ type: 'err', text: err?.message || '下载钉钉模板失败' })
                   )
                 }
                 className="inline-flex items-center gap-1 px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg cursor-pointer"
@@ -341,6 +345,8 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
                 downloadCsv(
                   `/api/exports/dingtalk-reconcile?monthCode=${encodeURIComponent(monthCode)}`,
                   `dingtalk_reconcile_${monthCode}.csv`
+                ).catch((err: any) =>
+                  onToast({ type: 'err', text: err?.message || '导出核对差异失败' })
                 )
               }
               className="inline-flex items-center gap-1 px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg cursor-pointer"

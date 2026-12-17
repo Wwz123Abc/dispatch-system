@@ -18,15 +18,21 @@ import {
   DEFAULT_LEVEL_CONFIG,
   EXP_LEVEL_ORDER,
   PROJECT_CATEGORIES,
+  PROJECT_CYCLE_TAGS,
+  PROJECT_IMPORTANCE_TAGS,
   STAGE_CHAINS,
+  STAGE_DISTRIBUTION_CURVES,
   JOB_ROLES,
   EXP_LEVELS,
   MEMBER_ROLES,
   buildDefaultStageAllocations,
   calcStandardRate,
   getDefaultStandardRate,
+  getKeyRoleLabel,
   getLocalDateStr,
   getLocalDateOffsetStr,
+  getRoleSeries,
+  isDefaultKeyRole,
   type ExpLevel,
   type ProjectCategory,
   type StageAllocationItem,
@@ -34,9 +40,10 @@ import {
 
 interface ProjectsPageProps {
   user: CurrentUser;
+  initialViewMode?: 'FORMAL' | 'PRESALES';
 }
 
-export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
+export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMode }) => {
   const [projects, setProjects] = useState<any[]>([]);
   const [engineers, setEngineers] = useState<any[]>([]);
   const [businessLines, setBusinessLines] = useState<any[]>([]);
@@ -58,13 +65,26 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
   const [pmOptions, setPmOptions] = useState<any[]>([]);
   const [projSearch, setProjSearch] = useState('');
   const [projBizFilter, setProjBizFilter] = useState('');
+  const [projCustomerFilter, setProjCustomerFilter] = useState('');
+  const [projDeptFilter, setProjDeptFilter] = useState('');
+  const [projProductFilter, setProjProductFilter] = useState('');
+  const [projBdFilter, setProjBdFilter] = useState('');
+  const [projBuFilter, setProjBuFilter] = useState('');
   const [projPage, setProjPage] = useState(0);
   const [dialogConfig, setDialogConfig] = useState<ActionDialogConfig | null>(null);
   const [showNewBizInline, setShowNewBizInline] = useState(false);
   const [newBizName, setNewBizName] = useState('');
   const [newStageForm, setNewStageForm] = useState({ stageName: '', plannedHours: 0 });
   const [loading, setLoading] = useState(true);
-  const [viewMode, setViewMode] = useState<'ALL' | 'OPEN_POOL' | 'BOARD' | 'TERMINATED'>('ALL');
+  const [viewMode, setViewMode] = useState<
+    'FORMAL' | 'PRESALES' | 'OPEN_POOL' | 'BOARD' | 'TERMINATED'
+  >(() => (initialViewMode === 'PRESALES' && user.role !== 'engineer' ? 'PRESALES' : 'FORMAL'));
+  const [boardFilter, setBoardFilter] = useState<'ALL' | 'FORMAL' | 'PRESALES'>('ALL');
+  useEffect(() => {
+    if (initialViewMode && user.role !== 'engineer') {
+      setViewMode(initialViewMode);
+    }
+  }, [initialViewMode, user.role]);
   const [terminateTarget, setTerminateTarget] = useState<any>(null);
   const [terminateReason, setTerminateReason] = useState('');
   const [restartTarget, setRestartTarget] = useState<any>(null);
@@ -74,6 +94,27 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
     restoreMembers: true,
   });
   const [showCreate, setShowCreate] = useState(false);
+  const [createIsPresales, setCreateIsPresales] = useState(false);
+  const [presalesBudgetHours, setPresalesBudgetHours] = useState(40);
+  const [promoteTarget, setPromoteTarget] = useState<any>(null);
+  const [promoteDetailStats, setPromoteDetailStats] = useState<{
+    membersCount: number;
+    dispatchesHours: number;
+    reportedHours: number;
+  }>({ membersCount: 0, dispatchesHours: 0, reportedHours: 0 });
+  const [promoteForm, setPromoteForm] = useState({
+    projectCode: '',
+    templateCategory: 'A类-全新研发',
+    planD3Date: getLocalDateOffsetStr(45),
+    baselineQuote: 500000,
+    notes: '',
+  });
+  const [promoteDemands, setPromoteDemands] = useState<CreateDemandRow[]>([]);
+  const [promoteStageAllocs, setPromoteStageAllocs] = useState<StageBudgetRow[]>([]);
+  const [promoteStageNames, setPromoteStageNames] = useState<string[]>([]);
+  const [promoteStageEdited, setPromoteStageEdited] = useState(false);
+  const [promoteSubmitting, setPromoteSubmitting] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [detail, setDetail] = useState<any>(null);
   const [detailTab, setDetailTab] = useState<'stages' | 'members' | 'demands' | 'settings'>('members');
   const [projEditForm, setProjEditForm] = useState({
@@ -81,12 +122,27 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
     isOpenPool: false,
     actualAcceptDate: '',
     acceptScore: '',
+    planD3Date: '',
     budgetHours: 0,
     baselineQuote: 0,
     cbbMaterialAmount: 0,
     totalMaterialAmount: 0,
     pmUserId: '',
+    cycleTag: '标准',
+    importanceTag: '标准',
+    customerName: '',
+    departmentName: '',
+    productName: '',
+    bdName: '',
+    buName: '',
     notes: '',
+  });
+  const [stageScheduleEditId, setStageScheduleEditId] = useState<number | null>(null);
+  const [stageScheduleForm, setStageScheduleForm] = useState({
+    planStartDate: '',
+    planEndDate: '',
+    distributionCurve: '均布',
+    manualOverridesText: '{}',
   });
   const [editMemberTarget, setEditMemberTarget] = useState<any>(null);
   const [editMemberForm, setEditMemberForm] = useState({
@@ -105,12 +161,19 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
   const canEditProject = (p: any) =>
     user.role === 'admin' ||
     user.role === 'dispatcher' ||
-    (user.role === 'pm' && (!p?.pm_user_id || Number(p.pm_user_id) === Number(user.id)));
+    (user.role === 'pm' && Number(p?.pm_user_id || 0) === Number(user.id));
+  const canMutateProject = (p: any) =>
+    canEditProject(p) && !['已终止', '归档'].includes(String(p?.status || ''));
 
   const [createForm, setCreateForm] = useState({
     projectCode: '',
     name: '',
     customerBusiness: '',
+    customerName: '',
+    departmentName: '',
+    productName: '',
+    bdName: '',
+    buName: '',
     projectCategory: '技术研发类' as ProjectCategory,
     templateCategory: 'A类-全新研发',
     planStartDate: getLocalDateStr(),
@@ -119,6 +182,8 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
     leadEngineerId: '',
     pmUserId: '',
     isOpenPool: false,
+    cycleTag: '标准',
+    importanceTag: '标准',
     notes: '',
   });
 
@@ -129,19 +194,54 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
     demandHeadcount: number;
     perPersonHours: number;
   };
+  type StageBudgetRow = {
+    stageId?: number;
+    stageName: string;
+    plannedHours: number;
+    plannedCost: number;
+  };
   const [createDemands, setCreateDemands] = useState<CreateDemandRow[]>([]);
-  const [createStageAllocations, setCreateStageAllocations] = useState<StageAllocationItem[]>(() =>
-    buildDefaultStageAllocations(STAGE_CHAINS['技术研发类'])
-  );
-  const [syncCostWithHours, setSyncCostWithHours] = useState(true);
+  const [createStageAllocations, setCreateStageAllocations] = useState<StageBudgetRow[]>([]);
+  const [stageAllocEdited, setStageAllocEdited] = useState(false);
   const [showEditStageAlloc, setShowEditStageAlloc] = useState(false);
-  const [editStageAllocs, setEditStageAllocs] = useState<StageAllocationItem[]>([]);
+  const [editStageAllocs, setEditStageAllocs] = useState<StageBudgetRow[]>([]);
 
   const getStageNamesForCategory = (cat: ProjectCategory, stList: any[]): string[] => {
     const matched = (stList || [])
       .filter((s: any) => s.project_category === cat)
       .map((s: any) => String(s.stage_name));
     return matched.length > 0 ? matched : [...(STAGE_CHAINS[cat] || [])];
+  };
+
+  const distributeStageBudgets = (
+    stageNames: string[],
+    totalHours: number,
+    totalCost: number,
+    mode: 'default' | 'even' = 'default'
+  ): StageBudgetRow[] => {
+    if (stageNames.length === 0) return [];
+    const ratios =
+      mode === 'even'
+        ? stageNames.map(() => 100 / stageNames.length)
+        : buildDefaultStageAllocations(stageNames).map((a) => a.hoursRatio);
+    const sumR = ratios.reduce((s, r) => s + r, 0) || 1;
+    let usedH = 0;
+    let usedC = 0;
+    const lastActiveIdx = ratios.reduce((best, r, i) => (r > 0 ? i : best), stageNames.length - 1);
+    return stageNames.map((stageName, i) => {
+      if (i === lastActiveIdx) {
+        return {
+          stageName,
+          plannedHours: Math.max(0, Math.round((totalHours - usedH) * 10) / 10),
+          plannedCost: Math.max(0, Math.round(totalCost - usedC)),
+        };
+      }
+      const h = Math.round(((totalHours * ratios[i]) / sumR) * 10) / 10;
+      const c = Math.round((totalCost * ratios[i]) / sumR);
+      usedH += h;
+      usedC += c;
+      return { stageName, plannedHours: h, plannedCost: c };
+    });
   };
 
   const buildDemandRowsForTemplate = (tplName: string, tpls: any[]): CreateDemandRow[] => {
@@ -176,6 +276,8 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
     expLevel: '工程师',
     demandHeadcount: 1,
     perPersonHours: 40,
+    planStartDate: '',
+    planEndDate: '',
   });
 
   const load = async () => {
@@ -276,26 +378,45 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
   }, []);
 
   const openDetail = async (id: number) => {
-    const res = await apiFetch(`/api/projects/${id}`);
-    setDetail(res);
-    const p = res.project;
-    setProjEditForm({
-      status: p.status || '进行中',
-      isOpenPool: p.is_open_pool === 1,
-      actualAcceptDate: p.actual_accept_date || '',
-      acceptScore: p.accept_score !== null && p.accept_score !== undefined ? String(p.accept_score) : '',
-      budgetHours: Number(p.budget_hours || 0),
-      baselineQuote: Number(p.baseline_quote || 0),
-      cbbMaterialAmount: Number(p.cbb_material_amount || 0),
-      totalMaterialAmount: Number(p.total_material_amount || 0),
-      pmUserId: p.pm_user_id ? String(p.pm_user_id) : '',
-      notes: p.notes || '',
-    });
+    try {
+      const res = await apiFetch(`/api/projects/${id}`);
+      setDetail(res);
+      setShowEditStageAlloc(false);
+      setEditStageAllocs([]);
+      setStageScheduleEditId(null);
+      const p = res.project;
+      if (!canEditProject(p) && detailTab === 'settings') {
+        setDetailTab('members');
+      }
+      setProjEditForm({
+        status: p.status || '进行中',
+        isOpenPool: p.is_open_pool === 1,
+        actualAcceptDate: p.actual_accept_date || '',
+        acceptScore: p.accept_score !== null && p.accept_score !== undefined ? String(p.accept_score) : '',
+        planD3Date: p.plan_d3_date || '',
+        budgetHours: Number(p.budget_hours || 0),
+        baselineQuote: Number(p.baseline_quote || 0),
+        cbbMaterialAmount: Number(p.cbb_material_amount || 0),
+        totalMaterialAmount: Number(p.total_material_amount || 0),
+        pmUserId: p.pm_user_id ? String(p.pm_user_id) : '',
+        cycleTag: p.cycle_tag || '标准',
+        importanceTag: p.importance_tag || '标准',
+        customerName: p.customer_name || '',
+        departmentName: p.department_name || '',
+        productName: p.product_name || '',
+        bdName: p.bd_name || '',
+        buName: p.bu_name || '',
+        notes: p.notes || '',
+      });
+    } catch (err: any) {
+      setToast({ type: 'err', text: err?.message || '加载项目详情失败' });
+    }
   };
 
   const handleSaveProjectSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!detail) return;
+    if (!detail || submitting) return;
+    setSubmitting(true);
     try {
       await apiFetch(`/api/projects/${detail.project.id}`, {
         method: 'PATCH',
@@ -304,11 +425,19 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
           isOpenPool: projEditForm.isOpenPool,
           actualAcceptDate: projEditForm.actualAcceptDate,
           acceptScore: projEditForm.acceptScore === '' ? null : Number(projEditForm.acceptScore),
+          planD3Date: projEditForm.planD3Date,
           budgetHours: projEditForm.budgetHours,
           baselineQuote: projEditForm.baselineQuote,
           cbbMaterialAmount: projEditForm.cbbMaterialAmount,
           totalMaterialAmount: projEditForm.totalMaterialAmount,
           pmUserId: projEditForm.pmUserId ? Number(projEditForm.pmUserId) : undefined,
+          cycleTag: projEditForm.cycleTag,
+          importanceTag: projEditForm.importanceTag,
+          customerName: projEditForm.customerName,
+          departmentName: projEditForm.departmentName,
+          productName: projEditForm.productName,
+          bdName: projEditForm.bdName,
+          buName: projEditForm.buName,
           notes: projEditForm.notes,
         }),
       });
@@ -317,10 +446,12 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
       setToast({ type: 'ok', text: '项目验收、CBB 物料与状态配置已保存' });
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '保存失败' });
+    } finally {
+      setSubmitting(false);
     }
   };
 
-  const resetCreateModalState = () => {
+  const resetCreateModalState = (defaultPresales = false) => {
     const firstTplName = templateSets[0]?.name || 'A类-全新研发';
     const defaultCat: ProjectCategory = '技术研发类';
     const defaultPm = pmOptions.find((u: any) => Number(u.id) === Number(user.id)) || pmOptions[0];
@@ -328,6 +459,11 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
       projectCode: '',
       name: '',
       customerBusiness: businessLines[0]?.name || '',
+      customerName: '',
+      departmentName: '',
+      productName: '',
+      bdName: '',
+      buName: '',
       projectCategory: defaultCat,
       templateCategory: firstTplName,
       planStartDate: getLocalDateStr(),
@@ -336,18 +472,219 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
       leadEngineerId: engineers[0] ? String(engineers[0].id) : '',
       pmUserId: defaultPm ? String(defaultPm.id) : '',
       isOpenPool: false,
+      cycleTag: '标准',
+      importanceTag: '标准',
       notes: '',
     });
-    setCreateDemands(buildDemandRowsForTemplate(firstTplName, allTemplates));
-    setCreateStageAllocations(
-      buildDefaultStageAllocations(getStageNamesForCategory(defaultCat, stageTemplates))
+    const initDemands = buildDemandRowsForTemplate(firstTplName, allTemplates);
+    setCreateDemands(initDemands);
+    const initHours = initDemands.reduce(
+      (s, r) => s + Math.round(Math.max(1, r.demandHeadcount) * Math.max(0, r.perPersonHours) * 10) / 10,
+      0
     );
-    setSyncCostWithHours(true);
+    const initCost = initDemands.reduce((s, r) => {
+      const subH = Math.round(Math.max(1, r.demandHeadcount) * Math.max(0, r.perPersonHours) * 10) / 10;
+      const rate = benchmarkMap[r.expLevel] ?? getDefaultStandardRate('工程师');
+      return s + Math.round(subH * rate);
+    }, 0);
+    setCreateStageAllocations(
+      distributeStageBudgets(getStageNamesForCategory(defaultCat, stageTemplates), initHours, initCost, 'default')
+    );
+    setStageAllocEdited(false);
+    setCreateIsPresales(defaultPresales);
+    setPresalesBudgetHours(40);
+  };
+
+  const openPromoteModal = async (p: any) => {
+    setToast(null);
+    const firstTplName =
+      p.template_category && p.template_category !== '售前暂定'
+        ? p.template_category
+        : templateSets[0]?.name || 'A类-全新研发';
+    const cat = (p.project_category || '技术研发类') as ProjectCategory;
+    const initDemands = buildDemandRowsForTemplate(firstTplName, allTemplates);
+    const initHours = initDemands.reduce(
+      (s, r) => s + Math.round(Math.max(1, r.demandHeadcount) * Math.max(0, r.perPersonHours) * 10) / 10,
+      0
+    );
+    const initCost = initDemands.reduce((s, r) => {
+      const subH = Math.round(Math.max(1, r.demandHeadcount) * Math.max(0, r.perPersonHours) * 10) / 10;
+      const rate = benchmarkMap[r.expLevel] ?? getDefaultStandardRate('工程师');
+      return s + Math.round(subH * rate);
+    }, 0);
+    const suggestedCode = String(p.project_code || '').startsWith('PRE-')
+      ? String(p.project_code).replace(/^PRE-/, 'PRJ-')
+      : String(p.project_code || '');
+    const minD3 = p.plan_start_date || getLocalDateStr();
+    const candidateD3 =
+      p.plan_d3_date && p.plan_d3_date > getLocalDateStr()
+        ? p.plan_d3_date
+        : getLocalDateOffsetStr(45);
+    const defaultD3 = candidateD3 < minD3 ? minD3 : candidateD3;
+    const initialStageNames = getStageNamesForCategory(cat, stageTemplates);
+
+    setPromoteForm({
+      projectCode: suggestedCode,
+      templateCategory: firstTplName,
+      planD3Date: defaultD3,
+      baselineQuote: Number(p.baseline_quote || 500000),
+      notes: p.notes || '',
+    });
+    setPromoteDemands(initDemands);
+    setPromoteStageNames(initialStageNames);
+    setPromoteStageAllocs(
+      distributeStageBudgets(
+        initialStageNames,
+        initHours || Number(p.budget_hours || 40),
+        initCost,
+        'default'
+      )
+    );
+    setPromoteStageEdited(false);
+    setPromoteDetailStats({
+      membersCount: Number(p.active_member_count || 1),
+      dispatchesHours: Number(p.dispatched_hours || 0),
+      reportedHours: Number(p.reported_hours || 0),
+    });
+    setPromoteTarget(p);
+
+    try {
+      const dRes = await apiFetch(`/api/projects/${p.id}`);
+      const activeCnt = (dRes.members || []).filter((m: any) => m.member_status === '在组').length;
+      const dispH = (dRes.stages || []).reduce((s: number, st: any) => s + Number(st.dispatched_hours || 0), 0);
+      const repH = (dRes.stages || []).reduce((s: number, st: any) => s + Number(st.reported_hours || 0), 0);
+      if (Array.isArray(dRes.stages) && dRes.stages.length > 0) {
+        const actualNames = dRes.stages.map((st: any) => String(st.stage_name));
+        setPromoteStageNames(actualNames);
+      }
+      setPromoteDetailStats({
+        membersCount: activeCnt,
+        dispatchesHours: Math.round(dispH * 10) / 10,
+        reportedHours: Math.round(repH * 10) / 10,
+      });
+    } catch {
+      // ignore non-critical preview stat fetch failure
+    }
+  };
+
+  const handlePromoteProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!promoteTarget || promoteSubmitting) return;
+    setToast(null);
+    if (promoteTarget.plan_start_date && promoteForm.planD3Date < promoteTarget.plan_start_date) {
+      setToast({
+        type: 'err',
+        text: `正式计划交付日 (D3) 不能早于项目启动日 (${promoteTarget.plan_start_date})`,
+      });
+      return;
+    }
+    if (promoteDemands.length === 0) {
+      setToast({ type: 'err', text: '请至少配置一条正式项目岗位人力需求行' });
+      return;
+    }
+    const payloadDemands = promoteDemands.map((d) => ({
+      jobRole: d.jobRole,
+      expLevel: d.expLevel,
+      demandHeadcount: Math.max(1, Number(d.demandHeadcount || 1)),
+      demandHours:
+        Math.round(
+          Math.max(1, Number(d.demandHeadcount || 1)) * Math.max(0, Number(d.perPersonHours || 0)) * 10
+        ) / 10,
+    }));
+    const totalHours = payloadDemands.reduce((s, d) => s + d.demandHours, 0);
+    const stageSumH = promoteStageAllocs.reduce((s, a) => s + Number(a.plannedHours || 0), 0);
+    const stageSumC = promoteStageAllocs.reduce((s, a) => s + Number(a.plannedCost || 0), 0);
+    const payloadStageAllocations = promoteStageAllocs.map((a) => ({
+      stageName: a.stageName,
+      plannedHours: Math.round(Number(a.plannedHours || 0) * 10) / 10,
+      plannedCost: Math.round(Number(a.plannedCost || 0)),
+      hoursRatio: stageSumH > 0 ? Math.round((Number(a.plannedHours || 0) / stageSumH) * 1000) / 10 : 0,
+      costRatio: stageSumC > 0 ? Math.round((Number(a.plannedCost || 0) / stageSumC) * 1000) / 10 : 0,
+    }));
+
+    setPromoteSubmitting(true);
+    try {
+      const res = await apiFetch(`/api/projects/${promoteTarget.id}/promote`, {
+        method: 'POST',
+        body: JSON.stringify({
+          projectCode: promoteForm.projectCode.trim(),
+          templateCategory: promoteForm.templateCategory,
+          planD3Date: promoteForm.planD3Date,
+          budgetHours: totalHours,
+          baselineQuote: Number(promoteForm.baselineQuote || 0),
+          demands: payloadDemands,
+          stageAllocations: payloadStageAllocations,
+          notes: promoteForm.notes,
+        }),
+      });
+      const promotedId = promoteTarget.id;
+      setPromoteTarget(null);
+      if (viewMode === 'PRESALES') setViewMode('FORMAL');
+      await load();
+      if (detail && detail.project?.id === promotedId) {
+        await openDetail(promotedId);
+      }
+      setToast({
+        type: 'ok',
+        text: `已成功转为正式项目（${res.projectCode}），完整保留售前成员 ${res.inherited?.membersCount ?? 0} 人与历史工时 ${res.inherited?.approvedHours ?? 0}h！`,
+      });
+    } catch (err: any) {
+      setToast({ type: 'err', text: err?.message || '转为正式项目失败' });
+    } finally {
+      setPromoteSubmitting(false);
+    }
   };
 
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setToast(null);
+    if (createIsPresales) {
+      setSubmitting(true);
+      try {
+        const res = await apiFetch('/api/projects', {
+          method: 'POST',
+          body: JSON.stringify({
+            projectCode: createForm.projectCode,
+            name: createForm.name,
+            customerBusiness: createForm.customerBusiness,
+            customerName: createForm.customerName,
+            departmentName: createForm.departmentName,
+            productName: createForm.productName,
+            bdName: createForm.bdName,
+            buName: createForm.buName,
+            projectCategory: createForm.projectCategory,
+            templateCategory: '售前暂定',
+            planStartDate: createForm.planStartDate,
+            planD3Date: createForm.planD3Date,
+            budgetHours: Math.max(0, Number(presalesBudgetHours || 0)),
+            baselineQuote: 0,
+            applyTemplate: false,
+            isPresales: true,
+            demands: [],
+            isOpenPool: createForm.isOpenPool,
+            cycleTag: createForm.cycleTag,
+            importanceTag: createForm.importanceTag,
+            leadEngineerId: Number(createForm.leadEngineerId),
+            pmUserId: createForm.pmUserId ? Number(createForm.pmUserId) : undefined,
+            notes: createForm.notes,
+          }),
+        });
+        setShowCreate(false);
+        resetCreateModalState();
+        if (!isEngineer) setViewMode('PRESALES');
+        await load();
+        setToast({
+          type: 'ok',
+          text: `售前项目登记成功！编号 ${res.projectCode} · 项目组 ${res.teamCode}`,
+        });
+      } catch (err: any) {
+        setToast({ type: 'err', text: err?.message || '售前立项失败' });
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
     if (createDemands.length === 0) {
       setToast({ type: 'err', text: '请至少配置一条项目岗位人力需求行' });
       return;
@@ -361,18 +698,22 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
     const totalHours = payloadDemands.reduce((s, d) => s + d.demandHours, 0);
     const totalHeadcount = payloadDemands.reduce((s, d) => s + d.demandHeadcount, 0);
     const overviewRoles = Array.from(new Set(payloadDemands.map((d) => d.jobRole)));
-    const sumHoursRatio = createStageAllocations.reduce((s, a) => s + Number(a.hoursRatio || 0), 0);
-    const sumCostRatio = createStageAllocations.reduce((s, a) => s + Number(a.costRatio || 0), 0);
-    if (
-      createStageAllocations.length > 0 &&
-      (Math.abs(sumHoursRatio - 100) > 0.2 || Math.abs(sumCostRatio - 100) > 0.2)
-    ) {
-      setToast({
-        type: 'err',
-        text: `各阶段工时占比合计（${sumHoursRatio.toFixed(1)}%）与成本占比合计（${sumCostRatio.toFixed(1)}%）均须等于 100%`,
-      });
-      return;
+    for (const st of createStageAllocations) {
+      if (!Number.isFinite(Number(st.plannedHours)) || Number(st.plannedHours) < 0 || !Number.isFinite(Number(st.plannedCost)) || Number(st.plannedCost) < 0) {
+        setToast({ type: 'err', text: '各阶段预计工时与预计成本须为非负数字' });
+        return;
+      }
     }
+    const stageSumH = createStageAllocations.reduce((s, a) => s + Number(a.plannedHours || 0), 0);
+    const stageSumC = createStageAllocations.reduce((s, a) => s + Number(a.plannedCost || 0), 0);
+    const payloadStageAllocations = createStageAllocations.map((a) => ({
+      stageName: a.stageName,
+      plannedHours: Math.round(Number(a.plannedHours || 0) * 10) / 10,
+      plannedCost: Math.round(Number(a.plannedCost || 0)),
+      hoursRatio: stageSumH > 0 ? Math.round((Number(a.plannedHours || 0) / stageSumH) * 1000) / 10 : 0,
+      costRatio: stageSumC > 0 ? Math.round((Number(a.plannedCost || 0) / stageSumC) * 1000) / 10 : 0,
+    }));
+    setSubmitting(true);
     try {
       const res = await apiFetch('/api/projects', {
         method: 'POST',
@@ -382,13 +723,14 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
           overviewHeadcount: totalHeadcount,
           overviewRoles,
           demands: payloadDemands,
-          stageAllocations: createStageAllocations,
+          stageAllocations: payloadStageAllocations,
           leadEngineerId: Number(createForm.leadEngineerId),
           pmUserId: createForm.pmUserId ? Number(createForm.pmUserId) : undefined,
         }),
       });
       setShowCreate(false);
       resetCreateModalState();
+      if (!isEngineer) setViewMode('FORMAL');
       await load();
       if (res.borrowWarning?.triggered) {
         setToast({ type: 'warn', text: res.borrowWarning.message });
@@ -400,12 +742,15 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
       }
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '立项失败' });
+    } finally {
+      setSubmitting(false);
     }
   };
 
   const handleAddMember = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!detail) return;
+    if (!detail || submitting) return;
+    setSubmitting(true);
     try {
       const res = await apiFetch(`/api/projects/${detail.project.id}/members`, {
         method: 'POST',
@@ -429,6 +774,8 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
       }
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '添加成员失败' });
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -456,9 +803,11 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
             body: JSON.stringify({ memberStatus: '已退出', changeReason: vals.reason }),
           });
           await openDetail(targetProjectId);
+          await load();
           setToast({ type: 'ok', text: '已办理成员退出，历史记录保留不改写' });
         } catch (err: any) {
           setToast({ type: 'err', text: err?.message || '操作失败' });
+          throw err;
         }
       },
     });
@@ -466,7 +815,8 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
 
   const handleUpdateMemberRole = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!detail || !editMemberTarget) return;
+    if (!detail || !editMemberTarget || submitting) return;
+    setSubmitting(true);
     try {
       await apiFetch(`/api/projects/${detail.project.id}/members/${editMemberTarget.id}`, {
         method: 'PATCH',
@@ -484,6 +834,8 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
       setToast({ type: 'ok', text: '成员组内角色/岗位已调整并留痕' });
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '调整失败' });
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -520,9 +872,10 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
 
   const handleAddDemand = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!detail) return;
+    if (!detail || submitting) return;
     const hc = Math.max(1, Number(demandForm.demandHeadcount || 1));
     const hrs = Math.round(hc * Math.max(0, Number(demandForm.perPersonHours || 0)) * 10) / 10;
+    setSubmitting(true);
     try {
       await apiFetch(`/api/projects/${detail.project.id}/demands`, {
         method: 'POST',
@@ -531,6 +884,9 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
           expLevel: demandForm.expLevel,
           demandHeadcount: hc,
           demandHours: hrs,
+          ...(demandForm.planStartDate && demandForm.planEndDate
+            ? { planStartDate: demandForm.planStartDate, planEndDate: demandForm.planEndDate }
+            : {}),
         }),
       });
       await openDetail(detail.project.id);
@@ -538,6 +894,8 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
       setToast({ type: 'ok', text: '已新增岗位需求行' });
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '新增需求失败' });
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -604,7 +962,8 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
 
   const handleTerminateProject = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!terminateTarget) return;
+    if (!terminateTarget || submitting) return;
+    setSubmitting(true);
     setToast(null);
     try {
       const res = await apiFetch(`/api/projects/${terminateTarget.id}/terminate`, {
@@ -620,12 +979,15 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
       });
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '中止项目失败' });
+    } finally {
+      setSubmitting(false);
     }
   };
 
   const handleRestartProject = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!restartTarget) return;
+    if (!restartTarget || submitting) return;
+    setSubmitting(true);
     setToast(null);
     try {
       const res = await apiFetch(`/api/projects/${restartTarget.id}/restart`, {
@@ -645,6 +1007,8 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
       });
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '重新启动项目失败' });
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -656,6 +1020,13 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
     (p) => Number(p.is_open_pool) === 1 && Number(p.is_current_member) !== 1 && p.status === '进行中'
   );
 
+  const formalProjects = projects.filter(
+    (p) => Number(p.is_presales || 0) === 0 && p.status !== '已终止'
+  );
+  const presalesProjects = projects.filter(
+    (p) => Number(p.is_presales || 0) === 1 && p.status !== '已终止'
+  );
+
   const baseProjects =
     viewMode === 'TERMINATED'
       ? projects.filter((p) => p.status === '已终止')
@@ -663,19 +1034,42 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
         ? isEngineer
           ? openClaimProjects
           : projects.filter((p) => p.is_open_pool && p.status !== '已终止')
-        : isEngineer
-          ? myActiveProjects
-          : projects.filter((p) => p.status !== '已终止');
+        : viewMode === 'PRESALES'
+          ? presalesProjects
+          : isEngineer
+            ? myActiveProjects
+            : formalProjects;
+
+  const distinctDim = (field: string) =>
+    Array.from(
+      new Set(projects.map((p) => String(p[field] || '').trim()).filter(Boolean))
+    ).sort();
+  const customerOptions = distinctDim('customer_name');
+  const deptOptions = distinctDim('department_name');
+  const productOptions = distinctDim('product_name');
+  const bdOptions = distinctDim('bd_name');
+  const buOptions = distinctDim('bu_name');
 
   const kwProj = projSearch.trim().toLowerCase();
   const visibleProjects = baseProjects.filter((p) => {
     if (projBizFilter && p.customer_business !== projBizFilter) return false;
+    if (projCustomerFilter && String(p.customer_name || '') !== projCustomerFilter) return false;
+    if (projDeptFilter && String(p.department_name || '') !== projDeptFilter) return false;
+    if (projProductFilter && String(p.product_name || '') !== projProductFilter) return false;
+    if (projBdFilter && String(p.bd_name || '') !== projBdFilter) return false;
+    if (projBuFilter && String(p.bu_name || '') !== projBuFilter) return false;
     if (!kwProj) return true;
     return (
       String(p.project_code || '').toLowerCase().includes(kwProj) ||
       String(p.name || '').toLowerCase().includes(kwProj) ||
       String(p.pm_name || '').toLowerCase().includes(kwProj) ||
-      String(p.lead_engineer_name || '').toLowerCase().includes(kwProj)
+      String(p.lead_engineer_name || '').toLowerCase().includes(kwProj) ||
+      String(p.customer_name || '').toLowerCase().includes(kwProj) ||
+      String(p.department_name || '').toLowerCase().includes(kwProj) ||
+      String(p.product_name || '').toLowerCase().includes(kwProj) ||
+      String(p.customer_business || '').toLowerCase().includes(kwProj) ||
+      String(p.bd_name || '').toLowerCase().includes(kwProj) ||
+      String(p.bu_name || '').toLowerCase().includes(kwProj)
     );
   });
   const PROJ_PAGE_SIZE = 12;
@@ -703,6 +1097,51 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
     },
     { headcount: 0, hours: 0, cost: 0 }
   );
+
+  useEffect(() => {
+    if (!showCreate || stageAllocEdited) return;
+    setCreateStageAllocations(
+      distributeStageBudgets(
+        getStageNamesForCategory(createForm.projectCategory, stageTemplates),
+        createSummary.hours,
+        createSummary.cost,
+        'default'
+      )
+    );
+  }, [showCreate, stageAllocEdited, createForm.projectCategory, createSummary.hours, createSummary.cost, stageTemplates]);
+
+  const promoteSummary = promoteDemands.reduce(
+    (acc, row) => {
+      const hc = Math.max(1, Number(row.demandHeadcount || 1));
+      const pph = Math.max(0, Number(row.perPersonHours || 0));
+      const subHours = Math.round(hc * pph * 10) / 10;
+      const rate = benchmarkMap[row.expLevel] ?? getDefaultStandardRate('工程师');
+      const subCost = Math.round(subHours * rate);
+      return {
+        headcount: acc.headcount + hc,
+        hours: Math.round((acc.hours + subHours) * 10) / 10,
+        cost: acc.cost + subCost,
+      };
+    },
+    { headcount: 0, hours: 0, cost: 0 }
+  );
+
+  useEffect(() => {
+    if (!promoteTarget || promoteStageEdited) return;
+    const cat = (promoteTarget.project_category || '技术研发类') as ProjectCategory;
+    const stageNames =
+      promoteStageNames.length > 0
+        ? promoteStageNames
+        : getStageNamesForCategory(cat, stageTemplates);
+    setPromoteStageAllocs(
+      distributeStageBudgets(
+        stageNames,
+        promoteSummary.hours,
+        promoteSummary.cost,
+        'default'
+      )
+    );
+  }, [promoteTarget, promoteStageEdited, promoteSummary.hours, promoteSummary.cost, stageTemplates, promoteStageNames]);
 
   const findBestDemandSlotForEngineer = (eng: any, demandsList: any[]) => {
     if (!eng || !Array.isArray(demandsList) || demandsList.length === 0) return '';
@@ -832,20 +1271,35 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center bg-slate-100 p-1 rounded-lg text-xs font-medium">
+          <div className="flex flex-wrap items-center bg-slate-100 p-1 rounded-lg text-xs font-medium">
             <button
               onClick={() => {
-                setViewMode('ALL');
+                setViewMode('FORMAL');
                 setProjPage(0);
               }}
               className={`px-3 py-1.5 rounded-md cursor-pointer ${
-                viewMode === 'ALL' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                viewMode === 'FORMAL' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
               }`}
             >
               {isEngineer
                 ? `我所在的项目 (${myActiveProjects.length})`
-                : `在研/已交付 (${projects.filter((p) => p.status !== '已终止').length})`}
+                : `正式项目 (${formalProjects.length})`}
             </button>
+            {!isEngineer && (
+              <button
+                onClick={() => {
+                  setViewMode('PRESALES');
+                  setProjPage(0);
+                }}
+                className={`px-3 py-1.5 rounded-md cursor-pointer ${
+                  viewMode === 'PRESALES'
+                    ? 'bg-amber-50 text-amber-800 border border-amber-200 shadow-sm'
+                    : 'text-slate-600'
+                }`}
+              >
+                售前项目 ({presalesProjects.length})
+              </button>
+            )}
             <button
               onClick={() => {
                 setViewMode('OPEN_POOL');
@@ -884,7 +1338,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
           {canManage && (
             <button
               onClick={() => {
-                resetCreateModalState();
+                resetCreateModalState(viewMode === 'PRESALES');
                 setShowCreate(true);
               }}
               className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-lg cursor-pointer"
@@ -898,7 +1352,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
 
       {toast && (
         <div
-          className={`flex items-center justify-between p-3.5 rounded-xl border text-sm ${
+          className={`fixed top-4 right-4 z-[60] max-w-md shadow-lg flex items-center justify-between gap-3 p-3.5 rounded-xl border text-sm ${
             toast.type === 'warn'
               ? 'bg-amber-50 border-amber-300 text-amber-900'
               : toast.type === 'err'
@@ -931,7 +1385,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                   setProjSearch(e.target.value);
                   setProjPage(0);
                 }}
-                placeholder="搜项目编号 / 名称 / PM / 主责工程师..."
+                placeholder="搜编号 / 名称 / 客户 / 部门 / 产品 / BD / BU / PM..."
                 className="pl-7 pr-3 py-1.5 border border-slate-300 rounded-lg w-full"
               />
             </div>
@@ -948,6 +1402,89 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                 <option key={b.id} value={b.name}>{b.name}</option>
               ))}
             </select>
+            <select
+              value={projCustomerFilter}
+              onChange={(e) => {
+                setProjCustomerFilter(e.target.value);
+                setProjPage(0);
+              }}
+              className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+            >
+              <option value="">全部客户</option>
+              {customerOptions.map((v) => (
+                <option key={v} value={v}>{v}</option>
+              ))}
+            </select>
+            <select
+              value={projDeptFilter}
+              onChange={(e) => {
+                setProjDeptFilter(e.target.value);
+                setProjPage(0);
+              }}
+              className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+            >
+              <option value="">全部部门</option>
+              {deptOptions.map((v) => (
+                <option key={v} value={v}>{v}</option>
+              ))}
+            </select>
+            <select
+              value={projProductFilter}
+              onChange={(e) => {
+                setProjProductFilter(e.target.value);
+                setProjPage(0);
+              }}
+              className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+            >
+              <option value="">全部产品</option>
+              {productOptions.map((v) => (
+                <option key={v} value={v}>{v}</option>
+              ))}
+            </select>
+            <select
+              value={projBdFilter}
+              onChange={(e) => {
+                setProjBdFilter(e.target.value);
+                setProjPage(0);
+              }}
+              className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+            >
+              <option value="">全部BD</option>
+              {bdOptions.map((v) => (
+                <option key={v} value={v}>{v}</option>
+              ))}
+            </select>
+            <select
+              value={projBuFilter}
+              onChange={(e) => {
+                setProjBuFilter(e.target.value);
+                setProjPage(0);
+              }}
+              className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+            >
+              <option value="">全部BU</option>
+              {buOptions.map((v) => (
+                <option key={v} value={v}>{v}</option>
+              ))}
+            </select>
+            {(projSearch || projBizFilter || projCustomerFilter || projDeptFilter || projProductFilter || projBdFilter || projBuFilter) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setProjSearch('');
+                  setProjBizFilter('');
+                  setProjCustomerFilter('');
+                  setProjDeptFilter('');
+                  setProjProductFilter('');
+                  setProjBdFilter('');
+                  setProjBuFilter('');
+                  setProjPage(0);
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
+              >
+                清空筛选
+              </button>
+            )}
           </div>
           <span className="text-slate-500">共 {visibleProjects.length} 个项目</span>
         </div>
@@ -955,14 +1492,120 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
 
       {viewMode === 'BOARD' ? (
         <div className="space-y-6">
-          {(['技术研发类', '产品设计类'] as const).map((cat) => {
-            const tplCols = stageTemplates
-              .filter((s) => s.project_category === cat)
-              .map((s) => s.stage_name);
-            const baseStages = tplCols.length > 0 ? tplCols : STAGE_CHAINS[cat];
-            const catProjects = projects.filter(
-              (p) => p.project_category === cat && p.status !== '已终止'
-            );
+          <div className="bg-white rounded-xl border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-slate-500 mr-1">看板范围筛选：</span>
+              {(
+                [
+                  { k: 'ALL', label: `全部项目 (${formalProjects.length + presalesProjects.length})` },
+                  { k: 'FORMAL', label: `仅正式项目 (${formalProjects.length})` },
+                  { k: 'PRESALES', label: `仅售前项目 (${presalesProjects.length})` },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.k}
+                  type="button"
+                  onClick={() => setBoardFilter(opt.k)}
+                  className={`px-3 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
+                    boardFilter === opt.k
+                      ? opt.k === 'PRESALES'
+                        ? 'bg-amber-500 text-white'
+                        : 'bg-indigo-600 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <span className="text-slate-500">
+              售前项目独立于上方专区跟踪，转正后自动进入下方正式交付阶段泳道
+            </span>
+          </div>
+
+          {(boardFilter === 'ALL' || boardFilter === 'PRESALES') && (
+            <div className="bg-amber-50/60 rounded-xl border border-amber-200 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-xs font-semibold">
+                    售前专区
+                  </span>
+                  <h3 className="text-sm font-semibold text-amber-950">
+                    售前跟进项目（不混入正式交付泳道）
+                  </h3>
+                </div>
+                <span className="text-xs text-amber-800">共 {presalesProjects.length} 个售前项目</span>
+              </div>
+              {presalesProjects.length === 0 ? (
+                <div className="text-xs text-amber-700/80 bg-white/70 rounded-lg border border-amber-200/70 py-4 text-center">
+                  暂无售前项目
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {presalesProjects.map((p) => (
+                    <div
+                      key={p.id}
+                      className="bg-white rounded-xl border border-amber-300 p-3.5 shadow-sm flex flex-col justify-between gap-2.5"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-[11px] font-mono text-amber-700">{p.project_code}</span>
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-semibold">
+                            售前 · {p.status}
+                          </span>
+                        </div>
+                        <div className="text-sm font-semibold text-slate-900 line-clamp-1">{p.name}</div>
+                        <div className="text-xs text-slate-500">
+                          {p.customer_business} · 主责：{p.lead_engineer_name} · PM：{p.pm_name}
+                        </div>
+                        <div className="text-[11px] text-amber-800 tabular-nums">
+                          预估 {p.budget_hours}h · 已派 {p.dispatched_hours || 0}h · 已报 {p.reported_hours || 0}h
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-end gap-1.5 pt-2 border-t border-amber-100">
+                        {canEditProject(p) && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openPromoteModal(p)}
+                              className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-medium rounded-lg cursor-pointer"
+                            >
+                              转为正式项目
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTerminateTarget(p);
+                                setTerminateReason('');
+                              }}
+                              className="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] rounded-lg cursor-pointer"
+                            >
+                              中止
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openDetail(p.id)}
+                          className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] rounded-lg cursor-pointer"
+                        >
+                          详情
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {(boardFilter === 'ALL' || boardFilter === 'FORMAL') &&
+            (['技术研发类', '产品设计类'] as const).map((cat) => {
+              const tplCols = stageTemplates
+                .filter((s) => s.project_category === cat)
+                .map((s) => s.stage_name);
+              const baseStages = tplCols.length > 0 ? tplCols : STAGE_CHAINS[cat];
+              const catProjects = formalProjects.filter((p) => p.project_category === cat);
             const extraStages = catProjects
               .map((p) => p.current_stage)
               .filter((st) => st && !baseStages.includes(st));
@@ -1036,16 +1679,27 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
             暂无匹配的项目
           </div>
         ) : (
-          pagedProjects.map((p) => (
+          pagedProjects.map((p) => {
+            const isPresalesProj = Number(p.is_presales || 0) === 1;
+            return (
             <div
               key={p.id}
-              className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 flex flex-col justify-between space-y-4 hover:border-indigo-300 transition-colors"
+              className={`bg-white rounded-xl border shadow-sm p-5 flex flex-col justify-between space-y-4 transition-colors ${
+                isPresalesProj
+                  ? 'border-amber-300 bg-amber-50/20 hover:border-amber-400'
+                  : 'border-slate-200 hover:border-indigo-300'
+              }`}
             >
               <div className="space-y-2">
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-xs font-mono text-slate-500">{p.project_code}</span>
+                      {isPresalesProj && (
+                        <span className="text-[11px] px-2 py-0.5 rounded-full font-semibold bg-amber-100 text-amber-800 border border-amber-300">
+                          {p.status === '已终止' ? '售前中止' : '售前'}
+                        </span>
+                      )}
                       <span
                         className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
                           p.project_category === '技术研发类'
@@ -1058,6 +1712,22 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                       <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
                         {p.template_category}
                       </span>
+                      {p.cycle_tag && p.cycle_tag !== '标准' && (
+                        <span
+                          className={`text-[11px] px-2 py-0.5 rounded-full font-semibold ${
+                            p.cycle_tag === '紧急'
+                              ? 'bg-rose-100 text-rose-700 border border-rose-200'
+                              : 'bg-sky-100 text-sky-700 border border-sky-200'
+                          }`}
+                        >
+                          {p.cycle_tag}
+                        </span>
+                      )}
+                      {p.importance_tag === '重要' && (
+                        <span className="text-[11px] px-2 py-0.5 rounded-full font-semibold bg-violet-100 text-violet-700 border border-violet-200">
+                          重要项目
+                        </span>
+                      )}
                       {p.is_open_pool === 1 && (
                         <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
                           开放认领中
@@ -1071,8 +1741,17 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                     </div>
                     <h3 className="text-base font-semibold text-slate-900 mt-1">{p.name}</h3>
                     <p className="text-xs text-slate-500">
-                      业务线/客户：{p.customer_business} · 项目组：{p.team_code}（{p.active_member_count}人在组）· 主责：{p.lead_engineer_name}
+                      业务线：{p.customer_business} · 项目组：{p.team_code}（{p.active_member_count}人在组）· 主责：{p.lead_engineer_name}
                     </p>
+                    {(p.customer_name || p.department_name || p.product_name || p.bd_name || p.bu_name) && (
+                      <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px] text-slate-600">
+                        {p.customer_name && <span className="px-1.5 py-0.5 rounded bg-slate-100">客户：{p.customer_name}</span>}
+                        {p.bu_name && <span className="px-1.5 py-0.5 rounded bg-slate-100">BU：{p.bu_name}</span>}
+                        {p.department_name && <span className="px-1.5 py-0.5 rounded bg-slate-100">部门：{p.department_name}</span>}
+                        {p.product_name && <span className="px-1.5 py-0.5 rounded bg-slate-100">产品：{p.product_name}</span>}
+                        {p.bd_name && <span className="px-1.5 py-0.5 rounded bg-slate-100">BD：{p.bd_name}</span>}
+                      </div>
+                    )}
                   </div>
                   <span
                     className={`px-2.5 py-1 rounded-lg text-xs font-medium shrink-0 ${
@@ -1104,12 +1783,18 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                       </span>
                     </div>
                     <div>
-                      <span className="text-slate-400 block">D3 交付日 / 返工统计</span>
+                      <span className="text-slate-400 block">
+                        {isPresalesProj ? '预计售前截止日' : 'D3 交付日 / 返工统计'}
+                      </span>
                       <span className={`font-medium ${p.is_d3_overdue ? 'text-rose-600' : 'text-slate-700'}`}>
                         {p.plan_d3_date}
                       </span>
                       <span className="text-[11px] text-slate-400 block">
-                        {p.delivery_cycle_deviation_days !== null && p.delivery_cycle_deviation_days !== undefined
+                        {isPresalesProj
+                          ? p.status === '已终止'
+                            ? '售前已中止'
+                            : '售前跟进中'
+                          : p.delivery_cycle_deviation_days !== null && p.delivery_cycle_deviation_days !== undefined
                           ? `偏差 ${p.delivery_cycle_deviation_days > 0 ? `+${p.delivery_cycle_deviation_days}` : p.delivery_cycle_deviation_days}天 · 返工 ${p.rework_count ?? 0}次`
                           : `返工 ${p.rework_count ?? 0}次`}
                       </span>
@@ -1131,12 +1816,18 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                       </span>
                     </div>
                     <div>
-                      <span className="text-slate-400 block">D3 交付日 / 周期偏差</span>
+                      <span className="text-slate-400 block">
+                        {isPresalesProj ? '预计售前截止日' : 'D3 交付日 / 周期偏差'}
+                      </span>
                       <span className={`font-medium ${p.is_d3_overdue ? 'text-rose-600' : 'text-slate-700'}`}>
                         {p.plan_d3_date}
                       </span>
                       <span className="text-[11px] text-slate-400 block">
-                        {p.delivery_cycle_deviation_days !== null && p.delivery_cycle_deviation_days !== undefined
+                        {isPresalesProj
+                          ? p.status === '已终止'
+                            ? '售前已中止'
+                            : `售前跟进中 · 返工 ${p.rework_count ?? 0}次`
+                          : p.delivery_cycle_deviation_days !== null && p.delivery_cycle_deviation_days !== undefined
                           ? `偏差 ${p.delivery_cycle_deviation_days > 0 ? `+${p.delivery_cycle_deviation_days}` : p.delivery_cycle_deviation_days}天 · 返工 ${p.rework_count ?? 0}次`
                           : `未验收 · 返工 ${p.rework_count ?? 0}次`}
                       </span>
@@ -1165,6 +1856,14 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                   )}
                 </div>
                 <div className="flex items-center gap-2 flex-wrap justify-end">
+                  {canEditProject(p) && isPresalesProj && p.status !== '已终止' && (
+                    <button
+                      onClick={() => openPromoteModal(p)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium rounded-lg cursor-pointer"
+                    >
+                      转为正式项目
+                    </button>
+                  )}
                   {canEditProject(p) && (p.status === '进行中' || p.status === '暂停') && (
                     <button
                       onClick={() => {
@@ -1220,7 +1919,8 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                 </div>
               </div>
             </div>
-          ))
+            );
+          })
         )}
       </div>
       {visibleProjects.length > PROJ_PAGE_SIZE && (
@@ -1262,17 +1962,114 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
               </button>
             </div>
             <form onSubmit={handleCreateProject} className="p-4 sm:p-6 space-y-4 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                <div className="flex items-center gap-1.5 text-xs font-medium">
+                  <button
+                    type="button"
+                    onClick={() => setCreateIsPresales(false)}
+                    className={`px-3.5 py-1.5 rounded-lg cursor-pointer transition-colors ${
+                      !createIsPresales
+                        ? 'bg-indigo-600 text-white shadow-sm'
+                        : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    正式项目立项
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCreateIsPresales(true)}
+                    className={`px-3.5 py-1.5 rounded-lg cursor-pointer transition-colors ${
+                      createIsPresales
+                        ? 'bg-amber-500 text-white shadow-sm'
+                        : 'bg-white text-slate-600 border border-slate-200 hover:bg-amber-50'
+                    }`}
+                  >
+                    售前项目登记
+                  </button>
+                </div>
+                <span className="text-[11px] text-slate-500">
+                  {createIsPresales
+                    ? '售前项目免填岗位模板与正式报价，可正常派工报工，后续可一键转为正式项目'
+                    : '正式立项需配置岗位需求、报价、D3 交付日及各阶段预算'}
+                </span>
+              </div>
+
+              {createIsPresales && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                  售前项目编号将自动以 <code className="font-mono font-semibold">PRE-</code> 开头（也可手动指定）；处于售前阶段时可正常拉人进组、周派工与报工，确定推进后点「转为正式项目」补全模板、报价与阶段预算即可。
+                </div>
+              )}
+
+              {/* 多维检索与项目归属定位（客户 / 部门 / 产品 / BD / BU） */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
+                <div className="text-xs font-semibold text-slate-800">
+                  项目归属与检索维度（客户 / 部门 / 产品 / BD / BU · 选填，便于检索定位）
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">客户</label>
+                    <input
+                      list="dl-customer"
+                      value={createForm.customerName}
+                      onChange={(e) => setCreateForm({ ...createForm, customerName: e.target.value })}
+                      placeholder="如：宁德时代 / 比亚迪"
+                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">部门</label>
+                    <input
+                      list="dl-dept"
+                      value={createForm.departmentName}
+                      onChange={(e) => setCreateForm({ ...createForm, departmentName: e.target.value })}
+                      placeholder="如：研发一部 / 视觉部"
+                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">产品</label>
+                    <input
+                      list="dl-product"
+                      value={createForm.productName}
+                      onChange={(e) => setCreateForm({ ...createForm, productName: e.target.value })}
+                      placeholder="如：高速叠片机 / AOI设备"
+                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">BD（商务拓展）</label>
+                    <input
+                      list="dl-bd"
+                      value={createForm.bdName}
+                      onChange={(e) => setCreateForm({ ...createForm, bdName: e.target.value })}
+                      placeholder="如：华南BD / 张三"
+                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">BU（事业部）</label>
+                    <input
+                      list="dl-bu"
+                      value={createForm.buName}
+                      onChange={(e) => setCreateForm({ ...createForm, buName: e.target.value })}
+                      placeholder="如：新能源BU / 半导体BU"
+                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    项目唯一号（留空自动生成）
+                    {createIsPresales ? '售前编号（留空自动生成 PRE-）' : '项目唯一号（留空自动生成）'}
                   </label>
                   <input
                     value={createForm.projectCode}
                     onChange={(e) =>
                       setCreateForm({ ...createForm, projectCode: e.target.value })
                     }
-                    placeholder="如：HT-2026-008（全库唯一）"
+                    placeholder={createIsPresales ? '如：PRE-2026-001（留空自动生成）' : '如：HT-2026-008（全库唯一）'}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
                   />
                 </div>
@@ -1289,7 +2086,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="block text-xs font-medium text-slate-700">
-                      所属客户 / 业务线 *
+                      所属业务线 *
                     </label>
                     <button
                       type="button"
@@ -1392,8 +2189,14 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                         ...createForm,
                         projectCategory: nextCat,
                       });
+                      setStageAllocEdited(false);
                       setCreateStageAllocations(
-                        buildDefaultStageAllocations(getStageNamesForCategory(nextCat, stageTemplates))
+                        distributeStageBudgets(
+                          getStageNamesForCategory(nextCat, stageTemplates),
+                          createSummary.hours,
+                          createSummary.cost,
+                          'default'
+                        )
                       );
                     }}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg"
@@ -1404,27 +2207,55 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">套用岗位模板 *</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">周期标记（主计划调度优先级）</label>
                   <select
-                    value={createForm.templateCategory}
-                    onChange={(e) => {
-                      const tc = e.target.value;
-                      setCreateForm({ ...createForm, templateCategory: tc });
-                      setCreateDemands(buildDemandRowsForTemplate(tc, allTemplates));
-                    }}
+                    value={createForm.cycleTag}
+                    onChange={(e) => setCreateForm({ ...createForm, cycleTag: e.target.value })}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
                   >
-                    {templateSets.map((s) => (
-                      <option key={s.id} value={s.name}>
-                        {s.name}（{s.total_headcount}人 / {s.total_hours}h
-                        {s.estimated_cost ? ` / 约 ¥${Number(s.estimated_cost).toLocaleString()}` : ''}）
-                      </option>
+                    {PROJECT_CYCLE_TAGS.map((t) => (
+                      <option key={t} value={t}>{t}</option>
                     ))}
-                    <option value="自定义">空白手工配置（不套用模板）</option>
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">计划启动日 *</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">重要度标记</label>
+                  <select
+                    value={createForm.importanceTag}
+                    onChange={(e) => setCreateForm({ ...createForm, importanceTag: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                  >
+                    {PROJECT_IMPORTANCE_TAGS.map((t) => (
+                      <option key={t} value={t}>{t}</option>
+                    ))}
+                  </select>
+                </div>
+                {!createIsPresales && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">套用岗位模板 *</label>
+                    <select
+                      value={createForm.templateCategory}
+                      onChange={(e) => {
+                        const tc = e.target.value;
+                        setCreateForm({ ...createForm, templateCategory: tc });
+                        setCreateDemands(buildDemandRowsForTemplate(tc, allTemplates));
+                      }}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    >
+                      {templateSets.map((s) => (
+                        <option key={s.id} value={s.name}>
+                          {s.name}（{s.total_headcount}人 / {s.total_hours}h
+                          {s.estimated_cost ? ` / 约 ¥${Number(s.estimated_cost).toLocaleString()}` : ''}）
+                        </option>
+                      ))}
+                      <option value="自定义">空白手工配置（不套用模板）</option>
+                    </select>
+                  </div>
+                )}
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    {createIsPresales ? '预计启动日 *' : '计划启动日 *'}
+                  </label>
                   <input
                     type="date"
                     required
@@ -1436,7 +2267,9 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">计划交付日 (D3) *</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    {createIsPresales ? '预计售前节点/截止日 *' : '计划交付日 (D3) *'}
+                  </label>
                   <input
                     type="date"
                     required
@@ -1447,18 +2280,36 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">项目基准报价 (元)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    value={createForm.baselineQuote}
-                    onChange={(e) =>
-                      setCreateForm({ ...createForm, baselineQuote: Number(e.target.value) })
-                    }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                  />
-                </div>
+                {createIsPresales ? (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      售前预估总工时 (h)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      value={presalesBudgetHours}
+                      onChange={(e) => setPresalesBudgetHours(Math.max(0, Number(e.target.value || 0)))}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">项目基准报价 (元)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={createForm.baselineQuote}
+                      onChange={(e) =>
+                        setCreateForm({ ...createForm, baselineQuote: Number(e.target.value) })
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                )}
+                {!createIsPresales && (
+                <>
                 <div className="sm:col-span-2">
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                     <div>
@@ -1638,165 +2489,173 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                     </div>
                   </div>
                 </div>
-                {/* 阶段节点工时与成本占比配置（紧邻备注上方） */}
+                {/* 阶段节点预计工时与成本配置（紧邻备注上方） */}
                 <div className="sm:col-span-2">
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                     <label className="block text-xs font-medium text-slate-700">
-                      阶段节点工时与成本占比（{createStageAllocations.length} 阶段 · 用于派工阶段匹配对比）
+                      阶段节点预计工时与成本（{createStageAllocations.length} 阶段 · 自动反算占比，用于派工阶段匹配对比）
                     </label>
                     <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                      <label className="inline-flex items-center gap-1 text-slate-600 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={syncCostWithHours}
-                          onChange={(e) => {
-                            const checked = e.target.checked;
-                            setSyncCostWithHours(checked);
-                            if (checked) {
-                              setCreateStageAllocations((prev) =>
-                                prev.map((a) => ({ ...a, costRatio: a.hoursRatio }))
-                              );
-                            }
-                          }}
-                        />
-                        <span>成本占比跟随工时占比</span>
-                      </label>
                       <button
                         type="button"
                         onClick={() => {
-                          const n = createStageAllocations.length;
-                          if (n === 0) return;
-                          const base = Math.round((100 / n) * 10) / 10;
-                          const rem = Math.round((100 - base * n) * 10) / 10;
-                          setCreateStageAllocations((prev) =>
-                            prev.map((a, idx) => {
-                              const v = idx === prev.length - 1 ? Math.round((base + rem) * 10) / 10 : base;
-                              return { ...a, hoursRatio: v, costRatio: v };
-                            })
+                          setStageAllocEdited(true);
+                          setCreateStageAllocations((prev) => {
+                            const sumH = prev.reduce((s, r) => s + Number(r.plannedHours || 0), 0);
+                            if (sumH <= 0) return prev;
+                            let usedC = 0;
+                            const lastIdx = prev.reduce((best, r, i) => (Number(r.plannedHours || 0) > 0 ? i : best), prev.length - 1);
+                            return prev.map((r, i) => {
+                              if (i === lastIdx) {
+                                return { ...r, plannedCost: Math.max(0, Math.round(createSummary.cost - usedC)) };
+                              }
+                              const c = Math.round((createSummary.cost * Number(r.plannedHours || 0)) / sumH);
+                              usedC += c;
+                              return { ...r, plannedCost: c };
+                            });
+                          });
+                        }}
+                        className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
+                      >
+                        成本按工时比例折算
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStageAllocEdited(true);
+                          setCreateStageAllocations(
+                            distributeStageBudgets(
+                              getStageNamesForCategory(createForm.projectCategory, stageTemplates),
+                              createSummary.hours,
+                              createSummary.cost,
+                              'even'
+                            )
                           );
                         }}
                         className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
                       >
-                        均分 100%
+                        均分总预算
                       </button>
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          setStageAllocEdited(false);
                           setCreateStageAllocations(
-                            buildDefaultStageAllocations(
-                              getStageNamesForCategory(createForm.projectCategory, stageTemplates)
+                            distributeStageBudgets(
+                              getStageNamesForCategory(createForm.projectCategory, stageTemplates),
+                              createSummary.hours,
+                              createSummary.cost,
+                              'default'
                             )
-                          )
-                        }
+                          );
+                        }}
                         className="px-2 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 cursor-pointer"
                       >
-                        恢复默认
+                        按默认比例填充
                       </button>
                     </div>
                   </div>
                   <div className="border border-slate-200 rounded-xl overflow-x-auto bg-slate-50/40">
-                    <table className="w-full min-w-[540px] text-xs text-left">
-                      <thead className="bg-slate-100/80 text-slate-600 border-b border-slate-200">
-                        <tr>
-                          <th className="px-2.5 py-2">阶段节点</th>
-                          <th className="px-2 py-2 w-28">工时占比 (%)</th>
-                          <th className="px-2.5 py-2 text-right">预计工时</th>
-                          <th className="px-2 py-2 w-28">成本占比 (%)</th>
-                          <th className="px-2.5 py-2 text-right">预计成本</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 bg-white">
-                        {createStageAllocations.map((st, idx) => {
-                          const stHours =
-                            Math.round(((createSummary.hours * Number(st.hoursRatio || 0)) / 100) * 10) / 10;
-                          const stCost = Math.round(
-                            (createSummary.cost * Number(st.costRatio || 0)) / 100
-                          );
-                          return (
-                            <tr key={st.stageName}>
-                              <td className="px-2.5 py-1.5 font-medium text-slate-800">
-                                <span className="text-slate-400 mr-1.5">{idx + 1}.</span>
-                                {st.stageName}
-                              </td>
-                              <td className="px-2 py-1">
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={100}
-                                  step="0.5"
-                                  value={st.hoursRatio}
-                                  onChange={(e) => {
-                                    const val = Math.max(0, Math.min(100, Number(e.target.value || 0)));
-                                    setCreateStageAllocations((prev) =>
-                                      prev.map((r, i) =>
-                                        i === idx
-                                          ? {
-                                              ...r,
-                                              hoursRatio: val,
-                                              costRatio: syncCostWithHours ? val : r.costRatio,
-                                            }
-                                          : r
-                                      )
-                                    );
-                                  }}
-                                  className="w-full px-2 py-1 border border-slate-300 rounded tabular-nums bg-white"
-                                />
-                              </td>
-                              <td className="px-2.5 py-1.5 text-right tabular-nums text-slate-700">
-                                {stHours} h
-                              </td>
-                              <td className="px-2 py-1">
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={100}
-                                  step="0.5"
-                                  disabled={syncCostWithHours}
-                                  value={st.costRatio}
-                                  onChange={(e) => {
-                                    const val = Math.max(0, Math.min(100, Number(e.target.value || 0)));
-                                    setCreateStageAllocations((prev) =>
-                                      prev.map((r, i) => (i === idx ? { ...r, costRatio: val } : r))
-                                    );
-                                  }}
-                                  className="w-full px-2 py-1 border border-slate-300 rounded tabular-nums bg-white disabled:bg-slate-100 disabled:text-slate-500"
-                                />
-                              </td>
-                              <td className="px-2.5 py-1.5 text-right tabular-nums font-medium text-indigo-700">
-                                {fmtMoney(stCost)}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
                     {(() => {
                       const sumH = Math.round(
-                        createStageAllocations.reduce((s, a) => s + Number(a.hoursRatio || 0), 0) * 10
+                        createStageAllocations.reduce((s, a) => s + Number(a.plannedHours || 0), 0) * 10
                       ) / 10;
                       const sumC = Math.round(
-                        createStageAllocations.reduce((s, a) => s + Number(a.costRatio || 0), 0) * 10
-                      ) / 10;
-                      const okH = Math.abs(sumH - 100) <= 0.1;
-                      const okC = Math.abs(sumC - 100) <= 0.1;
+                        createStageAllocations.reduce((s, a) => s + Number(a.plannedCost || 0), 0)
+                      );
+                      const diffH = Math.round((sumH - createSummary.hours) * 10) / 10;
+                      const diffC = Math.round(sumC - createSummary.cost);
                       return (
-                        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-slate-50 border-t border-slate-200 text-[11px]">
-                          <div className="flex flex-wrap items-center gap-3">
-                            <span className={okH ? 'text-emerald-700 font-medium' : 'text-rose-600 font-semibold'}>
-                              工时占比合计：{sumH}% {okH ? '✓' : '（须等于 100%）'}
-                            </span>
-                            <span className={okC ? 'text-emerald-700 font-medium' : 'text-rose-600 font-semibold'}>
-                              成本占比合计：{sumC}% {okC ? '✓' : '（须等于 100%）'}
+                        <>
+                          <table className="w-full min-w-[540px] text-xs text-left">
+                            <thead className="bg-slate-100/80 text-slate-600 border-b border-slate-200">
+                              <tr>
+                                <th className="px-2.5 py-2">阶段节点</th>
+                                <th className="px-2 py-2 w-28">预计工时 (h)</th>
+                                <th className="px-2.5 py-2 text-right">工时占比 (%)</th>
+                                <th className="px-2 py-2 w-32">预计成本 (元)</th>
+                                <th className="px-2.5 py-2 text-right">成本占比 (%)</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 bg-white">
+                              {createStageAllocations.map((st, idx) => {
+                                const hr = sumH > 0 ? Math.round((Number(st.plannedHours || 0) / sumH) * 1000) / 10 : 0;
+                                const cr = sumC > 0 ? Math.round((Number(st.plannedCost || 0) / sumC) * 1000) / 10 : 0;
+                                return (
+                                  <tr key={st.stageName}>
+                                    <td className="px-2.5 py-1.5 font-medium text-slate-800">
+                                      <span className="text-slate-400 mr-1.5">{idx + 1}.</span>
+                                      {st.stageName}
+                                    </td>
+                                    <td className="px-2 py-1">
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        step="1"
+                                        value={st.plannedHours}
+                                        onChange={(e) => {
+                                          const val = Math.max(0, Number(e.target.value || 0));
+                                          setStageAllocEdited(true);
+                                          setCreateStageAllocations((prev) =>
+                                            prev.map((r, i) => (i === idx ? { ...r, plannedHours: val } : r))
+                                          );
+                                        }}
+                                        className="w-full px-2 py-1 border border-slate-300 rounded tabular-nums bg-white"
+                                      />
+                                    </td>
+                                    <td className="px-2.5 py-1.5 text-right tabular-nums text-slate-700">
+                                      {hr.toFixed(1)}%
+                                    </td>
+                                    <td className="px-2 py-1">
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        step="100"
+                                        value={st.plannedCost}
+                                        onChange={(e) => {
+                                          const val = Math.max(0, Number(e.target.value || 0));
+                                          setStageAllocEdited(true);
+                                          setCreateStageAllocations((prev) =>
+                                            prev.map((r, i) => (i === idx ? { ...r, plannedCost: val } : r))
+                                          );
+                                        }}
+                                        className="w-full px-2 py-1 border border-slate-300 rounded tabular-nums bg-white"
+                                      />
+                                    </td>
+                                    <td className="px-2.5 py-1.5 text-right tabular-nums font-medium text-indigo-700">
+                                      {cr.toFixed(1)}%
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-slate-50 border-t border-slate-200 text-[11px]">
+                            <div className="flex flex-wrap items-center gap-3 tabular-nums">
+                              <span className="font-medium text-slate-800">
+                                预计工时合计：{sumH} h
+                                <span className={`ml-1.5 ${Math.abs(diffH) <= 0.5 ? 'text-emerald-700' : 'text-amber-700'}`}>
+                                  {Math.abs(diffH) <= 0.5 ? '✓ 与需求工时一致' : `（与需求差额 ${diffH > 0 ? '+' : ''}${diffH} h）`}
+                                </span>
+                              </span>
+                              <span className="font-medium text-slate-800">
+                                预计成本合计：{fmtMoney(sumC)}
+                                <span className={`ml-1.5 ${Math.abs(diffC) <= 50 ? 'text-emerald-700' : 'text-amber-700'}`}>
+                                  {Math.abs(diffC) <= 50 ? '✓ 与需求成本一致' : `（与需求差额 ${diffC > 0 ? '+' : ''}${fmtMoney(diffC)}）`}
+                                </span>
+                              </span>
+                            </div>
+                            <span className="text-slate-500 tabular-nums">
+                              岗位需求参考：{createSummary.hours} h · {fmtMoney(createSummary.cost)}
                             </span>
                           </div>
-                          <span className="text-slate-600 tabular-nums">
-                            分配基准：{createSummary.hours} h · {fmtMoney(createSummary.cost)}
-                          </span>
-                        </div>
+                        </>
                       );
                     })()}
                   </div>
                 </div>
+                </>
+                )}
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-medium text-slate-700 mb-1">备注</label>
                   <textarea
@@ -1832,9 +2691,378 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 text-sm font-medium bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg cursor-pointer"
+                  disabled={submitting}
+                  className={`px-4 py-2 text-sm font-medium text-white rounded-lg cursor-pointer disabled:opacity-60 ${
+                    createIsPresales
+                      ? 'bg-amber-500 hover:bg-amber-600'
+                      : 'bg-indigo-600 hover:bg-indigo-700'
+                  }`}
                 >
-                  确认立项并建组
+                  {submitting ? '提交中...' : createIsPresales ? '确认登记售前项目' : '确认立项并建组'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 售前转正式项目弹窗 */}
+      {promoteTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-4xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-slate-200">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">
+                  转为正式项目 · {promoteTarget.name}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  原售前编号 <span className="font-mono">{promoteTarget.project_code}</span> · 所属业务：{promoteTarget.customer_business}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPromoteTarget(null)}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handlePromoteProject} className="p-4 sm:p-6 space-y-4 text-sm">
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+                数据无缝继承保障：转正后将 <strong>100% 保留</strong>售前期间已有在组成员{' '}
+                <strong>{promoteDetailStats.membersCount} 人</strong>、历史派工{' '}
+                <strong>{promoteDetailStats.dispatchesHours}h</strong>、已通过报工{' '}
+                <strong>{promoteDetailStats.reportedHours}h</strong>，并自动流转至「正式项目」列表与阶段泳道看板。
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    正式项目编号 *
+                  </label>
+                  <input
+                    required
+                    value={promoteForm.projectCode}
+                    onChange={(e) => setPromoteForm({ ...promoteForm, projectCode: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    套用正式岗位模板 *
+                  </label>
+                  <select
+                    value={promoteForm.templateCategory}
+                    onChange={(e) => {
+                      const tc = e.target.value;
+                      setPromoteForm({ ...promoteForm, templateCategory: tc });
+                      setPromoteDemands(buildDemandRowsForTemplate(tc, allTemplates));
+                      setPromoteStageEdited(false);
+                    }}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                  >
+                    {templateSets.map((s) => (
+                      <option key={s.id} value={s.name}>
+                        {s.name}（{s.total_headcount}人 / {s.total_hours}h
+                        {s.estimated_cost ? ` / 约 ¥${Number(s.estimated_cost).toLocaleString()}` : ''}）
+                      </option>
+                    ))}
+                    <option value="自定义">空白手工配置（不套用模板）</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    正式计划交付日 (D3) *
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={promoteForm.planD3Date}
+                    onChange={(e) => setPromoteForm({ ...promoteForm, planD3Date: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    正式项目基准报价 (元)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={promoteForm.baselineQuote}
+                    onChange={(e) =>
+                      setPromoteForm({ ...promoteForm, baselineQuote: Number(e.target.value) })
+                    }
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                </div>
+
+                {/* 正式岗位人力配置表 */}
+                <div className="sm:col-span-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                    <span className="text-xs font-semibold text-slate-800">
+                      正式岗位人力与预算成本配置 *
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPromoteDemands((prev) => [
+                          ...prev,
+                          {
+                            key: `promote-${Date.now()}-${prev.length}`,
+                            jobRole: '机械',
+                            expLevel: '工程师',
+                            demandHeadcount: 1,
+                            perPersonHours: 40,
+                          },
+                        ])
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-medium rounded-lg border border-indigo-200 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> 新增岗位行
+                    </button>
+                  </div>
+                  <div className="border border-slate-200 rounded-xl overflow-x-auto bg-slate-50/40">
+                    <table className="w-full min-w-[660px] text-xs text-left">
+                      <thead className="bg-slate-100/80 border-b border-slate-200 text-slate-600">
+                        <tr>
+                          <th className="px-2.5 py-2">岗位</th>
+                          <th className="px-2.5 py-2">职级</th>
+                          <th className="px-2.5 py-2 w-20">人数</th>
+                          <th className="px-2.5 py-2 w-24">人均工时(h)</th>
+                          <th className="px-2.5 py-2 text-right">小计工时</th>
+                          <th className="px-2.5 py-2 text-right">标准单价</th>
+                          <th className="px-2.5 py-2 text-right">估算成本</th>
+                          <th className="px-2.5 py-2 text-center w-14">操作</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 bg-white">
+                        {promoteDemands.map((row, idx) => {
+                          const hc = Math.max(1, Number(row.demandHeadcount || 1));
+                          const pph = Math.max(0, Number(row.perPersonHours || 0));
+                          const subH = Math.round(hc * pph * 10) / 10;
+                          const rate = benchmarkMap[row.expLevel] ?? getDefaultStandardRate('工程师');
+                          const subC = Math.round(subH * rate);
+                          return (
+                            <tr key={row.key}>
+                              <td className="px-2 py-1.5">
+                                <select
+                                  value={row.jobRole}
+                                  onChange={(e) =>
+                                    setPromoteDemands((prev) =>
+                                      prev.map((r, i) => (i === idx ? { ...r, jobRole: e.target.value } : r))
+                                    )
+                                  }
+                                  className="px-2 py-1 border border-slate-300 rounded bg-white"
+                                >
+                                  {JOB_ROLES.map((jr) => (
+                                    <option key={jr} value={jr}>{jr}</option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td className="px-2 py-1.5">
+                                <select
+                                  value={row.expLevel}
+                                  onChange={(e) =>
+                                    setPromoteDemands((prev) =>
+                                      prev.map((r, i) => (i === idx ? { ...r, expLevel: e.target.value } : r))
+                                    )
+                                  }
+                                  className="px-2 py-1 border border-slate-300 rounded bg-white"
+                                >
+                                  {EXP_LEVELS.map((lvl) => (
+                                    <option key={lvl} value={lvl}>{lvl}</option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td className="px-2 py-1.5">
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={row.demandHeadcount}
+                                  onChange={(e) =>
+                                    setPromoteDemands((prev) =>
+                                      prev.map((r, i) =>
+                                        i === idx ? { ...r, demandHeadcount: Math.max(1, Number(e.target.value || 1)) } : r
+                                      )
+                                    )
+                                  }
+                                  className="w-16 px-2 py-1 border border-slate-300 rounded tabular-nums"
+                                />
+                              </td>
+                              <td className="px-2 py-1.5">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step="0.5"
+                                  value={row.perPersonHours}
+                                  onChange={(e) =>
+                                    setPromoteDemands((prev) =>
+                                      prev.map((r, i) =>
+                                        i === idx ? { ...r, perPersonHours: Math.max(0, Number(e.target.value || 0)) } : r
+                                      )
+                                    )
+                                  }
+                                  className="w-20 px-2 py-1 border border-slate-300 rounded tabular-nums"
+                                />
+                              </td>
+                              <td className="px-2.5 py-1.5 text-right tabular-nums">{subH} h</td>
+                              <td className="px-2.5 py-1.5 text-right tabular-nums text-slate-500">¥{rate}/h</td>
+                              <td className="px-2.5 py-1.5 text-right tabular-nums font-medium text-indigo-700">{fmtMoney(subC)}</td>
+                              <td className="px-2 py-1.5 text-center">
+                                <button
+                                  type="button"
+                                  onClick={() => setPromoteDemands((prev) => prev.filter((_, i) => i !== idx))}
+                                  className="text-rose-600 hover:underline cursor-pointer"
+                                >
+                                  删除
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-slate-50 border-t border-slate-200 text-xs">
+                      <span className="text-slate-600">
+                        总需求人数：<strong>{promoteSummary.headcount} 人</strong> · 总预算工时：<strong>{promoteSummary.hours} h</strong>
+                      </span>
+                      <span className="text-indigo-700 font-semibold tabular-nums">
+                        标准估算人力成本：{fmtMoney(promoteSummary.cost)}
+                        {promoteForm.baselineQuote > 0 && (
+                          <span className="ml-2 text-slate-500 font-normal">
+                            （占报价 {((promoteSummary.cost / promoteForm.baselineQuote) * 100).toFixed(1)}%）
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 阶段预计工时与成本配置 */}
+                <div className="sm:col-span-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                    <label className="block text-xs font-medium text-slate-700">
+                      阶段节点预计工时与成本（{promoteStageAllocs.length} 阶段 · 自动反算占比）
+                    </label>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPromoteStageEdited(false);
+                          const cat = (promoteTarget.project_category || '技术研发类') as ProjectCategory;
+                          const stageNames =
+                            promoteStageNames.length > 0
+                              ? promoteStageNames
+                              : getStageNamesForCategory(cat, stageTemplates);
+                          setPromoteStageAllocs(
+                            distributeStageBudgets(
+                              stageNames,
+                              promoteSummary.hours,
+                              promoteSummary.cost,
+                              'default'
+                            )
+                          );
+                        }}
+                        className="px-2 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 cursor-pointer"
+                      >
+                        按默认比例填充
+                      </button>
+                    </div>
+                  </div>
+                  <div className="border border-slate-200 rounded-xl overflow-x-auto bg-slate-50/40">
+                    {(() => {
+                      const sumH = Math.round(promoteStageAllocs.reduce((s, a) => s + Number(a.plannedHours || 0), 0) * 10) / 10;
+                      const sumC = Math.round(promoteStageAllocs.reduce((s, a) => s + Number(a.plannedCost || 0), 0));
+                      return (
+                        <table className="w-full min-w-[540px] text-xs text-left">
+                          <thead className="bg-slate-100/80 text-slate-600 border-b border-slate-200">
+                            <tr>
+                              <th className="px-2.5 py-2">阶段节点</th>
+                              <th className="px-2 py-2 w-28">预计工时 (h)</th>
+                              <th className="px-2.5 py-2 text-right">工时占比</th>
+                              <th className="px-2 py-2 w-32">预计成本 (元)</th>
+                              <th className="px-2.5 py-2 text-right">成本占比</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 bg-white">
+                            {promoteStageAllocs.map((st, idx) => {
+                              const hr = sumH > 0 ? (Number(st.plannedHours || 0) / sumH) * 100 : 0;
+                              const cr = sumC > 0 ? (Number(st.plannedCost || 0) / sumC) * 100 : 0;
+                              return (
+                                <tr key={st.stageName}>
+                                  <td className="px-2.5 py-1.5 font-medium text-slate-800">
+                                    {idx + 1}. {st.stageName}
+                                  </td>
+                                  <td className="px-2 py-1">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      step="1"
+                                      value={st.plannedHours}
+                                      onChange={(e) => {
+                                        const val = Math.max(0, Number(e.target.value || 0));
+                                        setPromoteStageEdited(true);
+                                        setPromoteStageAllocs((prev) =>
+                                          prev.map((r, i) => (i === idx ? { ...r, plannedHours: val } : r))
+                                        );
+                                      }}
+                                      className="w-full px-2 py-1 border border-slate-300 rounded tabular-nums"
+                                    />
+                                  </td>
+                                  <td className="px-2.5 py-1.5 text-right tabular-nums text-slate-600">{hr.toFixed(1)}%</td>
+                                  <td className="px-2 py-1">
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      step="100"
+                                      value={st.plannedCost}
+                                      onChange={(e) => {
+                                        const val = Math.max(0, Number(e.target.value || 0));
+                                        setPromoteStageEdited(true);
+                                        setPromoteStageAllocs((prev) =>
+                                          prev.map((r, i) => (i === idx ? { ...r, plannedCost: val } : r))
+                                        );
+                                      }}
+                                      className="w-full px-2 py-1 border border-slate-300 rounded tabular-nums"
+                                    />
+                                  </td>
+                                  <td className="px-2.5 py-1.5 text-right tabular-nums font-medium text-indigo-700">{cr.toFixed(1)}%</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      );
+                    })()}
+                  </div>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">正式立项备注</label>
+                  <textarea
+                    rows={2}
+                    value={promoteForm.notes}
+                    onChange={(e) => setPromoteForm({ ...promoteForm, notes: e.target.value })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setPromoteTarget(null)}
+                  className="px-4 py-2 text-sm text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={promoteSubmitting}
+                  className="px-4 py-2 text-sm font-medium bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-lg cursor-pointer"
+                >
+                  {promoteSubmitting ? '正在转正...' : '确认转为正式项目'}
                 </button>
               </div>
             </form>
@@ -1852,20 +3080,70 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                   {detail.project.project_code} · 项目组 {detail.project.team_code}（建组日：
                   {detail.project.team_created_date}）
                 </div>
-                <h3 className="text-lg font-semibold text-slate-900 mt-0.5">
-                  {detail.project.name}
+                <h3 className="text-lg font-semibold text-slate-900 mt-0.5 flex flex-wrap items-center gap-2">
+                  <span>{detail.project.name}</span>
+                  {Number(detail.project.is_presales || 0) === 1 ? (
+                    <span className="text-xs px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 font-semibold">
+                      售前项目
+                    </span>
+                  ) : detail.project.promoted_at ? (
+                    <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-normal">
+                      售前转正于 {String(detail.project.promoted_at).slice(0, 10)}
+                    </span>
+                  ) : null}
                 </h3>
                 <p className="text-xs text-slate-500 mt-1">
                   {detail.project.project_category} · 当前阶段：
                   <strong className="text-indigo-700">{detail.project.current_stage}</strong>
                 </p>
               </div>
-              <button
-                onClick={() => setDetail(null)}
-                className="p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2">
+                {canEditProject(detail.project) &&
+                  Number(detail.project.is_presales || 0) === 1 &&
+                  detail.project.status !== '已终止' && (
+                    <button
+                      type="button"
+                      onClick={() => openPromoteModal(detail.project)}
+                      className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium rounded-lg cursor-pointer"
+                    >
+                      转为正式项目
+                    </button>
+                  )}
+                <button
+                  onClick={() => setDetail(null)}
+                  className="p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* 项目资源详情：6维归属与定位信息 */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs">
+              <div>
+                <span className="text-[10px] text-slate-400 block">客户</span>
+                <span className="font-medium text-slate-800">{detail.project.customer_name || '—'}</span>
+              </div>
+              <div>
+                <span className="text-[10px] text-slate-400 block">部门</span>
+                <span className="font-medium text-slate-800">{detail.project.department_name || '—'}</span>
+              </div>
+              <div>
+                <span className="text-[10px] text-slate-400 block">产品</span>
+                <span className="font-medium text-slate-800">{detail.project.product_name || '—'}</span>
+              </div>
+              <div>
+                <span className="text-[10px] text-slate-400 block">业务线</span>
+                <span className="font-medium text-slate-800">{detail.project.customer_business || '—'}</span>
+              </div>
+              <div>
+                <span className="text-[10px] text-slate-400 block">BD</span>
+                <span className="font-medium text-slate-800">{detail.project.bd_name || '—'}</span>
+              </div>
+              <div>
+                <span className="text-[10px] text-slate-400 block">BU</span>
+                <span className="font-medium text-slate-800">{detail.project.bu_name || '—'}</span>
+              </div>
             </div>
 
             <div className="flex gap-1.5 sm:gap-2 overflow-x-auto whitespace-nowrap no-scrollbar border-b border-slate-200 text-xs sm:text-sm">
@@ -1873,7 +3151,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                 { key: 'members', label: `项目组成员 (${detail.members.length})` },
                 { key: 'stages', label: `阶段流转管控 (${detail.stages.length})` },
                 { key: 'demands', label: `岗位等级需求 (${detail.demands.length})` },
-                ...(canEditProject(detail.project) ? [{ key: 'settings', label: '验收与 CBB 配置' }] : []),
+                ...(canEditProject(detail.project) ? [{ key: 'settings', label: '项目设置、移交与验收' }] : []),
               ].map((t) => (
                 <button
                   key={t.key}
@@ -2018,7 +3296,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                   </div>
                 )}
 
-                {canEditProject(detail.project) && (
+                {canMutateProject(detail.project) && (
                   <form
                     onSubmit={handleAddMember}
                     className="bg-slate-50 p-4 rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-6 gap-2.5 text-xs"
@@ -2126,9 +3404,10 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                     />
                     <button
                       type="submit"
-                      className="sm:col-span-2 px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg cursor-pointer"
+                      disabled={submitting}
+                      className="sm:col-span-2 px-3 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-medium rounded-lg cursor-pointer"
                     >
-                      + 加入项目组
+                      {submitting ? '添加中...' : '+ 加入项目组'}
                     </button>
 
                     {memberPreview && (
@@ -2174,7 +3453,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                         {user.role !== 'engineer' && <th className="px-3 py-2.5 text-right">预估成本差异</th>}
                         <th className="px-3 py-2.5">加入日期 / 状态</th>
                         <th className="px-3 py-2.5">变更留痕</th>
-                        {canEditProject(detail.project) && <th className="px-3 py-2.5 text-right">操作</th>}
+                        {canMutateProject(detail.project) && <th className="px-3 py-2.5 text-right">操作</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -2242,7 +3521,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                               </span>
                             </td>
                             <td className="px-3 py-2.5 text-slate-500">{m.change_reason}</td>
-                            {canEditProject(detail.project) && (
+                            {canMutateProject(detail.project) && (
                               <td className="px-3 py-2.5 text-right space-x-2 whitespace-nowrap">
                                 {m.member_status === '在组' && (
                                   <>
@@ -2286,7 +3565,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
             {/* Tab 2: 阶段流转管控（支持本项目自定义增删改排序 + 节点工时/成本占比对比） */}
             {detailTab === 'stages' && (
               <div className="space-y-4">
-                {canEditProject(detail.project) && (
+                {canMutateProject(detail.project) && (
                   <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200 text-xs">
                     <span className="text-slate-600">
                       按各阶段节点工时与成本占比自动分摊项目需求预算，并与派工/报工实时对照。
@@ -2295,116 +3574,127 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                       type="button"
                       onClick={() => {
                         if (!showEditStageAlloc) {
-                          const hasSaved = (detail.stages || []).some(
-                            (st: any) => Number(st.hours_ratio || 0) > 0
-                          );
                           setEditStageAllocs(
-                            hasSaved
-                              ? (detail.stages || []).map((st: any) => ({
-                                  stageName: st.stage_name,
-                                  hoursRatio: Number(st.hours_ratio || 0),
-                                  costRatio: Number(st.cost_ratio || st.hours_ratio || 0),
-                                }))
-                              : buildDefaultStageAllocations(
-                                  (detail.stages || []).map((st: any) => st.stage_name)
-                                )
+                            (detail.stages || []).map((st: any) => ({
+                              stageId: st.id,
+                              stageName: st.stage_name,
+                              plannedHours: Number(st.planned_hours || 0),
+                              plannedCost: Number(st.planned_cost || 0),
+                            }))
                           );
                         }
                         setShowEditStageAlloc((v) => !v);
                       }}
                       className="px-2.5 py-1 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-lg font-medium cursor-pointer"
                     >
-                      {showEditStageAlloc ? '收起占比设置' : '调整阶段工时/成本占比'}
+                      {showEditStageAlloc ? '收起预算设置' : '调整阶段预计工时/成本'}
                     </button>
                   </div>
                 )}
 
-                {showEditStageAlloc && canEditProject(detail.project) && (
+                {showEditStageAlloc && canMutateProject(detail.project) && (
                   <div className="bg-indigo-50/40 border border-indigo-200 rounded-xl p-3 space-y-2 text-xs">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {editStageAllocs.map((a, idx) => (
-                        <div
-                          key={a.stageName}
-                          className="bg-white border border-slate-200 rounded-lg px-2.5 py-2 flex items-center justify-between gap-2"
-                        >
-                          <span className="font-medium text-slate-800 truncate">
-                            {idx + 1}. {a.stageName}
-                          </span>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <span className="text-[11px] text-slate-500">工时%</span>
-                            <input
-                              type="number"
-                              min={0}
-                              max={100}
-                              step="0.5"
-                              value={a.hoursRatio}
-                              onChange={(e) => {
-                                const val = Math.max(0, Math.min(100, Number(e.target.value || 0)));
-                                setEditStageAllocs((prev) =>
-                                  prev.map((r, i) => (i === idx ? { ...r, hoursRatio: val } : r))
-                                );
-                              }}
-                              className="w-16 px-1.5 py-1 border border-slate-300 rounded tabular-nums"
-                            />
-                            <span className="text-[11px] text-slate-500">成本%</span>
-                            <input
-                              type="number"
-                              min={0}
-                              max={100}
-                              step="0.5"
-                              value={a.costRatio}
-                              onChange={(e) => {
-                                const val = Math.max(0, Math.min(100, Number(e.target.value || 0)));
-                                setEditStageAllocs((prev) =>
-                                  prev.map((r, i) => (i === idx ? { ...r, costRatio: val } : r))
-                                );
-                              }}
-                              className="w-16 px-1.5 py-1 border border-slate-300 rounded tabular-nums"
-                            />
+                    {(() => {
+                      const sumH = Math.round(
+                        editStageAllocs.reduce((s, a) => s + Number(a.plannedHours || 0), 0) * 10
+                      ) / 10;
+                      const sumC = Math.round(
+                        editStageAllocs.reduce((s, a) => s + Number(a.plannedCost || 0), 0)
+                      );
+                      return (
+                        <>
+                          <div className="overflow-x-auto bg-white border border-slate-200 rounded-lg">
+                            <table className="w-full text-xs text-left">
+                              <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                                <tr>
+                                  <th className="px-2.5 py-1.5">阶段节点</th>
+                                  <th className="px-2 py-1.5 w-28">预计工时 (h)</th>
+                                  <th className="px-2.5 py-1.5 text-right">工时占比</th>
+                                  <th className="px-2 py-1.5 w-32">预计成本 (元)</th>
+                                  <th className="px-2.5 py-1.5 text-right">成本占比</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100">
+                                {editStageAllocs.map((a, idx) => {
+                                  const hr = sumH > 0 ? Math.round((Number(a.plannedHours || 0) / sumH) * 1000) / 10 : 0;
+                                  const cr = sumC > 0 ? Math.round((Number(a.plannedCost || 0) / sumC) * 1000) / 10 : 0;
+                                  return (
+                                    <tr key={a.stageName}>
+                                      <td className="px-2.5 py-1.5 font-medium text-slate-800">
+                                        {idx + 1}. {a.stageName}
+                                      </td>
+                                      <td className="px-2 py-1">
+                                        <input
+                                          type="number"
+                                          min={0}
+                                          step="1"
+                                          value={a.plannedHours}
+                                          onChange={(e) => {
+                                            const val = Math.max(0, Number(e.target.value || 0));
+                                            setEditStageAllocs((prev) =>
+                                              prev.map((r, i) => (i === idx ? { ...r, plannedHours: val } : r))
+                                            );
+                                          }}
+                                          className="w-full px-2 py-1 border border-slate-300 rounded tabular-nums"
+                                        />
+                                      </td>
+                                      <td className="px-2.5 py-1.5 text-right tabular-nums text-slate-600">
+                                        {hr.toFixed(1)}%
+                                      </td>
+                                      <td className="px-2 py-1">
+                                        <input
+                                          type="number"
+                                          min={0}
+                                          step="100"
+                                          value={a.plannedCost}
+                                          onChange={(e) => {
+                                            const val = Math.max(0, Number(e.target.value || 0));
+                                            setEditStageAllocs((prev) =>
+                                              prev.map((r, i) => (i === idx ? { ...r, plannedCost: val } : r))
+                                            );
+                                          }}
+                                          className="w-full px-2 py-1 border border-slate-300 rounded tabular-nums"
+                                        />
+                                      </td>
+                                      <td className="px-2.5 py-1.5 text-right tabular-nums font-medium text-indigo-700">
+                                        {cr.toFixed(1)}%
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
                           </div>
-                        </div>
-                      ))}
-                    </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                      <span className="text-[11px] text-slate-600">
-                        工时占比合计：
-                        <strong>
-                          {Math.round(
-                            editStageAllocs.reduce((s, a) => s + Number(a.hoursRatio || 0), 0) * 10
-                          ) / 10}
-                          %
-                        </strong>{' '}
-                        · 成本占比合计：
-                        <strong>
-                          {Math.round(
-                            editStageAllocs.reduce((s, a) => s + Number(a.costRatio || 0), 0) * 10
-                          ) / 10}
-                          %
-                        </strong>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          try {
-                            await apiFetch(
-                              `/api/projects/${detail.project.id}/stages/allocations`,
-                              {
-                                method: 'PATCH',
-                                body: JSON.stringify({ allocations: editStageAllocs }),
-                              }
-                            );
-                            setShowEditStageAlloc(false);
-                            await openDetail(detail.project.id);
-                            setToast({ type: 'ok', text: '阶段工时与成本占比已更新并重算阶段预算' });
-                          } catch (err: any) {
-                            setToast({ type: 'err', text: err?.message || '保存占比失败' });
-                          }
-                        }}
-                        className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-medium cursor-pointer"
-                      >
-                        保存并重算阶段预算
-                      </button>
-                    </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                            <span className="text-[11px] text-slate-600 tabular-nums">
+                              预计工时合计：<strong>{sumH} h</strong> · 预计成本合计：<strong>{fmtMoney(sumC)}</strong>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await apiFetch(
+                                    `/api/projects/${detail.project.id}/stages/allocations`,
+                                    {
+                                      method: 'PATCH',
+                                      body: JSON.stringify({ allocations: editStageAllocs }),
+                                    }
+                                  );
+                                  setShowEditStageAlloc(false);
+                                  await openDetail(detail.project.id);
+                                  setToast({ type: 'ok', text: '阶段预计工时与成本已保存，占比已自动重算' });
+                                } catch (err: any) {
+                                  setToast({ type: 'err', text: err?.message || '保存失败' });
+                                }
+                              }}
+                              className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-medium cursor-pointer"
+                            >
+                              保存并重算占比
+                            </button>
+                          </div>
+                        </>
+                      );
+                    })()}
                   </div>
                 )}
 
@@ -2440,6 +3730,130 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                           {s.reported_hours}h
                           {s.entered_at && ` · 进入日：${s.entered_at}`}
                         </div>
+                        <div className="text-slate-500 mt-0.5 tabular-nums text-[11px] flex flex-wrap items-center gap-2">
+                          <span>
+                            排期窗口：{s.plan_start_date && s.plan_end_date ? `${s.plan_start_date} ~ ${s.plan_end_date}` : '自动按启动日~D3顺排'}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                            曲线：{s.distribution_curve || '均布'}
+                          </span>
+                          {s.manual_weekly_overrides && s.manual_weekly_overrides !== '{}' && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-medium">
+                              含手工周覆盖
+                            </span>
+                          )}
+                          {s.stage_status === '已完成' ? (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px]">
+                              已完成锁定
+                            </span>
+                          ) : (
+                            canEditProject(detail.project) &&
+                            !['已终止', '归档'].includes(detail.project.status) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (stageScheduleEditId === s.id) {
+                                    setStageScheduleEditId(null);
+                                  } else {
+                                    setStageScheduleEditId(s.id);
+                                    setStageScheduleForm({
+                                      planStartDate: s.plan_start_date || '',
+                                      planEndDate: s.plan_end_date || '',
+                                      distributionCurve: s.distribution_curve || '均布',
+                                      manualOverridesText: s.manual_weekly_overrides || '{}',
+                                    });
+                                  }
+                                }}
+                                className="text-indigo-600 hover:underline cursor-pointer"
+                              >
+                                {stageScheduleEditId === s.id ? '收起排期' : '设置排期/曲线'}
+                              </button>
+                            )
+                          )}
+                        </div>
+                        {stageScheduleEditId === s.id && (
+                          <div className="mt-2 p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                              <div>
+                                <label className="block text-[11px] text-slate-600 mb-0.5">计划开始日</label>
+                                <input
+                                  type="date"
+                                  min={detail.project.plan_start_date || undefined}
+                                  max={detail.project.plan_d3_date || undefined}
+                                  value={stageScheduleForm.planStartDate}
+                                  onChange={(e) =>
+                                    setStageScheduleForm({ ...stageScheduleForm, planStartDate: e.target.value })
+                                  }
+                                  className="w-full px-2 py-1 border border-slate-300 rounded bg-white"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] text-slate-600 mb-0.5">计划结束日</label>
+                                <input
+                                  type="date"
+                                  max={detail.project.plan_d3_date || undefined}
+                                  value={stageScheduleForm.planEndDate}
+                                  onChange={(e) =>
+                                    setStageScheduleForm({ ...stageScheduleForm, planEndDate: e.target.value })
+                                  }
+                                  className="w-full px-2 py-1 border border-slate-300 rounded bg-white"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[11px] text-slate-600 mb-0.5">摊分权重曲线</label>
+                                <select
+                                  value={stageScheduleForm.distributionCurve}
+                                  onChange={(e) =>
+                                    setStageScheduleForm({ ...stageScheduleForm, distributionCurve: e.target.value })
+                                  }
+                                  className="w-full px-2 py-1 border border-slate-300 rounded bg-white"
+                                >
+                                  {STAGE_DISTRIBUTION_CURVES.map((c) => (
+                                    <option key={c} value={c}>{c}</option>
+                                  ))}
+                                </select>
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <input
+                                value={stageScheduleForm.manualOverridesText}
+                                onChange={(e) =>
+                                  setStageScheduleForm({ ...stageScheduleForm, manualOverridesText: e.target.value })
+                                }
+                                placeholder='手工周覆盖 JSON，如 {"2026-W51":24}'
+                                className="flex-1 min-w-[200px] px-2 py-1 border border-slate-300 rounded bg-white font-mono text-[11px]"
+                              />
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    const parsedOv = JSON.parse(stageScheduleForm.manualOverridesText || '{}');
+                                    await apiFetch(
+                                      `/api/projects/${detail.project.id}/stages/${s.id}/schedule`,
+                                      {
+                                        method: 'PATCH',
+                                        body: JSON.stringify({
+                                          planStartDate: stageScheduleForm.planStartDate,
+                                          planEndDate: stageScheduleForm.planEndDate,
+                                          distributionCurve: stageScheduleForm.distributionCurve,
+                                          manualWeeklyOverrides: parsedOv,
+                                        }),
+                                      }
+                                    );
+                                    setStageScheduleEditId(null);
+                                    await openDetail(detail.project.id);
+                                    setToast({ type: 'ok', text: '阶段排期与摊分曲线已保存' });
+                                  } catch (err: any) {
+                                    setToast({ type: 'err', text: err?.message || '排期格式或 JSON 无效' });
+                                  }
+                                }}
+                                className="px-2.5 py-1 bg-indigo-600 text-white rounded text-[11px] font-medium cursor-pointer"
+                              >
+                                保存排期
+                              </button>
+                            </div>
+                          </div>
+                        )}
                         {user.role !== 'engineer' && s.planned_cost !== undefined && (
                           <div className="text-slate-600 mt-0.5 tabular-nums text-[11px]">
                             阶段预算 {fmtMoney(s.planned_cost)} · 已派工成本{' '}
@@ -2461,19 +3875,23 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                           </div>
                         )}
                       </div>
-                      {canManage && (
+                      {canMutateProject(detail.project) && (
                         <div className="flex flex-wrap items-center gap-1.5">
                           <button
                             type="button"
                             disabled={idx === 0}
                             onClick={async () => {
-                              const ids = detail.stages.map((x: any) => x.id);
-                              [ids[idx - 1], ids[idx]] = [ids[idx], ids[idx - 1]];
-                              await apiFetch(`/api/projects/${detail.project.id}/stages/reorder`, {
-                                method: 'PUT',
-                                body: JSON.stringify({ stageIds: ids }),
-                              });
-                              await openDetail(detail.project.id);
+                              try {
+                                const ids = detail.stages.map((x: any) => x.id);
+                                [ids[idx - 1], ids[idx]] = [ids[idx], ids[idx - 1]];
+                                await apiFetch(`/api/projects/${detail.project.id}/stages/reorder`, {
+                                  method: 'PUT',
+                                  body: JSON.stringify({ stageIds: ids }),
+                                });
+                                await openDetail(detail.project.id);
+                              } catch (err: any) {
+                                setToast({ type: 'err', text: err?.message || '调整阶段顺序失败' });
+                              }
                             }}
                             className="px-2 py-1 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 rounded text-[11px] cursor-pointer"
                           >
@@ -2483,13 +3901,17 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                             type="button"
                             disabled={idx === detail.stages.length - 1}
                             onClick={async () => {
-                              const ids = detail.stages.map((x: any) => x.id);
-                              [ids[idx], ids[idx + 1]] = [ids[idx + 1], ids[idx]];
-                              await apiFetch(`/api/projects/${detail.project.id}/stages/reorder`, {
-                                method: 'PUT',
-                                body: JSON.stringify({ stageIds: ids }),
-                              });
-                              await openDetail(detail.project.id);
+                              try {
+                                const ids = detail.stages.map((x: any) => x.id);
+                                [ids[idx], ids[idx + 1]] = [ids[idx + 1], ids[idx]];
+                                await apiFetch(`/api/projects/${detail.project.id}/stages/reorder`, {
+                                  method: 'PUT',
+                                  body: JSON.stringify({ stageIds: ids }),
+                                });
+                                await openDetail(detail.project.id);
+                              } catch (err: any) {
+                                setToast({ type: 'err', text: err?.message || '调整阶段顺序失败' });
+                              }
                             }}
                             className="px-2 py-1 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 rounded text-[11px] cursor-pointer"
                           >
@@ -2554,13 +3976,25 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                               >
                                 删除
                               </button>
-                              <button
-                                onClick={() => handleTransitionStage(s.stage_name)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 bg-white hover:bg-indigo-600 hover:text-white border border-indigo-300 text-indigo-700 rounded-lg cursor-pointer transition-colors"
-                              >
-                                <ArrowRightCircle className="w-3.5 h-3.5" />
-                                流转至此阶段
-                              </button>
+                              {(() => {
+                                const isBlockedForPresales =
+                                  Number(detail.project.is_presales || 0) === 1 &&
+                                  (s.stage_name.includes('归档') ||
+                                    s.stage_name.includes('结项') ||
+                                    s.stage_name.includes('验收') ||
+                                    s.stage_name.includes('维保'));
+                                return (
+                                  <button
+                                    disabled={isBlockedForPresales}
+                                    title={isBlockedForPresales ? '售前项目请先转为正式项目' : undefined}
+                                    onClick={() => handleTransitionStage(s.stage_name)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 bg-white hover:bg-indigo-600 hover:text-white disabled:opacity-40 disabled:hover:bg-white disabled:hover:text-indigo-700 disabled:cursor-not-allowed border border-indigo-300 text-indigo-700 rounded-lg cursor-pointer transition-colors"
+                                  >
+                                    <ArrowRightCircle className="w-3.5 h-3.5" />
+                                    流转至此阶段
+                                  </button>
+                                );
+                              })()}
                             </>
                           )}
                         </div>
@@ -2569,7 +4003,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                   ))}
                 </div>
 
-                {canEditProject(detail.project) && (
+                {canMutateProject(detail.project) && (
                   <form
                     onSubmit={async (e) => {
                       e.preventDefault();
@@ -2643,7 +4077,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
             {/* Tab 3: 岗位等级需求（项目级扁平配置 + 成本估算） */}
             {detailTab === 'demands' && (
               <div className="space-y-4">
-                {canEditProject(detail.project) && (
+                {canMutateProject(detail.project) && (
                   <div className="flex flex-wrap items-center justify-between gap-2 bg-indigo-50 p-3 rounded-xl border border-indigo-200 text-xs">
                     <span className="text-indigo-900">
                       参考基线：{detail.project.template_category}（仅作基线参考，支持随时增删）
@@ -2658,7 +4092,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                   </div>
                 )}
 
-                {canEditProject(detail.project) && (
+                {canMutateProject(detail.project) && (
                   <form
                     onSubmit={handleAddDemand}
                     className="grid grid-cols-2 sm:grid-cols-6 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200 text-xs items-center"
@@ -2715,14 +4149,15 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                           demandForm.demandHeadcount *
                             demandForm.perPersonHours *
                             (benchmarkMap[demandForm.expLevel] ??
-                              DEFAULT_LEVEL_CONFIG.工程师.benchmarkRate)
+                              getDefaultStandardRate('工程师'))
                         )}`}
                     </div>
                     <button
                       type="submit"
-                      className="px-3 py-1.5 bg-slate-800 hover:bg-slate-900 text-white rounded-lg cursor-pointer"
+                      disabled={submitting}
+                      className="px-3 py-1.5 bg-slate-800 hover:bg-slate-900 disabled:opacity-60 text-white rounded-lg cursor-pointer"
                     >
-                      + 添加需求行
+                      {submitting ? '添加中...' : '+ 添加需求行'}
                     </button>
                   </form>
                 )}
@@ -2731,20 +4166,62 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                   <table className="w-full min-w-[640px] text-xs text-left">
                     <thead className="bg-slate-50 border-b border-slate-200">
                       <tr>
-                        <th className="px-3 py-2">岗位 / 职级</th>
+                        <th className="px-3 py-2">岗位 / 职级 / 系列</th>
+                        <th className="px-3 py-2 text-center">关键岗位</th>
                         <th className="px-3 py-2">需求人数</th>
                         <th className="px-3 py-2">人均工时</th>
                         <th className="px-3 py-2">小计工时</th>
                         {user.role !== 'engineer' && <th className="px-3 py-2 text-right" title="标准单价 = 等级工价 ÷ 利用率基准">标准单价 & 预算成本</th>}
                         <th className="px-3 py-2">到位进度</th>
-                        {canEditProject(detail.project) && <th className="px-3 py-2 text-right">操作</th>}
+                        {canMutateProject(detail.project) && <th className="px-3 py-2 text-right">操作</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {detail.demands.map((d: any) => (
+                      {detail.demands.map((d: any) => {
+                        const rowSeries = d.series || getRoleSeries(d.job_role);
+                        const rowIsKey =
+                          d.is_key_role !== undefined
+                            ? Number(d.is_key_role) === 1
+                            : isDefaultKeyRole(d.job_role, d.exp_level);
+                        const keyLbl = getKeyRoleLabel(d.job_role, d.exp_level, rowIsKey);
+                        return (
                         <tr key={d.id}>
                           <td className="px-3 py-2 font-medium text-slate-900">
-                            {d.job_role} · {d.exp_level}
+                            <div>{d.job_role} · {d.exp_level}</div>
+                            <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-normal">
+                                {rowSeries}
+                              </span>
+                              {rowIsKey && keyLbl && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold">
+                                  {keyLbl}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2 text-center">
+                            {canMutateProject(detail.project) ? (
+                              <input
+                                type="checkbox"
+                                checked={rowIsKey}
+                                title="默认按高工/系统/项目管理自动标记，可手工覆盖"
+                                onChange={async (e) => {
+                                  try {
+                                    await apiFetch(`/api/projects/${detail.project.id}/demands/${d.id}`, {
+                                      method: 'PATCH',
+                                      body: JSON.stringify({ isKeyRole: e.target.checked }),
+                                    });
+                                    await openDetail(detail.project.id);
+                                  } catch (err: any) {
+                                    setToast({ type: 'err', text: err?.message || '更新关键岗位标记失败' });
+                                  }
+                                }}
+                              />
+                            ) : rowIsKey ? (
+                              <span className="text-amber-700 font-semibold">是</span>
+                            ) : (
+                              <span className="text-slate-400">否</span>
+                            )}
                           </td>
                           <td className="px-3 py-2 tabular-nums">{d.demand_headcount} 人</td>
                           <td className="px-3 py-2 tabular-nums">{d.per_person_hours ?? d.demand_hours} h</td>
@@ -2758,7 +4235,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                           <td className="px-3 py-2 tabular-nums">
                             {d.assigned_count || 0} / {d.demand_headcount} 人
                           </td>
-                          {canEditProject(detail.project) && (
+                          {canMutateProject(detail.project) && (
                             <td className="px-3 py-2 text-right">
                               <button
                                 type="button"
@@ -2781,7 +4258,8 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                             </td>
                           )}
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -2802,8 +4280,12 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                     >
                       <option value="进行中">进行中</option>
                       <option value="暂停">暂停</option>
-                      <option value="已验收">已验收</option>
-                      <option value="归档">归档</option>
+                      <option value="已验收" disabled={Number(detail.project.is_presales || 0) === 1}>
+                        已验收{Number(detail.project.is_presales || 0) === 1 ? '（请先转为正式项目）' : ''}
+                      </option>
+                      <option value="归档" disabled={Number(detail.project.is_presales || 0) === 1}>
+                        归档{Number(detail.project.is_presales || 0) === 1 ? '（请先转为正式项目）' : ''}
+                      </option>
                       {detail.project.status === '已终止' && (
                         <option value="已终止">已终止</option>
                       )}
@@ -2816,12 +4298,16 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                     <label className="block font-medium text-slate-700 mb-1">实际验收日期</label>
                     <input
                       type="date"
+                      disabled={Number(detail.project.is_presales || 0) === 1}
                       value={projEditForm.actualAcceptDate}
                       onChange={(e) =>
                         setProjEditForm({ ...projEditForm, actualAcceptDate: e.target.value })
                       }
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg disabled:bg-slate-100 disabled:text-slate-400"
                     />
+                    {Number(detail.project.is_presales || 0) === 1 && (
+                      <p className="text-[11px] text-amber-700 mt-1">售前项目转正后可填写验收信息</p>
+                    )}
                   </div>
                   <div>
                     <label className="block font-medium text-slate-700 mb-1">客户验收评分 (1–10)</label>
@@ -2830,11 +4316,24 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                       step="0.1"
                       min="1"
                       max="10"
+                      disabled={Number(detail.project.is_presales || 0) === 1}
                       value={projEditForm.acceptScore}
                       onChange={(e) =>
                         setProjEditForm({ ...projEditForm, acceptScore: e.target.value })
                       }
                       placeholder="如 9.5"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg disabled:bg-slate-100 disabled:text-slate-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">计划交付日（D3 上限）</label>
+                    <input
+                      type="date"
+                      min={detail.project.plan_start_date || undefined}
+                      value={projEditForm.planD3Date}
+                      onChange={(e) =>
+                        setProjEditForm({ ...projEditForm, planD3Date: e.target.value })
+                      }
                       className="w-full px-3 py-2 border border-slate-300 rounded-lg"
                     />
                   </div>
@@ -2891,6 +4390,75 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                       className="w-full px-3 py-2 border border-slate-300 rounded-lg"
                     />
                   </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">周期标记（主计划调度）</label>
+                    <select
+                      value={projEditForm.cycleTag}
+                      onChange={(e) => setProjEditForm({ ...projEditForm, cycleTag: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    >
+                      {PROJECT_CYCLE_TAGS.map((t) => (
+                        <option key={t} value={t}>{t}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">重要度标记</label>
+                    <select
+                      value={projEditForm.importanceTag}
+                      onChange={(e) => setProjEditForm({ ...projEditForm, importanceTag: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    >
+                      {PROJECT_IMPORTANCE_TAGS.map((t) => (
+                        <option key={t} value={t}>{t}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">客户</label>
+                    <input
+                      list="dl-customer"
+                      value={projEditForm.customerName}
+                      onChange={(e) => setProjEditForm({ ...projEditForm, customerName: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">部门</label>
+                    <input
+                      list="dl-dept"
+                      value={projEditForm.departmentName}
+                      onChange={(e) => setProjEditForm({ ...projEditForm, departmentName: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">产品</label>
+                    <input
+                      list="dl-product"
+                      value={projEditForm.productName}
+                      onChange={(e) => setProjEditForm({ ...projEditForm, productName: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">BD</label>
+                    <input
+                      list="dl-bd"
+                      value={projEditForm.bdName}
+                      onChange={(e) => setProjEditForm({ ...projEditForm, bdName: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 mb-1">BU</label>
+                    <input
+                      list="dl-bu"
+                      value={projEditForm.buName}
+                      onChange={(e) => setProjEditForm({ ...projEditForm, buName: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    />
+                  </div>
                   {pmOptions.length > 0 && (
                     <div>
                       <label className="block font-medium text-slate-700 mb-1">
@@ -2936,9 +4504,10 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                 <div className="flex justify-end pt-2 border-t border-slate-100">
                   <button
                     type="submit"
-                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg cursor-pointer"
+                    disabled={submitting}
+                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-medium rounded-lg cursor-pointer"
                   >
-                    保存项目验收与配置
+                    {submitting ? '保存中...' : '保存项目验收与配置'}
                   </button>
                 </div>
               </form>
@@ -3071,9 +4640,10 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-indigo-600 text-white font-medium rounded-lg cursor-pointer"
+                  disabled={submitting}
+                  className="px-4 py-2 bg-indigo-600 disabled:opacity-60 text-white font-medium rounded-lg cursor-pointer"
                 >
-                  确认调整
+                  {submitting ? '提交中...' : '确认调整'}
                 </button>
               </div>
             </form>
@@ -3122,9 +4692,10 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-medium rounded-lg cursor-pointer"
+                  disabled={submitting}
+                  className="px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white font-medium rounded-lg cursor-pointer"
                 >
-                  确认一键中止
+                  {submitting ? '处理中...' : '确认一键中止'}
                 </button>
               </div>
             </form>
@@ -3159,7 +4730,9 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                 />
               </div>
               <div>
-                <label className="block font-medium text-slate-700 mb-1">调整计划交付日（D3）</label>
+                <label className="block font-medium text-slate-700 mb-1">
+                  {Number(restartTarget.is_presales || 0) === 1 ? '调整预计售前截止日' : '调整计划交付日（D3）'}
+                </label>
                 <input
                   type="date"
                   value={restartForm.newPlanD3Date}
@@ -3189,15 +4762,31 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user }) => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-lg cursor-pointer"
+                  disabled={submitting}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-medium rounded-lg cursor-pointer"
                 >
-                  确认重新启动
+                  {submitting ? '重启中...' : '确认重新启动'}
                 </button>
               </div>
             </form>
           </div>
         </div>
       )}
+      <datalist id="dl-customer">
+        {customerOptions.map((v) => <option key={v} value={v} />)}
+      </datalist>
+      <datalist id="dl-dept">
+        {deptOptions.map((v) => <option key={v} value={v} />)}
+      </datalist>
+      <datalist id="dl-product">
+        {productOptions.map((v) => <option key={v} value={v} />)}
+      </datalist>
+      <datalist id="dl-bd">
+        {bdOptions.map((v) => <option key={v} value={v} />)}
+      </datalist>
+      <datalist id="dl-bu">
+        {buOptions.map((v) => <option key={v} value={v} />)}
+      </datalist>
       <ActionDialog config={dialogConfig} onClose={() => setDialogConfig(null)} />
     </div>
   );

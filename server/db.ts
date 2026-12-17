@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import { getRoleSeries, isDefaultKeyRole } from '../src/shared/domain.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, '..', 'data');
@@ -14,6 +15,8 @@ export const DB_PATH =
 
 export const db = new DatabaseSync(DB_PATH);
 db.exec('PRAGMA journal_mode = WAL;');
+db.exec('PRAGMA busy_timeout = 5000;');
+db.exec('PRAGMA synchronous = NORMAL;');
 db.exec('PRAGMA foreign_keys = ON;');
 
 export function initSchema(targetDb: DatabaseSync = db): void {
@@ -114,6 +117,15 @@ export function initSchema(targetDb: DatabaseSync = db): void {
       accept_score REAL DEFAULT NULL,
       cbb_material_amount REAL NOT NULL DEFAULT 0,
       total_material_amount REAL NOT NULL DEFAULT 0,
+      is_presales INTEGER NOT NULL DEFAULT 0,
+      promoted_at TEXT NOT NULL DEFAULT '',
+      cycle_tag TEXT NOT NULL DEFAULT '标准',
+      importance_tag TEXT NOT NULL DEFAULT '标准',
+      customer_name TEXT NOT NULL DEFAULT '',
+      department_name TEXT NOT NULL DEFAULT '',
+      product_name TEXT NOT NULL DEFAULT '',
+      bd_name TEXT NOT NULL DEFAULT '',
+      bu_name TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT '进行中',
       notes TEXT DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
@@ -131,6 +143,9 @@ export function initSchema(targetDb: DatabaseSync = db): void {
       planned_cost REAL NOT NULL DEFAULT 0,
       plan_start_date TEXT DEFAULT '',
       plan_end_date TEXT DEFAULT '',
+      distribution_curve TEXT NOT NULL DEFAULT '均布',
+      manual_weekly_overrides TEXT NOT NULL DEFAULT '{}',
+      manual_hours_locked INTEGER NOT NULL DEFAULT 0,
       entered_at TEXT DEFAULT '',
       completed_at TEXT DEFAULT '',
       owner_name TEXT DEFAULT '',
@@ -199,6 +214,10 @@ export function initSchema(targetDb: DatabaseSync = db): void {
       exp_level TEXT NOT NULL,
       demand_headcount INTEGER NOT NULL DEFAULT 1,
       demand_hours REAL NOT NULL DEFAULT 0,
+      series TEXT NOT NULL DEFAULT '',
+      is_key_role INTEGER NOT NULL DEFAULT 0,
+      plan_start_date TEXT NOT NULL DEFAULT '',
+      plan_end_date TEXT NOT NULL DEFAULT '',
       fulfill_status TEXT NOT NULL DEFAULT '待到位',
       plan_onboard_date TEXT DEFAULT '',
       special_requirements TEXT DEFAULT '',
@@ -560,6 +579,365 @@ export function initSchema(targetDb: DatabaseSync = db): void {
     targetDb.exec(`ALTER TABLE users ADD COLUMN wecom_bound_at TEXT DEFAULT '';`);
   }
 
+  // 1.3b 为旧库 projects 补充 is_presales、promoted_at、cycle_tag 与 importance_tag 列
+  const projCols = targetDb.prepare(`PRAGMA table_info(projects)`).all() as { name: string }[];
+  if (!projCols.some((c) => c.name === 'is_presales')) {
+    targetDb.exec(`ALTER TABLE projects ADD COLUMN is_presales INTEGER NOT NULL DEFAULT 0;`);
+  }
+  if (!projCols.some((c) => c.name === 'promoted_at')) {
+    targetDb.exec(`ALTER TABLE projects ADD COLUMN promoted_at TEXT NOT NULL DEFAULT '';`);
+  }
+  if (!projCols.some((c) => c.name === 'cycle_tag')) {
+    targetDb.exec(`ALTER TABLE projects ADD COLUMN cycle_tag TEXT NOT NULL DEFAULT '标准';`);
+  }
+  if (!projCols.some((c) => c.name === 'importance_tag')) {
+    targetDb.exec(`ALTER TABLE projects ADD COLUMN importance_tag TEXT NOT NULL DEFAULT '标准';`);
+  }
+  if (!projCols.some((c) => c.name === 'customer_name')) {
+    targetDb.exec(`ALTER TABLE projects ADD COLUMN customer_name TEXT NOT NULL DEFAULT '';`);
+  }
+  if (!projCols.some((c) => c.name === 'department_name')) {
+    targetDb.exec(`ALTER TABLE projects ADD COLUMN department_name TEXT NOT NULL DEFAULT '';`);
+  }
+  if (!projCols.some((c) => c.name === 'product_name')) {
+    targetDb.exec(`ALTER TABLE projects ADD COLUMN product_name TEXT NOT NULL DEFAULT '';`);
+  }
+  if (!projCols.some((c) => c.name === 'bd_name')) {
+    targetDb.exec(`ALTER TABLE projects ADD COLUMN bd_name TEXT NOT NULL DEFAULT '';`);
+  }
+  if (!projCols.some((c) => c.name === 'bu_name')) {
+    targetDb.exec(`ALTER TABLE projects ADD COLUMN bu_name TEXT NOT NULL DEFAULT '';`);
+  }
+
+  // 1.3c 为旧库 project_stages 补充 distribution_curve 与 manual_weekly_overrides 列
+  const stageCols = targetDb.prepare(`PRAGMA table_info(project_stages)`).all() as { name: string }[];
+  if (!stageCols.some((c) => c.name === 'distribution_curve')) {
+    targetDb.exec(`ALTER TABLE project_stages ADD COLUMN distribution_curve TEXT NOT NULL DEFAULT '均布';`);
+  }
+  if (!stageCols.some((c) => c.name === 'manual_weekly_overrides')) {
+    targetDb.exec(`ALTER TABLE project_stages ADD COLUMN manual_weekly_overrides TEXT NOT NULL DEFAULT '{}';`);
+  }
+  if (!stageCols.some((c) => c.name === 'manual_hours_locked')) {
+    targetDb.exec(`ALTER TABLE project_stages ADD COLUMN manual_hours_locked INTEGER NOT NULL DEFAULT 0;`);
+    targetDb.exec(`UPDATE project_stages SET manual_hours_locked = 1 WHERE planned_hours > 0 OR planned_cost > 0;`);
+  }
+  // 1.3c-fix 幂等修复旧库或 v2.6.0~v2.6.3 通过 POST /projects 直接填报模式创建的未锁定阶段预算
+  const unlockedStageProjects = targetDb
+    .prepare(
+      `SELECT project_id
+       FROM project_stages
+       GROUP BY project_id
+       HAVING MAX(COALESCE(manual_hours_locked, 0)) = 0
+          AND (SUM(COALESCE(planned_hours, 0)) > 0 OR SUM(COALESCE(planned_cost, 0)) > 0)`
+    )
+    .all() as { project_id: number }[];
+  if (unlockedStageProjects.length > 0) {
+    const sumDemandStmt = targetDb.prepare(
+      `SELECT COALESCE(SUM(demand_hours), 0) as total_h FROM project_role_demands WHERE project_id = ?`
+    );
+    const stageListStmt = targetDb.prepare(
+      `SELECT stage_name, planned_hours, hours_ratio FROM project_stages WHERE project_id = ?`
+    );
+    const explicitStageDemStmt = targetDb.prepare(
+      `SELECT COUNT(*) as c FROM project_role_demands WHERE project_id = ? AND stage_name = ?`
+    );
+    const lockStagesStmt = targetDb.prepare(
+      `UPDATE project_stages SET manual_hours_locked = 1 WHERE project_id = ? AND (planned_hours > 0 OR planned_cost > 0)`
+    );
+    for (const row of unlockedStageProjects) {
+      const pid = Number(row.project_id);
+      const stagesForProj = stageListStmt.all(pid) as {
+        stage_name: string;
+        planned_hours: number;
+        hours_ratio: number;
+      }[];
+      const sumStageH = stagesForProj.reduce((s, st) => s + Number(st.planned_hours || 0), 0);
+      const sumDemandH = Number((sumDemandStmt.get(pid) as { total_h: number } | undefined)?.total_h || 0);
+      const hasZeroRatioManualStage = stagesForProj.some((st) => {
+        if (Number(st.planned_hours || 0) <= 0 || Number(st.hours_ratio || 0) !== 0) return false;
+        const explicitCnt = Number(
+          (explicitStageDemStmt.get(pid, st.stage_name) as { c: number } | undefined)?.c || 0
+        );
+        return explicitCnt === 0;
+      });
+      if (sumDemandH === 0 || Math.abs(sumStageH - sumDemandH) > 0.5 || hasZeroRatioManualStage) {
+        lockStagesStmt.run(pid);
+      }
+    }
+  }
+
+  // 1.3d 为旧库 project_role_demands 补充 series、is_key_role、plan_start_date、plan_end_date 并自动回填
+  const demandCols = targetDb.prepare(`PRAGMA table_info(project_role_demands)`).all() as { name: string }[];
+  if (!demandCols.some((c) => c.name === 'series')) {
+    targetDb.exec(`ALTER TABLE project_role_demands ADD COLUMN series TEXT NOT NULL DEFAULT '';`);
+  }
+  if (!demandCols.some((c) => c.name === 'is_key_role')) {
+    targetDb.exec(`ALTER TABLE project_role_demands ADD COLUMN is_key_role INTEGER NOT NULL DEFAULT 0;`);
+  }
+  if (!demandCols.some((c) => c.name === 'plan_start_date')) {
+    targetDb.exec(`ALTER TABLE project_role_demands ADD COLUMN plan_start_date TEXT NOT NULL DEFAULT '';`);
+  }
+  if (!demandCols.some((c) => c.name === 'plan_end_date')) {
+    targetDb.exec(`ALTER TABLE project_role_demands ADD COLUMN plan_end_date TEXT NOT NULL DEFAULT '';`);
+  }
+
+  const unmappedDemands = targetDb
+    .prepare(`SELECT id, job_role, exp_level FROM project_role_demands WHERE series = ''`)
+    .all() as { id: number; job_role: string; exp_level: string }[];
+  if (unmappedDemands.length > 0) {
+    const updDemStmt = targetDb.prepare(
+      `UPDATE project_role_demands SET series = ?, is_key_role = ? WHERE id = ?`
+    );
+    for (const d of unmappedDemands) {
+      updDemStmt.run(
+        getRoleSeries(d.job_role),
+        isDefaultKeyRole(d.job_role, d.exp_level) ? 1 : 0,
+        d.id
+      );
+    }
+  }
+
+  targetDb.exec(`
+    CREATE TABLE IF NOT EXISTS future_supply_adjustments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      scope_type TEXT NOT NULL CHECK (scope_type IN ('week_person', 'month_role')),
+      period_key TEXT NOT NULL,
+      change_type TEXT NOT NULL CHECK (change_type IN ('请假', '调出', '新入职', '增员', '减员')),
+      engineer_id INTEGER DEFAULT NULL REFERENCES engineers(id) ON DELETE CASCADE,
+      person_name TEXT NOT NULL DEFAULT '',
+      job_role TEXT NOT NULL,
+      exp_level TEXT NOT NULL DEFAULT '工程师',
+      series TEXT NOT NULL,
+      is_key_role INTEGER NOT NULL DEFAULT 0,
+      delta_headcount REAL NOT NULL DEFAULT 0,
+      delta_base_hours REAL NOT NULL DEFAULT 0,
+      notes TEXT NOT NULL DEFAULT '',
+      operator_name TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_future_supply_scope_period
+      ON future_supply_adjustments(scope_type, period_key);
+
+    CREATE TABLE IF NOT EXISTS ai_llm_config (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      enabled INTEGER NOT NULL DEFAULT 0,
+      api_base_url TEXT NOT NULL DEFAULT 'https://api.deepseek.com/v1',
+      api_key TEXT NOT NULL DEFAULT '',
+      model_name TEXT NOT NULL DEFAULT 'deepseek-chat',
+      timeout_ms INTEGER NOT NULL DEFAULT 15000,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+    INSERT OR IGNORE INTO ai_llm_config (id, enabled) VALUES (1, 0);
+
+    CREATE TABLE IF NOT EXISTS master_plan_scenarios (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      scenario_code TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      source_type TEXT NOT NULL DEFAULT 'AI建议' CHECK (source_type IN ('AI建议', '手工拖拽', '混合模拟')),
+      status TEXT NOT NULL DEFAULT '草稿' CHECK (status IN ('草稿', '已回写', '部分回写', '已作废')),
+      params_json TEXT NOT NULL DEFAULT '{}',
+      items_json TEXT NOT NULL DEFAULT '[]',
+      project_status_changes_json TEXT NOT NULL DEFAULT '[]',
+      before_sum_abs_gap_rate REAL NOT NULL DEFAULT 0,
+      after_sum_abs_gap_rate REAL NOT NULL DEFAULT 0,
+      before_tight_weeks INTEGER NOT NULL DEFAULT 0,
+      after_tight_weeks INTEGER NOT NULL DEFAULT 0,
+      before_ot_hours REAL NOT NULL DEFAULT 0,
+      after_ot_hours REAL NOT NULL DEFAULT 0,
+      before_hard_gap_hours REAL NOT NULL DEFAULT 0,
+      after_hard_gap_hours REAL NOT NULL DEFAULT 0,
+      explanation TEXT NOT NULL DEFAULT '',
+      supplementary_json TEXT NOT NULL DEFAULT '[]',
+      created_by TEXT NOT NULL DEFAULT '',
+      created_role TEXT NOT NULL DEFAULT '',
+      applied_by TEXT NOT NULL DEFAULT '',
+      applied_at TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS master_plan_adjustments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      adjustment_code TEXT NOT NULL UNIQUE,
+      scenario_id INTEGER DEFAULT NULL REFERENCES master_plan_scenarios(id) ON DELETE SET NULL,
+      scenario_code TEXT NOT NULL DEFAULT '',
+      source_type TEXT NOT NULL CHECK (source_type IN ('AI建议', '手工拖拽', '混合模拟')),
+      source_ref TEXT NOT NULL DEFAULT '',
+      project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      project_code TEXT NOT NULL,
+      project_name TEXT NOT NULL,
+      stage_id INTEGER NOT NULL,
+      stage_name TEXT NOT NULL,
+      before_start_date TEXT NOT NULL,
+      before_end_date TEXT NOT NULL,
+      after_start_date TEXT NOT NULL,
+      after_end_date TEXT NOT NULL,
+      delta_weeks INTEGER NOT NULL DEFAULT 0,
+      change_type TEXT NOT NULL DEFAULT '阶段排期',
+      before_status TEXT NOT NULL DEFAULT '',
+      after_status TEXT NOT NULL DEFAULT '',
+      decision TEXT NOT NULL CHECK (decision IN ('采纳', '驳回', '修改后采纳')),
+      reason TEXT NOT NULL DEFAULT '',
+      before_gap_metric REAL NOT NULL DEFAULT 0,
+      after_gap_metric REAL NOT NULL DEFAULT 0,
+      operator_name TEXT NOT NULL,
+      operator_role TEXT NOT NULL,
+      applied_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_mp_adjustments_project ON master_plan_adjustments(project_id, applied_at);
+  `);
+
+  const scnCols = targetDb.prepare(`PRAGMA table_info(master_plan_scenarios)`).all() as { name: string }[];
+  if (!scnCols.some((c) => c.name === 'project_status_changes_json')) {
+    targetDb.exec(`ALTER TABLE master_plan_scenarios ADD COLUMN project_status_changes_json TEXT NOT NULL DEFAULT '[]';`);
+  }
+  const adjCols = targetDb.prepare(`PRAGMA table_info(master_plan_adjustments)`).all() as { name: string }[];
+  if (!adjCols.some((c) => c.name === 'change_type')) {
+    targetDb.exec(`ALTER TABLE master_plan_adjustments ADD COLUMN change_type TEXT NOT NULL DEFAULT '阶段排期';`);
+  }
+  if (!adjCols.some((c) => c.name === 'before_status')) {
+    targetDb.exec(`ALTER TABLE master_plan_adjustments ADD COLUMN before_status TEXT NOT NULL DEFAULT '';`);
+  }
+  if (!adjCols.some((c) => c.name === 'after_status')) {
+    targetDb.exec(`ALTER TABLE master_plan_adjustments ADD COLUMN after_status TEXT NOT NULL DEFAULT '';`);
+  }
+  const scnTableSql = (
+    targetDb
+      .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'master_plan_scenarios'`)
+      .get() as { sql?: string } | undefined
+  )?.sql;
+  if (scnTableSql && !scnTableSql.includes('混合模拟')) {
+    targetDb.exec('PRAGMA foreign_keys = OFF;');
+    targetDb.exec('BEGIN;');
+    try {
+      targetDb.exec(`
+        CREATE TABLE master_plan_scenarios_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          scenario_code TEXT NOT NULL UNIQUE,
+          name TEXT NOT NULL,
+          source_type TEXT NOT NULL DEFAULT 'AI建议' CHECK (source_type IN ('AI建议', '手工拖拽', '混合模拟')),
+          status TEXT NOT NULL DEFAULT '草稿' CHECK (status IN ('草稿', '已回写', '部分回写', '已作废')),
+          params_json TEXT NOT NULL DEFAULT '{}',
+          items_json TEXT NOT NULL DEFAULT '[]',
+          project_status_changes_json TEXT NOT NULL DEFAULT '[]',
+          before_sum_abs_gap_rate REAL NOT NULL DEFAULT 0,
+          after_sum_abs_gap_rate REAL NOT NULL DEFAULT 0,
+          before_tight_weeks INTEGER NOT NULL DEFAULT 0,
+          after_tight_weeks INTEGER NOT NULL DEFAULT 0,
+          before_ot_hours REAL NOT NULL DEFAULT 0,
+          after_ot_hours REAL NOT NULL DEFAULT 0,
+          before_hard_gap_hours REAL NOT NULL DEFAULT 0,
+          after_hard_gap_hours REAL NOT NULL DEFAULT 0,
+          explanation TEXT NOT NULL DEFAULT '',
+          supplementary_json TEXT NOT NULL DEFAULT '[]',
+          created_by TEXT NOT NULL DEFAULT '',
+          created_role TEXT NOT NULL DEFAULT '',
+          applied_by TEXT NOT NULL DEFAULT '',
+          applied_at TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+          updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+        );
+        INSERT INTO master_plan_scenarios_new (
+          id, scenario_code, name, source_type, status, params_json, items_json,
+          project_status_changes_json, before_sum_abs_gap_rate, after_sum_abs_gap_rate,
+          before_tight_weeks, after_tight_weeks, before_ot_hours, after_ot_hours,
+          before_hard_gap_hours, after_hard_gap_hours, explanation, supplementary_json,
+          created_by, created_role, applied_by, applied_at, created_at, updated_at
+        )
+        SELECT
+          id, scenario_code, name, source_type, status, params_json, items_json,
+          project_status_changes_json, before_sum_abs_gap_rate, after_sum_abs_gap_rate,
+          before_tight_weeks, after_tight_weeks, before_ot_hours, after_ot_hours,
+          before_hard_gap_hours, after_hard_gap_hours, explanation, supplementary_json,
+          created_by, created_role, applied_by, applied_at, created_at, updated_at
+        FROM master_plan_scenarios;
+        DROP TABLE master_plan_scenarios;
+        ALTER TABLE master_plan_scenarios_new RENAME TO master_plan_scenarios;
+      `);
+      targetDb.exec('COMMIT;');
+    } catch (err) {
+      try {
+        targetDb.exec('ROLLBACK;');
+      } catch {
+        // ignore
+      }
+      throw err;
+    } finally {
+      targetDb.exec('PRAGMA foreign_keys = ON;');
+    }
+  }
+  const adjTableSql = (
+    targetDb
+      .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'master_plan_adjustments'`)
+      .get() as { sql?: string } | undefined
+  )?.sql;
+  if (adjTableSql && !adjTableSql.includes('混合模拟')) {
+    targetDb.exec('PRAGMA foreign_keys = OFF;');
+    targetDb.exec('BEGIN;');
+    try {
+      targetDb.exec(`
+        CREATE TABLE master_plan_adjustments_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          adjustment_code TEXT NOT NULL UNIQUE,
+          scenario_id INTEGER DEFAULT NULL REFERENCES master_plan_scenarios(id) ON DELETE SET NULL,
+          scenario_code TEXT NOT NULL DEFAULT '',
+          source_type TEXT NOT NULL CHECK (source_type IN ('AI建议', '手工拖拽', '混合模拟')),
+          source_ref TEXT NOT NULL DEFAULT '',
+          project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+          project_code TEXT NOT NULL,
+          project_name TEXT NOT NULL,
+          stage_id INTEGER NOT NULL,
+          stage_name TEXT NOT NULL,
+          before_start_date TEXT NOT NULL,
+          before_end_date TEXT NOT NULL,
+          after_start_date TEXT NOT NULL,
+          after_end_date TEXT NOT NULL,
+          delta_weeks INTEGER NOT NULL DEFAULT 0,
+          change_type TEXT NOT NULL DEFAULT '阶段排期',
+          before_status TEXT NOT NULL DEFAULT '',
+          after_status TEXT NOT NULL DEFAULT '',
+          decision TEXT NOT NULL CHECK (decision IN ('采纳', '驳回', '修改后采纳')),
+          reason TEXT NOT NULL DEFAULT '',
+          before_gap_metric REAL NOT NULL DEFAULT 0,
+          after_gap_metric REAL NOT NULL DEFAULT 0,
+          operator_name TEXT NOT NULL,
+          operator_role TEXT NOT NULL,
+          applied_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+        );
+        INSERT INTO master_plan_adjustments_new (
+          id, adjustment_code, scenario_id, scenario_code, source_type, source_ref,
+          project_id, project_code, project_name, stage_id, stage_name,
+          before_start_date, before_end_date, after_start_date, after_end_date,
+          delta_weeks, change_type, before_status, after_status,
+          decision, reason, before_gap_metric, after_gap_metric,
+          operator_name, operator_role, applied_at
+        )
+        SELECT
+          id, adjustment_code, scenario_id, scenario_code, source_type, source_ref,
+          project_id, project_code, project_name, stage_id, stage_name,
+          before_start_date, before_end_date, after_start_date, after_end_date,
+          delta_weeks, change_type, before_status, after_status,
+          decision, reason, before_gap_metric, after_gap_metric,
+          operator_name, operator_role, applied_at
+        FROM master_plan_adjustments;
+        DROP TABLE master_plan_adjustments;
+        ALTER TABLE master_plan_adjustments_new RENAME TO master_plan_adjustments;
+        CREATE INDEX IF NOT EXISTS idx_mp_adjustments_project ON master_plan_adjustments(project_id, applied_at);
+      `);
+      targetDb.exec('COMMIT;');
+    } catch (err) {
+      try {
+        targetDb.exec('ROLLBACK;');
+      } catch {
+        // ignore
+      }
+      throw err;
+    } finally {
+      targetDb.exec('PRAGMA foreign_keys = ON;');
+    }
+  }
+
   targetDb.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_users_wecom_userid
     ON users(LOWER(wecom_userid))
@@ -571,7 +949,7 @@ export function initSchema(targetDb: DatabaseSync = db): void {
       corp_id TEXT NOT NULL DEFAULT '',
       agent_id TEXT NOT NULL DEFAULT '',
       app_secret TEXT NOT NULL DEFAULT '',
-      base_url TEXT NOT NULL DEFAULT 'http://dispatch.colibri.com.cn:15081',
+      base_url TEXT NOT NULL DEFAULT 'https://dispatch.colibri.com.cn:15081',
       verify_filename TEXT NOT NULL DEFAULT '',
       verify_content TEXT NOT NULL DEFAULT '',
       sync_dept_ids TEXT NOT NULL DEFAULT '[]',
@@ -601,6 +979,25 @@ export function initSchema(targetDb: DatabaseSync = db): void {
     ON wecom_notify_logs(event_type, biz_key, receiver_user_id);
   `);
   targetDb.prepare(`INSERT OR IGNORE INTO wecom_config (id) VALUES (1)`).run();
+  targetDb
+    .prepare(
+      `UPDATE wecom_config SET base_url = 'https://dispatch.colibri.com.cn:15081'
+       WHERE base_url = 'http://dispatch.colibri.com.cn:15081'`
+    )
+    .run();
+
+  // 1.3b 为 engineers 补充 is_active 列，并与已停用账号保持同步
+  const engCols = targetDb.prepare(`PRAGMA table_info(engineers)`).all() as { name: string }[];
+  if (!engCols.some((c) => c.name === 'is_active')) {
+    targetDb.exec(`ALTER TABLE engineers ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1;`);
+    targetDb.exec(`
+      UPDATE engineers
+      SET is_active = 0
+      WHERE id IN (
+        SELECT engineer_id FROM users WHERE engineer_id IS NOT NULL AND is_active = 0
+      );
+    `);
+  }
 
   // 1.4 为旧库 weekly_quotas 补充 sat_project_id / sun_project_id / non_project_reserved_hours 列
   const wqCols = targetDb.prepare(`PRAGMA table_info(weekly_quotas)`).all() as { name: string }[];

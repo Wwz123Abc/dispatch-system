@@ -1,6 +1,6 @@
 {
   "name": "engineer-resource-settlement",
-  "version": "1.0.0",
+  "version": "2.6.3",
   "private": true,
   "type": "module",
   "description": "工程师资源调度与工时绩效结算系统（定制自研全栈版）",

@@ -70,7 +70,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   onLoginSuccess,
   envLabel = '',
   demoMode = false,
-  version = 'v2.3.0',
+  version = 'v2.6.3',
   wecomError = '',
 }) => {
   const [username, setUsername] = useState('');
@@ -388,7 +388,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                       }}
                       onFocus={() => setEmblemMode('user')}
                       onBlur={resetEmblemIfIdle}
-                      placeholder="请输入企业账号（如 admin / pm_chen / hr）"
+                      placeholder="请输入企业账号（如工号或拼音账号）"
                     />
                     <span className="login-holo-focus-line" />
                   </div>
@@ -445,7 +445,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                     />
                     <span>记住登录账号</span>
                   </label>
-                  <span className="login-holo-version-chip">{version || 'v2.3.0'}</span>
+                  <span className="login-holo-version-chip">{version || 'v2.6.3'}</span>
                 </div>
 
                 <button

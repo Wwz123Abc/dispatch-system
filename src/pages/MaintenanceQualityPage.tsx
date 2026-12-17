@@ -32,9 +32,16 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
   });
   const [mntDispatches, setMntDispatches] = useState<any[]>([]);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   const canManageMaintenance = ['admin', 'pm', 'dispatcher'].includes(user.role);
   const canManageQuality = ['admin', 'pm', 'dispatcher', 'hr'].includes(user.role);
+  const eligibleProjects = projects.filter((p) => {
+    if (Number(p.is_presales || 0) === 1) return false;
+    if (['已终止', '归档'].includes(String(p.status || ''))) return false;
+    if (user.role === 'pm' && Number(p.pm_user_id || 0) !== Number(user.id)) return false;
+    return true;
+  });
 
   const [mntForm, setMntForm] = useState({
     projectId: '',
@@ -62,25 +69,36 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
   });
 
   const load = async () => {
-    const [mRes, qRes, pRes, eRes] = await Promise.all([
-      apiFetch('/api/maintenance-orders'),
-      apiFetch('/api/quality-records'),
-      apiFetch('/api/projects'),
-      apiFetch('/api/engineers?scope=basic'),
-    ]);
-    setOrders(mRes.orders || []);
-    setRecords(qRes.records || []);
-    setProjects(pRes.projects || []);
-    setEngineers(eRes.engineers || []);
-    if (!mntForm.projectId && (pRes.projects || []).length > 0) {
-      const pid = String(pRes.projects[0].id);
-      setMntForm((prev) => ({ ...prev, projectId: pid }));
-      setQualForm((prev) => ({ ...prev, projectId: pid }));
-    }
-    if (!mntForm.engineerId && (eRes.engineers || []).length > 0) {
-      const eid = String(eRes.engineers[0].id);
-      setMntForm((prev) => ({ ...prev, engineerId: eid }));
-      setQualForm((prev) => ({ ...prev, engineerId: eid }));
+    try {
+      const [mRes, qRes, pRes, eRes] = await Promise.all([
+        apiFetch('/api/maintenance-orders'),
+        apiFetch('/api/quality-records'),
+        apiFetch('/api/projects'),
+        apiFetch('/api/engineers?scope=basic'),
+      ]);
+      setOrders(mRes.orders || []);
+      setRecords(qRes.records || []);
+      const fetchedProjects = pRes.projects || [];
+      setProjects(fetchedProjects);
+      setEngineers(eRes.engineers || []);
+      const validProjects = fetchedProjects.filter((p: any) => {
+        if (Number(p.is_presales || 0) === 1) return false;
+        if (['已终止', '归档'].includes(String(p.status || ''))) return false;
+        if (user.role === 'pm' && Number(p.pm_user_id || 0) !== Number(user.id)) return false;
+        return true;
+      });
+      if (!mntForm.projectId && validProjects.length > 0) {
+        const pid = String(validProjects[0].id);
+        setMntForm((prev) => ({ ...prev, projectId: pid }));
+        setQualForm((prev) => ({ ...prev, projectId: pid }));
+      }
+      if (!mntForm.engineerId && (eRes.engineers || []).length > 0) {
+        const eid = String(eRes.engineers[0].id);
+        setMntForm((prev) => ({ ...prev, engineerId: eid }));
+        setQualForm((prev) => ({ ...prev, engineerId: eid }));
+      }
+    } catch (err: any) {
+      setToast({ type: 'err', text: err?.message || '加载维保与质量数据失败' });
     }
   };
 
@@ -90,6 +108,8 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
 
   const handleCreateMnt = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
+    setSubmitting(true);
     setToast(null);
     try {
       await apiFetch('/api/maintenance-orders', {
@@ -105,6 +125,8 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
       setToast({ type: 'ok', text: '维保工单已创建' });
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '创建维保工单失败' });
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -127,6 +149,8 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
 
   const handleCreateQual = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
+    setSubmitting(true);
     setToast(null);
     try {
       await apiFetch('/api/quality-records', {
@@ -142,6 +166,8 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
       setToast({ type: 'ok', text: '质量 / 投诉记录已登记' });
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '登记失败' });
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -161,23 +187,52 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
 
   const openMntTimesheet = async (m: any) => {
     setMntTsTarget(m);
-    setMntTsForm({
-      workDate: getLocalDateStr(),
-      hours: m.planned_hours || 4,
-      workCategory: '内部支持',
-      dispatchId: '',
-      workContent: `[维保 ${m.order_code}] ${m.description}`,
-    });
-    const dRes = await apiFetch(`/api/dispatches?projectId=${m.project_id}`);
-    const myDsp = (dRes.dispatches || []).filter(
-      (d: any) => d.engineer_id === m.engineer_id && d.dispatch_status !== '已撤销'
-    );
-    setMntDispatches(myDsp);
+    const defaultH = Math.min(24, Math.max(1, Math.round(Number(m.planned_hours || 4))));
+    const isPmProxyForOther =
+      user.role === 'pm' && Number(m.engineer_id) !== Number(user.engineerId || -1);
+    const isDispatcherProxyForOther =
+      user.role === 'dispatcher' && Number(m.engineer_id) !== Number(user.engineerId || -1);
+    try {
+      const dRes = await apiFetch(`/api/dispatches?projectId=${m.project_id}`);
+      const myDsp = (dRes.dispatches || []).filter(
+        (d: any) =>
+          d.engineer_id === m.engineer_id &&
+          d.dispatch_status === '已派工' &&
+          Number(d.remaining_reportable_hours || 0) > 0
+      );
+      setMntDispatches(myDsp);
+      setMntTsForm({
+        workDate: getLocalDateStr(),
+        hours: defaultH,
+        workCategory: isDispatcherProxyForOther
+          ? '内部支持'
+          : myDsp.length > 0 || isPmProxyForOther
+          ? '项目有效工时'
+          : '内部支持',
+        dispatchId: !isDispatcherProxyForOther && myDsp.length > 0 ? String(myDsp[0].id) : '',
+        workContent: `[维保 ${m.order_code}] ${m.description}`,
+      });
+    } catch (err: any) {
+      setMntDispatches([]);
+      setMntTsForm({
+        workDate: getLocalDateStr(),
+        hours: defaultH,
+        workCategory: isDispatcherProxyForOther
+          ? '内部支持'
+          : isPmProxyForOther
+          ? '项目有效工时'
+          : '内部支持',
+        dispatchId: '',
+        workContent: `[维保 ${m.order_code}] ${m.description}`,
+      });
+      setToast({ type: 'err', text: err?.message || '读取关联派工单失败' });
+    }
   };
 
   const handleSubmitMntTimesheet = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!mntTsTarget) return;
+    if (!mntTsTarget || submitting) return;
+    setSubmitting(true);
     setToast(null);
     try {
       const res = await apiFetch('/api/timesheets', {
@@ -190,7 +245,7 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
             mntTsForm.workCategory === '项目有效工时' && mntTsForm.dispatchId
               ? Number(mntTsForm.dispatchId)
               : null,
-          hours: mntTsForm.hours,
+          hours: Math.max(1, Math.round(Number(mntTsForm.hours || 1))),
           workContent: mntTsForm.workContent,
           maintenanceOrderId: mntTsTarget.id,
         }),
@@ -199,6 +254,8 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
       setToast({ type: 'ok', text: `维保联动报工成功（单号 ${res.timesheetCode}）` });
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '维保报工失败' });
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -239,7 +296,7 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
 
       {toast && (
         <div
-          className={`flex items-center justify-between p-3 rounded-xl border text-xs ${
+          className={`fixed top-4 right-4 z-[60] max-w-md shadow-lg flex items-center justify-between gap-3 p-3.5 rounded-xl border text-xs ${
             toast.type === 'err'
               ? 'bg-rose-50 border-rose-200 text-rose-700'
               : 'bg-emerald-50 border-emerald-200 text-emerald-800'
@@ -356,7 +413,7 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
                 <th className="px-4 py-3">单号 / 记录类型</th>
                 <th className="px-4 py-3">项目 / 责任工程师</th>
                 <th className="px-4 py-3">问题描述</th>
-                <th className="px-4 py-3">DCN 物料 + 人工成本</th>
+                {user.role !== 'engineer' && <th className="px-4 py-3">DCN 物料 + 人工成本</th>}
                 <th className="px-4 py-3">绩效扣分</th>
                 <th className="px-4 py-3">闭环状态</th>
                 {canManageQuality && <th className="px-4 py-3 text-right">操作</th>}
@@ -381,12 +438,14 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
                       <div className="text-emerald-700 mt-0.5">处理：{q.resolution}</div>
                     )}
                   </td>
-                  <td className="px-4 py-3 tabular-nums">
-                    <div>合计 {fmtMoney(q.dcn_material_cost + q.dcn_labor_cost)}</div>
-                    <div className="text-slate-400">
-                      料 {fmtMoney(q.dcn_material_cost)} / 工 {fmtMoney(q.dcn_labor_cost)}
-                    </div>
-                  </td>
+                  {user.role !== 'engineer' && (
+                    <td className="px-4 py-3 tabular-nums">
+                      <div>合计 {fmtMoney(q.dcn_material_cost + q.dcn_labor_cost)}</div>
+                      <div className="text-slate-400">
+                        料 {fmtMoney(q.dcn_material_cost)} / 工 {fmtMoney(q.dcn_labor_cost)}
+                      </div>
+                    </td>
+                  )}
                   <td className="px-4 py-3 font-semibold text-rose-600">-{q.penalty_points}</td>
                   <td className="px-4 py-3">
                     {q.is_closed ? (
@@ -429,11 +488,15 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
             </div>
             <form onSubmit={handleCreateMnt} className="space-y-3">
               <select
+                required
                 value={mntForm.projectId}
                 onChange={(e) => setMntForm({ ...mntForm, projectId: e.target.value })}
                 className="w-full px-3 py-2 border border-slate-300 rounded-lg"
               >
-                {projects.map((p) => (
+                {eligibleProjects.length === 0 && (
+                  <option value="">暂无可选正式在研/已验收项目</option>
+                )}
+                {eligibleProjects.map((p) => (
                   <option key={p.id} value={p.id}>{p.name}</option>
                 ))}
               </select>
@@ -513,9 +576,10 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
               />
               <button
                 type="submit"
-                className="w-full py-2 bg-indigo-600 text-white rounded-lg font-medium cursor-pointer"
+                disabled={submitting}
+                className="w-full py-2 bg-indigo-600 disabled:opacity-60 text-white rounded-lg font-medium cursor-pointer"
               >
-                提交工单
+                {submitting ? '提交中...' : '提交工单'}
               </button>
             </form>
           </div>
@@ -534,11 +598,15 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
             <form onSubmit={handleCreateQual} className="space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <select
+                  required
                   value={qualForm.projectId}
                   onChange={(e) => setQualForm({ ...qualForm, projectId: e.target.value })}
                   className="px-3 py-2 border border-slate-300 rounded-lg"
                 >
-                  {projects.map((p) => (
+                  {eligibleProjects.length === 0 && (
+                    <option value="">暂无可选正式项目</option>
+                  )}
+                  {eligibleProjects.map((p) => (
                     <option key={p.id} value={p.id}>{p.name}</option>
                   ))}
                 </select>
@@ -627,9 +695,10 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
               />
               <button
                 type="submit"
-                className="w-full py-2 bg-indigo-600 text-white rounded-lg font-medium cursor-pointer"
+                disabled={submitting}
+                className="w-full py-2 bg-indigo-600 disabled:opacity-60 text-white rounded-lg font-medium cursor-pointer"
               >
-                确认登记
+                {submitting ? '提交中...' : '确认登记'}
               </button>
             </form>
           </div>
@@ -664,11 +733,12 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">维保工时 (h)</label>
+                  <label className="block font-medium text-slate-700 mb-1">维保工时 (1 ~ 24h)</label>
                   <input
                     type="number"
-                    step="0.5"
-                    min="0.5"
+                    step="1"
+                    min="1"
+                    max="24"
                     required
                     value={mntTsForm.hours}
                     onChange={(e) => setMntTsForm({ ...mntTsForm, hours: Number(e.target.value) })}
@@ -678,14 +748,35 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
               </div>
               <div>
                 <label className="block font-medium text-slate-700 mb-1">工时归属口径</label>
-                <select
-                  value={mntTsForm.workCategory}
-                  onChange={(e) => setMntTsForm({ ...mntTsForm, workCategory: e.target.value })}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                >
-                  <option value="内部支持">内部支持（维保售后工时，不占周项目额度）</option>
-                  <option value="项目有效工时">项目有效工时（须关联本人派工单）</option>
-                </select>
+                {(() => {
+                  const isPmProxyOther =
+                    user.role === 'pm' &&
+                    Number(mntTsTarget.engineer_id) !== Number(user.engineerId || -1);
+                  const isDispatcherProxyOther =
+                    user.role === 'dispatcher' &&
+                    Number(mntTsTarget.engineer_id) !== Number(user.engineerId || -1);
+                  return (
+                    <>
+                      <select
+                        value={mntTsForm.workCategory}
+                        onChange={(e) => setMntTsForm({ ...mntTsForm, workCategory: e.target.value })}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                      >
+                        {!isPmProxyOther && (
+                          <option value="内部支持">内部支持（维保售后工时，不占周项目额度）</option>
+                        )}
+                        {!isDispatcherProxyOther && (
+                          <option value="项目有效工时">项目有效工时（须关联本人派工单）</option>
+                        )}
+                      </select>
+                      {isPmProxyOther && mntDispatches.length === 0 && (
+                        <p className="text-[11px] text-amber-700 mt-1">
+                          项目经理不可代报他人非项目工时；当前工程师在此项目下无可用派工单，请先在「周派工调度」下发派工，或由工程师本人/调度岗填报「内部支持」。
+                        </p>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
               {mntTsForm.workCategory === '项目有效工时' && (
                 <div>
@@ -717,9 +808,10 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
               </div>
               <button
                 type="submit"
-                className="w-full py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-medium cursor-pointer"
+                disabled={submitting}
+                className="w-full py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-lg font-medium cursor-pointer"
               >
-                提交维保报工单
+                {submitting ? '提交中...' : '提交维保报工单'}
               </button>
             </form>
           </div>

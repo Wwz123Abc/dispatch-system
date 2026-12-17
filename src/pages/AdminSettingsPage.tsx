@@ -15,7 +15,17 @@ import {
 } from '../shared/domain';
 
 export const AdminSettingsPage: React.FC = () => {
-  const [tab, setTab] = useState<'users' | 'benchmarks' | 'templates' | 'business-lines' | 'stage-templates' | 'logs' | 'backups' | 'wecom'>('users');
+  const [tab, setTab] = useState<'users' | 'benchmarks' | 'templates' | 'business-lines' | 'stage-templates' | 'logs' | 'backups' | 'wecom' | 'ai-llm'>('users');
+  const [aiForm, setAiForm] = useState({
+    enabled: false,
+    apiBaseUrl: 'https://api.deepseek.com/v1',
+    apiKey: '',
+    hasApiKey: false,
+    apiKeyMasked: '',
+    modelName: 'deepseek-chat',
+    timeoutMs: 15000,
+  });
+  const [aiSaving, setAiSaving] = useState(false);
   const [backups, setBackups] = useState<any[]>([]);
   const [backupConfig, setBackupConfig] = useState<any>(null);
   const [creatingBackup, setCreatingBackup] = useState(false);
@@ -25,7 +35,7 @@ export const AdminSettingsPage: React.FC = () => {
     agentId: '',
     appSecret: '',
     hasSecret: false,
-    baseUrl: 'http://dispatch.colibri.com.cn:15081',
+    baseUrl: 'https://dispatch.colibri.com.cn:15081',
     verifyFilename: '',
     verifyContent: '',
     syncDeptIds: [] as number[],
@@ -96,16 +106,20 @@ export const AdminSettingsPage: React.FC = () => {
   const LOG_PAGE_SIZE = 30;
 
   const loadLogs = async (page = logPage, mod = logModule, kw = logKeyword) => {
-    const params = new URLSearchParams({
-      limit: String(LOG_PAGE_SIZE),
-      offset: String(page * LOG_PAGE_SIZE),
-    });
-    if (mod) params.set('module', mod);
-    if (kw.trim()) params.set('keyword', kw.trim());
-    const lRes = await apiFetch(`/api/audit-logs?${params.toString()}`);
-    setLogs(lRes.logs || []);
-    setLogTotal(Number(lRes.total || 0));
-    if (Array.isArray(lRes.modules)) setLogModules(lRes.modules);
+    try {
+      const params = new URLSearchParams({
+        limit: String(LOG_PAGE_SIZE),
+        offset: String(page * LOG_PAGE_SIZE),
+      });
+      if (mod) params.set('module', mod);
+      if (kw.trim()) params.set('keyword', kw.trim());
+      const lRes = await apiFetch(`/api/audit-logs?${params.toString()}`);
+      setLogs(lRes.logs || []);
+      setLogTotal(Number(lRes.total || 0));
+      if (Array.isArray(lRes.modules)) setLogModules(lRes.modules);
+    } catch (err: any) {
+      setMsg(err?.message || '加载审计日志失败');
+    }
   };
 
   const loadWecomConfig = async () => {
@@ -120,45 +134,49 @@ export const AdminSettingsPage: React.FC = () => {
   };
 
   const load = async () => {
-    const [uRes, eRes, bRes, tRes, tsRes, lRes, blRes, stRes, bkRes, wxLogRes] = await Promise.all([
-      apiFetch('/api/users'),
-      apiFetch('/api/engineers?scope=basic'),
-      apiFetch('/api/benchmarks'),
-      apiFetch('/api/templates'),
-      apiFetch('/api/template-sets'),
-      apiFetch(`/api/audit-logs?limit=${LOG_PAGE_SIZE}&offset=${logPage * LOG_PAGE_SIZE}${logModule ? `&module=${encodeURIComponent(logModule)}` : ''}${logKeyword.trim() ? `&keyword=${encodeURIComponent(logKeyword.trim())}` : ''}`),
-      apiFetch('/api/business-lines'),
-      apiFetch('/api/stage-templates'),
-      apiFetch('/api/admin/backups'),
-      apiFetch('/api/wecom/notify-logs?limit=30').catch(() => ({ logs: [] })),
-    ]);
-    setWecomLogs(wxLogRes?.logs || []);
-    setBackups(bkRes.backups || []);
-    setBackupConfig(bkRes.config || null);
-    setUsers(uRes.users || []);
-    setEngineers(eRes.engineers || []);
-    setBenchmarks(bRes.benchmarks || []);
-    setTemplates(tRes.templates || []);
-    const sets = tsRes.templateSets || [];
-    setTemplateSets(sets);
-    if (sets.length > 0) {
-      setNewTpl((prev) =>
-        sets.some((s: any) => s.name === prev.templateCategory)
-          ? prev
-          : { ...prev, templateCategory: sets[0].name }
+    try {
+      const [uRes, eRes, bRes, tRes, tsRes, lRes, blRes, stRes, bkRes, wxLogRes] = await Promise.all([
+        apiFetch('/api/users'),
+        apiFetch('/api/engineers?scope=basic'),
+        apiFetch('/api/benchmarks'),
+        apiFetch('/api/templates'),
+        apiFetch('/api/template-sets'),
+        apiFetch(`/api/audit-logs?limit=${LOG_PAGE_SIZE}&offset=${logPage * LOG_PAGE_SIZE}${logModule ? `&module=${encodeURIComponent(logModule)}` : ''}${logKeyword.trim() ? `&keyword=${encodeURIComponent(logKeyword.trim())}` : ''}`),
+        apiFetch('/api/business-lines'),
+        apiFetch('/api/stage-templates'),
+        apiFetch('/api/admin/backups'),
+        apiFetch('/api/wecom/notify-logs?limit=30').catch(() => ({ logs: [] })),
+      ]);
+      setWecomLogs(wxLogRes?.logs || []);
+      setBackups(bkRes.backups || []);
+      setBackupConfig(bkRes.config || null);
+      setUsers(uRes.users || []);
+      setEngineers(eRes.engineers || []);
+      setBenchmarks(bRes.benchmarks || []);
+      setTemplates(tRes.templates || []);
+      const sets = tsRes.templateSets || [];
+      setTemplateSets(sets);
+      if (sets.length > 0) {
+        setNewTpl((prev) =>
+          sets.some((s: any) => s.name === prev.templateCategory)
+            ? prev
+            : { ...prev, templateCategory: sets[0].name }
+        );
+      }
+      setLogs(lRes.logs || []);
+      setLogTotal(Number(lRes.total || 0));
+      if (Array.isArray(lRes.modules)) setLogModules(lRes.modules);
+      setBusinessLines(blRes.businessLines || []);
+      const stRows = stRes.stageTemplates || [];
+      setAllStageTemplates(stRows);
+      setEditingStages(
+        stRows
+          .filter((s: any) => s.project_category === stageCat)
+          .map((s: any) => ({ stageName: s.stage_name, notes: s.notes || '' }))
       );
+    } catch (err: any) {
+      setMsg(err?.message || '加载系统配置失败');
     }
-    setLogs(lRes.logs || []);
-    setLogTotal(Number(lRes.total || 0));
-    if (Array.isArray(lRes.modules)) setLogModules(lRes.modules);
-    setBusinessLines(blRes.businessLines || []);
-    const stRows = stRes.stageTemplates || [];
-    setAllStageTemplates(stRows);
-    setEditingStages(
-      stRows
-        .filter((s: any) => s.project_category === stageCat)
-        .map((s: any) => ({ stageName: s.stage_name, notes: s.notes || '' }))
-    );
   };
 
   const handleCreateTemplateSet = async (e: React.FormEvent) => {
@@ -330,6 +348,21 @@ export const AdminSettingsPage: React.FC = () => {
 
   useEffect(() => {
     void loadWecomConfig();
+    apiFetch('/api/ai-llm/config')
+      .then((res) => {
+        if (res?.config) {
+          setAiForm({
+            enabled: Boolean(res.config.enabled),
+            apiBaseUrl: res.config.apiBaseUrl || 'https://api.deepseek.com/v1',
+            apiKey: '',
+            hasApiKey: Boolean(res.config.hasApiKey),
+            apiKeyMasked: res.config.apiKeyMasked || '',
+            modelName: res.config.modelName || 'deepseek-chat',
+            timeoutMs: Number(res.config.timeoutMs || 15000),
+          });
+        }
+      })
+      .catch(() => {});
     void load();
   }, []);
 
@@ -421,6 +454,7 @@ export const AdminSettingsPage: React.FC = () => {
         method: 'PUT',
         body: JSON.stringify({ items: benchmarks }),
       });
+      await load();
       setMsg('等级基准工价与目标利用率已保存');
     } catch (err: any) {
       setMsg(err?.message || '保存基准配置失败');
@@ -444,7 +478,7 @@ export const AdminSettingsPage: React.FC = () => {
             downloadCsv(
               '/api/admin/backup-db',
               `ers_backup_${getLocalDateStr()}.sqlite`
-            )
+            ).catch((err: any) => setMsg(err?.message || '备份下载失败'))
           }
           className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-800 hover:bg-slate-900 text-white text-xs font-medium rounded-lg cursor-pointer"
         >
@@ -454,8 +488,11 @@ export const AdminSettingsPage: React.FC = () => {
       </div>
 
       {msg && (
-        <div className="p-3 bg-indigo-50 border border-indigo-200 text-indigo-800 rounded-lg text-xs">
-          {msg}
+        <div className="fixed top-4 right-4 z-[60] max-w-md shadow-lg flex items-center justify-between gap-3 p-3.5 bg-indigo-50 border border-indigo-200 text-indigo-800 rounded-xl text-xs">
+          <span>{msg}</span>
+          <button onClick={() => setMsg('')} className="underline cursor-pointer shrink-0">
+            关闭
+          </button>
         </div>
       )}
 
@@ -469,6 +506,7 @@ export const AdminSettingsPage: React.FC = () => {
           { key: 'logs', label: `全链路审计日志 (${logTotal || logs.length})` },
           { key: 'backups', label: `数据库备份 (${backups.length})` },
           { key: 'wecom', label: `企业微信集成${wecomForm.enabled ? ' (已启用)' : ''}` },
+          { key: 'ai-llm', label: `AI 大模型解释${aiForm.enabled ? ' (已启用)' : ''}` },
         ].map((t) => (
           <button
             key={t.key}
@@ -534,9 +572,9 @@ export const AdminSettingsPage: React.FC = () => {
             </select>
             <button
               type="submit"
-              className="inline-flex items-center justify-center gap-1 px-3 py-2 bg-indigo-600 text-white rounded-lg font-medium cursor-pointer"
+              className="inline-flex items-center justify-center gap-1 px-3 py-2 bg-indigo-600 text-white rounded-lg font-medium cursor-pointer whitespace-nowrap shrink-0"
             >
-              <Plus className="w-3.5 h-3.5" /> 新建账号
+              <Plus className="w-3.5 h-3.5 shrink-0" /> 新建账号
             </button>
           </form>
 
@@ -1375,7 +1413,7 @@ export const AdminSettingsPage: React.FC = () => {
                         <button
                           type="button"
                           onClick={() =>
-                            downloadCsv(`/api/admin/backups/${encodeURIComponent(b.filename)}`, b.filename)
+                            downloadCsv(`/api/admin/backups/${encodeURIComponent(b.filename)}`, b.filename).catch((err: any) => setMsg(err?.message || '备份下载失败'))
                           }
                           className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded cursor-pointer"
                         >
@@ -1451,7 +1489,7 @@ export const AdminSettingsPage: React.FC = () => {
                 <input
                   value={wecomForm.baseUrl}
                   onChange={(e) => setWecomForm({ ...wecomForm, baseUrl: e.target.value })}
-                  placeholder="http://dispatch.colibri.com.cn:15081"
+                  placeholder="https://dispatch.colibri.com.cn:15081"
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
                 />
               </div>
@@ -2060,6 +2098,113 @@ export const AdminSettingsPage: React.FC = () => {
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {tab === 'ai-llm' && (
+        <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4 text-xs max-w-2xl">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              主计划 AI 平衡建议 · 大模型解释配置（可选）
+            </h3>
+            <p className="text-slate-500 mt-0.5">
+              未启用或外部接口超时时，主计划「AI 平衡建议」自动使用内置中文规则引擎生成解释，不依赖外部网络，完全不影响计算与建议。
+            </p>
+          </div>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setAiSaving(true);
+              setMsg('');
+              try {
+                await apiFetch('/api/ai-llm/config', {
+                  method: 'PUT',
+                  body: JSON.stringify({
+                    enabled: aiForm.enabled,
+                    apiBaseUrl: aiForm.apiBaseUrl,
+                    apiKey: aiForm.apiKey,
+                    modelName: aiForm.modelName,
+                    timeoutMs: aiForm.timeoutMs,
+                  }),
+                });
+                const refreshed = await apiFetch('/api/ai-llm/config');
+                if (refreshed?.config) {
+                  setAiForm((prev) => ({
+                    ...prev,
+                    enabled: Boolean(refreshed.config.enabled),
+                    hasApiKey: Boolean(refreshed.config.hasApiKey),
+                    apiKeyMasked: refreshed.config.apiKeyMasked || '',
+                    apiKey: '',
+                  }));
+                }
+                setMsg('AI 大模型配置已保存');
+              } catch (err: any) {
+                setMsg(err?.message || '保存 AI 配置失败');
+              } finally {
+                setAiSaving(false);
+              }
+            }}
+            className="space-y-3"
+          >
+            <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-800">
+              <input
+                type="checkbox"
+                checked={aiForm.enabled}
+                onChange={(e) => setAiForm({ ...aiForm, enabled: e.target.checked })}
+              />
+              <span>启用 OpenAI 兼容大模型增强解释</span>
+            </label>
+            <div>
+              <label className="block text-slate-700 font-medium mb-1">API Base URL（OpenAI 兼容格式）</label>
+              <input
+                value={aiForm.apiBaseUrl}
+                onChange={(e) => setAiForm({ ...aiForm, apiBaseUrl: e.target.value })}
+                placeholder="如 https://api.deepseek.com/v1"
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-slate-700 font-medium mb-1">
+                API Key {aiForm.hasApiKey && <span className="text-emerald-700 font-normal">（已配置：{aiForm.apiKeyMasked}）</span>}
+              </label>
+              <input
+                type="password"
+                value={aiForm.apiKey}
+                onChange={(e) => setAiForm({ ...aiForm, apiKey: e.target.value })}
+                placeholder={aiForm.hasApiKey ? '留空保持当前密钥不变' : '请输入 API Key'}
+                className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-slate-700 font-medium mb-1">模型名称</label>
+                <input
+                  value={aiForm.modelName}
+                  onChange={(e) => setAiForm({ ...aiForm, modelName: e.target.value })}
+                  placeholder="deepseek-chat / gpt-4o-mini / qwen-plus"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-700 font-medium mb-1">请求超时 (ms)</label>
+                <input
+                  type="number"
+                  min={3000}
+                  max={30000}
+                  value={aiForm.timeoutMs}
+                  onChange={(e) => setAiForm({ ...aiForm, timeoutMs: Number(e.target.value || 15000) })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg tabular-nums"
+                />
+              </div>
+            </div>
+            <button
+              type="submit"
+              disabled={aiSaving}
+              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-medium rounded-lg cursor-pointer"
+            >
+              {aiSaving ? '正在保存...' : '保存 AI 配置'}
+            </button>
+          </form>
         </div>
       )}
 

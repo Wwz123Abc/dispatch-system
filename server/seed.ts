@@ -9,6 +9,12 @@ export function seedDatabase(forceReset = false): void {
   if (forceReset) {
     db.exec(`
       PRAGMA foreign_keys = OFF;
+      DROP TABLE IF EXISTS wecom_notify_logs;
+      DROP TABLE IF EXISTS wecom_config;
+      DROP TABLE IF EXISTS master_plan_adjustments;
+      DROP TABLE IF EXISTS master_plan_scenarios;
+      DROP TABLE IF EXISTS ai_llm_config;
+      DROP TABLE IF EXISTS future_supply_adjustments;
       DROP TABLE IF EXISTS dingtalk_reconciliations;
       DROP TABLE IF EXISTS dingtalk_daily_records;
       DROP TABLE IF EXISTS dingtalk_config;

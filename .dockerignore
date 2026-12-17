@@ -6,3 +6,10 @@ docs/word
 *.log
 *.sqlite*
 .env
+*.zip
+*.pem
+*.key
+*.crt
+*.csr
+*.pfx
+*.p12

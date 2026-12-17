@@ -14,25 +14,32 @@ import { getCurrentMonthCode, getCurrentWeekCode, formatWeekCodeRange } from '..
 
 interface DashboardPageProps {
   user: CurrentUser;
-  onNavigate: (tab: string) => void;
+  onNavigate: (tab: string, projSubView?: 'FORMAL' | 'PRESALES') => void;
 }
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }) => {
   const [weekCode, setWeekCode] = useState(getCurrentWeekCode);
   const [monthCode, setMonthCode] = useState(getCurrentMonthCode);
+  const [lifecycleFilter, setLifecycleFilter] = useState<'all' | 'formal' | 'presales'>('all');
   const [overview, setOverview] = useState<any>(null);
   const [variance, setVariance] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadErr, setLoadErr] = useState('');
 
   const loadData = async () => {
     setLoading(true);
+    setLoadErr('');
     try {
       const ov = await apiFetch(`/api/dashboard/overview?weekCode=${weekCode}&monthCode=${monthCode}`);
       setOverview(ov);
       if (user.role !== 'engineer') {
-        const vr = await apiFetch('/api/reports/variance');
+        const vr = await apiFetch(
+          `/api/reports/variance${lifecycleFilter !== 'all' ? `?lifecycle=${lifecycleFilter}` : ''}`
+        );
         setVariance(vr.projectVariance || []);
       }
+    } catch (err: any) {
+      setLoadErr(err?.message || '工作台数据加载失败');
     } finally {
       setLoading(false);
     }
@@ -41,11 +48,24 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
   useEffect(() => {
     if (!/^\d{4}-W\d{2}$/i.test(weekCode.trim())) return;
     loadData();
-  }, [weekCode, monthCode]);
+  }, [weekCode, monthCode, lifecycleFilter]);
 
   if (!overview) {
-    return (
-      <div className="p-8 text-center text-sm text-slate-500">正在加载工作台数据...</div>
+    return loadErr ? (
+      <div className="p-6 bg-rose-50 border border-rose-200 rounded-xl text-sm text-rose-700 flex items-center justify-between">
+        <span>{loadErr}</span>
+        <button
+          type="button"
+          onClick={() => void loadData()}
+          className="px-3 py-1 bg-rose-600 text-white rounded-lg text-xs cursor-pointer"
+        >
+          重试
+        </button>
+      </div>
+    ) : (
+      <div className="p-8 text-center text-sm text-slate-500">
+        {loading ? '正在加载工作台数据...' : '暂无数据'}
+      </div>
     );
   }
 
@@ -55,6 +75,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
     const utilPct = q && q.recommendedQuota > 0 ? Math.min(100, (q.reportedHours / q.recommendedQuota) * 100) : 0;
     return (
       <div className="space-y-6">
+        {loadErr && (
+          <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-center justify-between">
+            <span>{loadErr}</span>
+            <button type="button" onClick={() => void loadData()} className="underline cursor-pointer">
+              重试
+            </button>
+          </div>
+        )}
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 className="text-xl font-semibold text-slate-900">
@@ -148,7 +176,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
                   className="flex flex-wrap items-center justify-between gap-1.5 bg-white px-3 py-2 rounded-lg border border-amber-200 text-xs"
                 >
                   <span>
-                    <strong className="font-mono">{d.dispatch_code}</strong> · {d.project_name}（
+                    <strong className="font-mono">{d.dispatch_code}</strong> ·{' '}
+                    {Number(d.is_presales || 0) === 1 && (
+                      <span className="mr-1 px-1 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-semibold">
+                        售前
+                      </span>
+                    )}
+                    {d.project_name}（
                     {d.stage_name}）
                   </span>
                   <span className="text-amber-700">
@@ -194,6 +228,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
 
   return (
     <div className="space-y-6">
+      {loadErr && (
+        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-center justify-between">
+          <span>{loadErr}</span>
+          <button type="button" onClick={() => void loadData()} className="underline cursor-pointer">
+            重试
+          </button>
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h2 className="text-xl font-semibold text-slate-900">运营管控总览</h2>
@@ -241,11 +283,26 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
 
         <div className="bg-white p-3.5 sm:p-5 rounded-xl border border-slate-200 shadow-sm">
           <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-            <span>在研 / 交付项目</span>
+            <span>正式在研 / 售前项目</span>
             <FolderKanban className="w-4 h-4 text-sky-500" />
           </div>
-          <div className="text-xl sm:text-2xl font-bold text-slate-900 mt-1.5 tabular-nums">
-            {st.activeProjCount} 个
+          <div className="flex flex-wrap items-baseline gap-2 mt-1.5 tabular-nums">
+            <button
+              type="button"
+              onClick={() => onNavigate('projects', 'FORMAL')}
+              className="text-xl sm:text-2xl font-bold text-slate-900 hover:text-indigo-700 cursor-pointer"
+              title="查看正式项目列表"
+            >
+              {st.activeProjCount} 个正式
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('projects', 'PRESALES')}
+              className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 text-xs font-semibold hover:bg-amber-200 cursor-pointer"
+              title="查看售前项目列表"
+            >
+              售前 {st.presalesProjCount || 0} 个
+            </button>
           </div>
           <div className="text-xs text-slate-500 mt-1">
             待审批报工 {st.pendingTimesheetCount} 条
@@ -265,22 +322,24 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
           </div>
         </div>
 
-        <div className="bg-white p-3.5 sm:p-5 rounded-xl border border-slate-200 shadow-sm">
-          <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-            <span>{monthCode} 团队总盈亏</span>
-            <TrendingUp className="w-4 h-4 text-emerald-500" />
+        {st.totalProfit !== null && st.totalProfit !== undefined && (
+          <div className="bg-white p-3.5 sm:p-5 rounded-xl border border-slate-200 shadow-sm">
+            <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
+              <span>{monthCode} 团队总盈亏</span>
+              <TrendingUp className="w-4 h-4 text-emerald-500" />
+            </div>
+            <div
+              className={`text-xl sm:text-2xl font-bold mt-1.5 tabular-nums ${
+                st.totalProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'
+              }`}
+            >
+              {fmtMoney(st.totalProfit)}
+            </div>
+            <div className="text-xs text-slate-500 mt-1">
+              产出 {fmtMoney(st.totalOutput)} · 平均利用率 {fmtPct(st.avgUtilization)}
+            </div>
           </div>
-          <div
-            className={`text-xl sm:text-2xl font-bold mt-1.5 tabular-nums ${
-              st.totalProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'
-            }`}
-          >
-            {fmtMoney(st.totalProfit)}
-          </div>
-          <div className="text-xs text-slate-500 mt-1">
-            产出 {fmtMoney(st.totalOutput)} · 平均利用率 {fmtPct(st.avgUtilization)}
-          </div>
-        </div>
+        )}
       </div>
 
       {/* 预警栏：Core 越界 + 逾期收口 */}
@@ -354,7 +413,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
                       {d.dispatch_code}
                     </span>
                     <span className="ml-2 text-slate-700">
-                      {d.engineer_name} · {d.project_name}
+                      {d.engineer_name} ·{' '}
+                      {Number(d.is_presales || 0) === 1 && (
+                        <span className="mr-1 px-1 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-semibold">
+                          售前
+                        </span>
+                      )}
+                      {d.project_name}
                     </span>
                   </div>
                   <span className="text-amber-700 font-medium">
@@ -368,6 +433,33 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
       </div>
 
       {/* 各项目工时四段对比 & 报工完成率 */}
+      <div className="flex flex-wrap items-center justify-between gap-2 -mb-2">
+        <span className="text-xs text-slate-500">项目统计范围筛选：</span>
+        <div className="flex items-center bg-slate-100 p-0.5 rounded-lg text-xs">
+          {(
+            [
+              { k: 'all', label: '全部项目' },
+              { k: 'formal', label: '仅正式项目' },
+              { k: 'presales', label: '仅售前项目' },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.k}
+              type="button"
+              onClick={() => setLifecycleFilter(opt.k)}
+              className={`px-2.5 py-1 rounded-md cursor-pointer ${
+                lifecycleFilter === opt.k
+                  ? opt.k === 'presales'
+                    ? 'bg-amber-50 text-amber-800 font-semibold shadow-sm'
+                    : 'bg-white text-slate-900 font-semibold shadow-sm'
+                  : 'text-slate-600'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 sm:p-5">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
@@ -392,9 +484,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
           <div className="space-y-4">
             {variance.map((v) => (
               <div key={v.projectId} className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-slate-800 truncate max-w-[60%]">
-                    {v.projectName}
+                <div className="flex items-center justify-between text-xs gap-2">
+                  <span className="font-medium text-slate-800 truncate max-w-[65%] flex items-center gap-1.5">
+                    {v.isPresales && (
+                      <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 font-semibold">
+                        售前
+                      </span>
+                    )}
+                    <span className="truncate">{v.projectName}</span>
                   </span>
                   <span className="text-slate-500 tabular-nums">
                     {v.templateHours} / {v.demandHours} / {v.dispatchHours} / {v.reportedHours} h
@@ -445,15 +542,21 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
           </div>
           <div className="space-y-4">
             {variance.map((v) => {
-              const pct = Math.min(100, v.reportCompletionRate * 100);
+              const rawPct = v.reportCompletionRate * 100;
+              const pct = Math.min(100, rawPct);
               return (
                 <div key={v.projectId} className="space-y-1">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-slate-800 truncate max-w-[65%]">
-                      {v.projectName}
+                  <div className="flex items-center justify-between text-xs gap-2">
+                    <span className="font-medium text-slate-800 truncate max-w-[65%] flex items-center gap-1.5">
+                      {v.isPresales && (
+                        <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 font-semibold">
+                          售前
+                        </span>
+                      )}
+                      <span className="truncate">{v.projectName}</span>
                     </span>
                     <span className="font-semibold text-slate-700 tabular-nums">
-                      {pct.toFixed(1)}%
+                      {rawPct.toFixed(1)}%
                     </span>
                   </div>
                   <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">

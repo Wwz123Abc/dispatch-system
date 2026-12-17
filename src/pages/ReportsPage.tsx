@@ -6,30 +6,42 @@ import { getCurrentMonthCode, getCurrentWeekCode } from '../shared/domain';
 export const ReportsPage: React.FC = () => {
   const [tab, setTab] = useState<'project' | 'stage' | 'anomalies'>('project');
   const [series, setSeries] = useState('');
+  const [lifecycle, setLifecycle] = useState<'all' | 'formal' | 'presales'>('all');
   const [anomMonth, setAnomMonth] = useState(getCurrentMonthCode);
   const [anomWeek, setAnomWeek] = useState(getCurrentWeekCode);
   const [templateSets, setTemplateSets] = useState<any[]>([]);
   const [projectVariance, setProjectVariance] = useState<any[]>([]);
   const [stageVariance, setStageVariance] = useState<any[]>([]);
   const [anomalies, setAnomalies] = useState<any>(null);
+  const [loadErr, setLoadErr] = useState('');
 
   const load = async () => {
-    const [vRes, aRes, tsRes] = await Promise.all([
-      apiFetch(`/api/reports/variance${series ? `?templateCategory=${encodeURIComponent(series)}` : ''}`),
-      apiFetch(
-        `/api/reports/anomalies?monthCode=${encodeURIComponent(anomMonth)}&weekCode=${encodeURIComponent(anomWeek)}`
-      ),
-      apiFetch('/api/template-sets'),
-    ]);
-    setProjectVariance(vRes.projectVariance || []);
-    setStageVariance(vRes.stageVariance || []);
-    setAnomalies(aRes);
-    setTemplateSets(tsRes.templateSets || []);
+    setLoadErr('');
+    try {
+      const vParams = new URLSearchParams();
+      if (series) vParams.set('templateCategory', series);
+      if (lifecycle !== 'all') vParams.set('lifecycle', lifecycle);
+      const vQ = vParams.toString() ? `?${vParams.toString()}` : '';
+      const [vRes, aRes, tsRes] = await Promise.all([
+        apiFetch(`/api/reports/variance${vQ}`),
+        apiFetch(
+          `/api/reports/anomalies?monthCode=${encodeURIComponent(anomMonth)}&weekCode=${encodeURIComponent(anomWeek)}`
+        ),
+        apiFetch('/api/template-sets'),
+      ]);
+      setProjectVariance(vRes.projectVariance || []);
+      setStageVariance(vRes.stageVariance || []);
+      setAnomalies(aRes);
+      setTemplateSets(tsRes.templateSets || []);
+    } catch (err: any) {
+      setLoadErr(err?.message || '加载报表数据失败');
+    }
   };
 
   useEffect(() => {
+    if (anomWeek && !/^\d{4}-W\d{2}$/i.test(anomWeek.trim())) return;
     load();
-  }, [series, anomMonth, anomWeek]);
+  }, [series, lifecycle, anomMonth, anomWeek]);
 
   return (
     <div className="space-y-5">
@@ -42,6 +54,11 @@ export const ReportsPage: React.FC = () => {
             不做岗位等级硬拦截，改用“模板标准 → 项目需求 → 派工 → 报工”四段差异看板定位偏差与未填报项
           </p>
         </div>
+        {loadErr && (
+          <div className="w-full p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
+            {loadErr}
+          </div>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           {tab === 'anomalies' ? (
             <>
@@ -61,20 +78,34 @@ export const ReportsPage: React.FC = () => {
               />
             </>
           ) : (
-            <select
-              value={series}
-              onChange={(e) => setSeries(e.target.value)}
-              className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
-            >
-              <option value="">全部模板系列</option>
-              {templateSets.map((s) => (
-                <option key={s.id} value={s.name}>{s.name}</option>
-              ))}
-            </select>
+            <>
+              <select
+                value={lifecycle}
+                onChange={(e) => setLifecycle(e.target.value as 'all' | 'formal' | 'presales')}
+                className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="all">全部项目（含售前）</option>
+                <option value="formal">仅正式项目</option>
+                <option value="presales">仅售前项目</option>
+              </select>
+              <select
+                value={series}
+                onChange={(e) => setSeries(e.target.value)}
+                className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="">全部模板系列</option>
+                {templateSets.map((s) => (
+                  <option key={s.id} value={s.name}>{s.name}</option>
+                ))}
+              </select>
+            </>
           )}
           <button
             onClick={() => {
-              const tplQ = series ? `?templateCategory=${encodeURIComponent(series)}` : '';
+              const p = new URLSearchParams();
+              if (series) p.set('templateCategory', series);
+              if (lifecycle !== 'all') p.set('lifecycle', lifecycle);
+              const tplQ = p.toString() ? `?${p.toString()}` : '';
               downloadCsv(
                 tab === 'stage'
                   ? `/api/exports/stage-variance${tplQ}`
@@ -86,7 +117,7 @@ export const ReportsPage: React.FC = () => {
                   : tab === 'anomalies'
                   ? `anomalies_report_${anomMonth}.csv`
                   : 'project_hours_variance.csv'
-              );
+              ).catch((err: any) => setLoadErr(err?.message || '导出报表失败'));
             }}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-sm rounded-lg cursor-pointer"
           >
@@ -151,7 +182,14 @@ export const ReportsPage: React.FC = () => {
               {projectVariance.map((v) => (
                 <tr key={v.projectId}>
                   <td className="px-3 py-3">
-                    <div className="font-medium text-slate-900">{v.projectName}</div>
+                    <div className="font-medium text-slate-900 flex items-center gap-1.5">
+                      {v.isPresales && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 font-semibold">
+                          售前
+                        </span>
+                      )}
+                      <span>{v.projectName}</span>
+                    </div>
                     <div className="text-slate-500">
                       {v.templateCategory} · {v.currentStage}
                       {v.hasZeroUnfilled && (
@@ -190,7 +228,16 @@ export const ReportsPage: React.FC = () => {
             <tbody className="divide-y divide-slate-100 tabular-nums">
               {stageVariance.map((s, idx) => (
                 <tr key={idx}>
-                  <td className="px-3 py-2.5 font-medium text-slate-800">{s.project_name}</td>
+                  <td className="px-3 py-2.5 font-medium text-slate-800">
+                    <div className="flex items-center gap-1.5">
+                      {s.isPresales && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 font-semibold">
+                          售前
+                        </span>
+                      )}
+                      <span>{s.project_name}</span>
+                    </div>
+                  </td>
                   <td className="px-3 py-2.5">
                     {s.stage_order}. {s.stage_name}{' '}
                     <span className="text-slate-400">({s.stage_status})</span>

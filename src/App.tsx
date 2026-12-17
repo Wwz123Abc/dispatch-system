@@ -133,7 +133,11 @@ export default function App() {
   const [activeTab, setActiveTabState] = useState<string>(
     () => sessionStorage.getItem('ers_active_tab') || 'dashboard'
   );
-  const setActiveTab = (tab: string) => {
+  const [projectsInitialView, setProjectsInitialView] = useState<'FORMAL' | 'PRESALES'>('FORMAL');
+  const setActiveTab = (tab: string, projSubView?: 'FORMAL' | 'PRESALES') => {
+    if (tab === 'projects') {
+      setProjectsInitialView(projSubView || 'FORMAL');
+    }
     setActiveTabState(tab);
     sessionStorage.setItem('ers_active_tab', tab);
   };
@@ -143,10 +147,11 @@ export default function App() {
   const [sysInfo, setSysInfo] = useState<{ envLabel: string; demoMode: boolean; version: string }>({
     envLabel: '',
     demoMode: false,
-    version: 'v2.2.0',
+    version: 'v2.6.3',
   });
   const [pwdForm, setPwdForm] = useState({ oldPassword: '', newPassword: '' });
   const [pwdMsg, setPwdMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [pwdSubmitting, setPwdSubmitting] = useState(false);
   const authInitHandledRef = useRef(false);
 
   useEffect(() => {
@@ -189,6 +194,9 @@ export default function App() {
     if (urlTab && validTabKeys.has(urlTab)) {
       sessionStorage.setItem('ers_active_tab', urlTab);
       setActiveTabState(urlTab);
+      params.delete('tab');
+      const nextSearch = params.toString();
+      window.history.replaceState({}, '', `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}`);
     }
 
     const tryWecomSilentLogin = async (targetTab: string): Promise<boolean> => {
@@ -322,7 +330,9 @@ export default function App() {
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (pwdSubmitting) return;
     setPwdMsg(null);
+    setPwdSubmitting(true);
     try {
       const res = await apiFetch('/api/auth/change-password', {
         method: 'POST',
@@ -339,6 +349,8 @@ export default function App() {
       }, 900);
     } catch (err: any) {
       setPwdMsg({ type: 'err', text: err?.message || '密码修改失败' });
+    } finally {
+      setPwdSubmitting(false);
     }
   };
 
@@ -398,7 +410,7 @@ export default function App() {
                 工程资源结算平台
               </div>
               <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
-                <span>{sysInfo.version || 'v2.0.0'}</span>
+                <span>{sysInfo.version || 'v2.6.3'}</span>
                 {sysInfo.envLabel && (
                   <span className="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 text-[10px]">
                     {sysInfo.envLabel}
@@ -451,6 +463,7 @@ export default function App() {
           <div className="grid grid-cols-2 gap-2">
             <button
               onClick={() => {
+                setMobileMenuOpen(false);
                 setPwdMsg(null);
                 setShowPwdModal(true);
               }}
@@ -477,7 +490,9 @@ export default function App() {
             <DashboardPage user={user} onNavigate={setActiveTab} />
           )}
           {currentTab === 'engineers' && <EngineersPage user={user} />}
-          {currentTab === 'projects' && <ProjectsPage user={user} />}
+          {currentTab === 'projects' && (
+            <ProjectsPage user={user} initialViewMode={projectsInitialView} />
+          )}
           {currentTab === 'master-plan' && (
             <MasterPlanPage user={user} onNavigate={setActiveTab} />
           )}
@@ -586,9 +601,10 @@ export default function App() {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg cursor-pointer"
+                  disabled={pwdSubmitting}
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-medium rounded-lg cursor-pointer"
                 >
-                  确认修改
+                  {pwdSubmitting ? '提交中...' : '确认修改'}
                 </button>
               </div>
             </form>

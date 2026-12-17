@@ -267,9 +267,13 @@ export function getEngineerWeeklyQuotaSummary(
 
   const dispAgg = db
     .prepare(
-      `SELECT COALESCE(SUM(dispatch_hours), 0) as total_disp
-       FROM dispatches
-       WHERE engineer_id = ? AND UPPER(TRIM(week_code)) = ? AND dispatch_status != '已撤销'`
+      `SELECT COALESCE(SUM(d.dispatch_hours), 0) as total_disp
+       FROM dispatches d
+       JOIN projects p ON p.id = d.project_id
+       WHERE d.engineer_id = ?
+         AND UPPER(TRIM(d.week_code)) = ?
+         AND d.dispatch_status != '已撤销'
+         AND p.status NOT IN ('已终止', '归档')`
     )
     .get(engineerId, cleanWeek) as { total_disp: number };
 
@@ -386,7 +390,8 @@ export function syncEngineerWeekOverDispatchStatus(
            coord_status = CASE WHEN coord_status != '待主管确认' THEN '待主管确认' ELSE coord_status END
        WHERE engineer_id = ? AND UPPER(TRIM(week_code)) = ?
          AND dispatch_status IN ('待确认', '已派工')
-         AND coord_status != '已确认放行'`
+         AND coord_status != '已确认放行'
+         AND project_id IN (SELECT id FROM projects WHERE status NOT IN ('已终止', '归档'))`
     ).run(engineerId, cleanWeek);
   } else {
     db.prepare(
@@ -394,7 +399,8 @@ export function syncEngineerWeekOverDispatchStatus(
        SET dispatch_status = '已派工',
            coord_status = CASE WHEN coord_status = '待主管确认' THEN '无需协调' ELSE coord_status END
        WHERE engineer_id = ? AND UPPER(TRIM(week_code)) = ?
-         AND dispatch_status = '超派工待协调'`
+         AND dispatch_status = '超派工待协调'
+         AND project_id IN (SELECT id FROM projects WHERE status NOT IN ('已终止', '归档'))`
     ).run(engineerId, cleanWeek);
   }
   return getEngineerWeeklyQuotaSummary(engineerId, cleanWeek);

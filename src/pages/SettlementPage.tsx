@@ -26,6 +26,8 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
   const [sortBy, setSortBy] = useState<'default' | 'profit' | 'utilization' | 'd3' | 'complaints'>('default');
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [dialogConfig, setDialogConfig] = useState<ActionDialogConfig | null>(null);
+  const [calcSubmitting, setCalcSubmitting] = useState(false);
+  const [lockSubmitting, setLockSubmitting] = useState(false);
 
   const sortedSettlements = useMemo(() => {
     const list = [...settlements];
@@ -48,21 +50,28 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
   const isAdmin = user.role === 'admin';
 
   const load = async () => {
-    const [sRes, aRes, dtRes] = await Promise.all([
-      apiFetch(`/api/settlements?monthCode=${monthCode}`),
-      apiFetch(`/api/attendance-snapshots?monthCode=${monthCode}`),
-      apiFetch(`/api/dingtalk/reconcile?monthCode=${monthCode}`),
-    ]);
-    setSettlements(sRes.settlements || []);
-    setSnapshots(aRes.snapshots || []);
-    setDingtalkAnomalyCount(Number(dtRes?.summary?.anomalyEngineerCount || 0));
+    try {
+      const [sRes, aRes, dtRes] = await Promise.all([
+        apiFetch(`/api/settlements?monthCode=${monthCode}`),
+        apiFetch(`/api/attendance-snapshots?monthCode=${monthCode}`),
+        apiFetch(`/api/dingtalk/reconcile?monthCode=${monthCode}`),
+      ]);
+      setSettlements(sRes.settlements || []);
+      setSnapshots(aRes.snapshots || []);
+      setDingtalkAnomalyCount(Number(dtRes?.summary?.anomalyEngineerCount || 0));
+    } catch (err: any) {
+      setToast({ type: 'err', text: err?.message || '加载考勤与月结数据失败' });
+    }
   };
 
   useEffect(() => {
+    if (!/^\d{4}-\d{2}$/.test(monthCode)) return;
     load();
   }, [monthCode]);
 
   const handleCalculate = async () => {
+    if (calcSubmitting) return;
+    setCalcSubmitting(true);
     setToast(null);
     try {
       const res = await apiFetch('/api/settlements/calculate', {
@@ -70,12 +79,18 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
         body: JSON.stringify({ monthCode }),
       });
       await load();
+      const skippedNote =
+        Number(res.skippedConfirmedCount || 0) > 0
+          ? `；已跳过保留 ${res.skippedConfirmedCount} 名已确认归档记录`
+          : '';
       setToast({
         type: 'ok',
-        text: `已完成 ${monthCode} 月度结算重算（共 ${res.count} 名工程师，严格按个人标准单价计价）`,
+        text: `已完成 ${monthCode} 月度结算重算（更新 ${res.count} 名工程师，严格按个人标准单价计价${skippedNote}）`,
       });
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '月度结算重算失败' });
+    } finally {
+      setCalcSubmitting(false);
     }
   };
 
@@ -151,20 +166,33 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
     e.target.value = '';
   };
 
-  const handleSettleLock = async () => {
-    try {
-      const res = await apiFetch('/api/attendance-snapshots/settle-month', {
-        method: 'POST',
-        body: JSON.stringify({ monthCode }),
-      });
-      await load();
-      setToast({
-        type: 'ok',
-        text: `已锁定 ${monthCode} 月度考勤快照（共 ${res.lockedCount} 条），后续普通导入不会覆盖`,
-      });
-    } catch (err: any) {
-      setToast({ type: 'err', text: err?.message || '锁定本月考勤快照失败' });
-    }
+  const handleSettleLock = () => {
+    if (lockSubmitting) return;
+    setDialogConfig({
+      title: `确认锁定 ${monthCode} 考勤快照？`,
+      description:
+        '锁定后将冻结该月全部工程师考勤快照与工时提报（非管理员不可再修改或重算），确定继续吗？',
+      confirmText: '确认锁定',
+      onConfirm: async () => {
+        setLockSubmitting(true);
+        try {
+          const res = await apiFetch('/api/attendance-snapshots/settle-month', {
+            method: 'POST',
+            body: JSON.stringify({ monthCode }),
+          });
+          await load();
+          setToast({
+            type: 'ok',
+            text: `已锁定 ${monthCode} 考勤快照（共 ${res.lockedCount ?? 0} 条），该月数据已冻结`,
+          });
+        } catch (err: any) {
+          setToast({ type: 'err', text: err?.message || '锁定本月快照失败' });
+          throw err;
+        } finally {
+          setLockSubmitting(false);
+        }
+      },
+    });
   };
 
   const handleUnlockRerun = (snap: any, mode: 'unlock' | 'new_version') => {
@@ -251,16 +279,17 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
           <input
             type="month"
             value={monthCode}
-            onChange={(e) => setMonthCode(e.target.value)}
+            onChange={(e) => setMonthCode(e.target.value || getCurrentMonthCode())}
             className="px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
           />
           {canCalculate && (
             <button
               onClick={handleCalculate}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-lg cursor-pointer"
+              disabled={calcSubmitting}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-sm font-medium rounded-lg cursor-pointer"
             >
               <Calculator className="w-4 h-4" />
-              重算本月盈亏
+              {calcSubmitting ? '计算中...' : '重算本月盈亏'}
             </button>
           )}
         </div>
@@ -335,6 +364,8 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
                   downloadCsv(
                     `/api/exports/settlements?monthCode=${monthCode}`,
                     `monthly_settlements_${monthCode}.csv`
+                  ).catch((err: any) =>
+                    setToast({ type: 'err', text: err?.message || '导出结算表失败' })
                   )
                 }
                 className="inline-flex items-center gap-1 px-3 py-1.5 text-xs bg-white hover:bg-slate-50 border border-slate-300 rounded-lg cursor-pointer"
@@ -350,6 +381,8 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
                       downloadCsv(
                         '/api/attendance-snapshots/template.csv',
                         'attendance_import_template.csv'
+                      ).catch((err: any) =>
+                        setToast({ type: 'err', text: err?.message || '下载导入模板失败' })
                       )
                     }
                     className="inline-flex items-center gap-1 px-3 py-1.5 text-xs bg-white hover:bg-slate-50 border border-slate-300 rounded-lg cursor-pointer"
@@ -369,10 +402,11 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
                   </label>
                   <button
                     onClick={handleSettleLock}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs bg-slate-800 hover:bg-slate-900 text-white rounded-lg cursor-pointer"
+                    disabled={lockSubmitting}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs bg-slate-800 hover:bg-slate-900 disabled:opacity-60 text-white rounded-lg cursor-pointer"
                   >
                     <Lock className="w-3.5 h-3.5" />
-                    锁定本月快照
+                    {lockSubmitting ? '锁定中...' : '锁定本月快照'}
                   </button>
                 </>
               )
@@ -480,12 +514,16 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
                   </td>
                   {canSettle && (
                     <td className="px-3 py-3 text-right">
-                      <button
-                        onClick={() => handleConfirmGrade(s)}
-                        className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded cursor-pointer"
-                      >
-                        {s.is_confirmed ? '调整' : '复核确认'}
-                      </button>
+                      {!(user.role === 'pm' && s.is_confirmed === 1) ? (
+                        <button
+                          onClick={() => handleConfirmGrade(s)}
+                          className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded cursor-pointer"
+                        >
+                          {s.is_confirmed ? '调整' : '复核确认'}
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-slate-400">已锁定</span>
+                      )}
                     </td>
                   )}
                 </tr>

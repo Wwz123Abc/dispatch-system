@@ -19,6 +19,25 @@ import {
   formatWeekCodeRange,
   getLocalDateStr,
 } from '../shared/domain';
+
+function getIsoWeekDays(wc: string): { date: string }[] {
+  const m = /^(\d{4})-W(\d{1,2})$/i.exec((wc || '').trim());
+  if (!m) return [];
+  const year = Number(m[1]);
+  const week = Number(m[2]);
+  if (week < 1 || week > 53) return [];
+  const jan4 = new Date(Date.UTC(year, 0, 4));
+  const dayOfWeek = jan4.getUTCDay() || 7;
+  const monday = new Date(jan4);
+  monday.setUTCDate(jan4.getUTCDate() - dayOfWeek + 1 + (week - 1) * 7);
+  const out: { date: string }[] = [];
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(monday);
+    d.setUTCDate(monday.getUTCDate() + i);
+    out.push({ date: d.toISOString().slice(0, 10) });
+  }
+  return out;
+}
 import { ActionDialog, type ActionDialogConfig } from '../components/ActionDialog';
 
 interface TimesheetsPageProps {
@@ -27,6 +46,10 @@ interface TimesheetsPageProps {
 
 export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
   const [weekCode, setWeekCode] = useState(getCurrentWeekCode);
+  const [submitting, setSubmitting] = useState(false);
+  const [batchSubmitting, setBatchSubmitting] = useState(false);
+  const [otSubmitting, setOtSubmitting] = useState(false);
+  const [reviewingId, setReviewingId] = useState<number | null>(null);
   const [timesheets, setTimesheets] = useState<any[]>([]);
   const [reportable, setReportable] = useState<any[]>([]);
   const [activeProjects, setActiveProjects] = useState<any[]>([]);
@@ -71,16 +94,36 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
   const canReview =
     user.role === 'admin' || user.role === 'pm' || user.role === 'dispatcher';
 
+  const isDispatcherProxyOther =
+    user.role === 'dispatcher' &&
+    Boolean(selectedEngId) &&
+    Number(selectedEngId) !== Number(user.engineerId || -1);
+  const isPmProxyOther =
+    user.role === 'pm' &&
+    Boolean(selectedEngId) &&
+    Number(selectedEngId) !== Number(user.engineerId || -1);
+  const allowedWorkCategories = isDispatcherProxyOther
+    ? WORK_CATEGORIES.filter((c) => c !== '项目有效工时')
+    : isPmProxyOther
+    ? (['项目有效工时'] as const)
+    : WORK_CATEGORIES;
+
   const [form, setForm] = useState({
     reportCycleType: '每日报工',
     workDate: getLocalDateStr(),
-    workCategory: '项目有效工时',
+    workCategory: user.role === 'dispatcher' ? '内部支持' : '项目有效工时',
     dispatchId: '',
     hours: 4,
     workContent: '',
     isOvertime: false,
     notes: '',
   });
+
+  useEffect(() => {
+    if (!(allowedWorkCategories as readonly string[]).includes(form.workCategory)) {
+      setForm((prev) => ({ ...prev, workCategory: allowedWorkCategories[0] || '内部支持' }));
+    }
+  }, [selectedEngId, isDispatcherProxyOther, isPmProxyOther]);
 
   const load = async () => {
     if (isReadOnlyHr) {
@@ -106,23 +149,42 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
         return prev;
       }
       const firstAvail =
-        repList.find((d: any) => d.remaining_reportable_hours > 0) || repList[0];
+        repList.find(
+          (d: any) => d.dispatch_status === '已派工' && d.remaining_reportable_hours > 0
+        ) ||
+        repList.find((d: any) => d.remaining_reportable_hours > 0) ||
+        repList[0];
       return { ...prev, dispatchId: firstAvail ? String(firstAvail.id) : '' };
     });
   };
 
   useEffect(() => {
     if (canReview) {
-      apiFetch('/api/engineers?scope=basic').then((r) => {
-        const list = r.engineers || [];
-        setEngineers(list);
-        if (!selectedEngId && list.length > 0) {
-          setSelectedEngId(String(list[0].id));
-        }
-      });
-      apiFetch('/api/projects').then((r) => {
-        setProjects(r.projects || []);
-      });
+      apiFetch('/api/engineers?scope=basic')
+        .then((r) => {
+          const list = r.engineers || [];
+          setEngineers(list);
+          if (!selectedEngId && list.length > 0) {
+            setSelectedEngId(String(list[0].id));
+          }
+        })
+        .catch((err: any) =>
+          setToast({ type: 'err', text: err?.message || '加载工程师列表失败' })
+        );
+      apiFetch('/api/projects')
+        .then((r) => {
+          const allProjs = (r.projects || []).filter(
+            (p: any) => !['暂停', '已终止', '归档'].includes(String(p.status || ''))
+          );
+          setProjects(
+            user.role === 'pm'
+              ? allProjs.filter((p: any) => Number(p.pm_user_id || 0) === Number(user.id))
+              : allProjs
+          );
+        })
+        .catch((err: any) =>
+          setToast({ type: 'err', text: err?.message || '加载项目列表失败' })
+        );
     }
   }, []);
 
@@ -132,31 +194,38 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
       setBatchRows([]);
       return;
     }
-    const res = await apiFetch(`/api/dispatches?projectId=${pid}&weekCode=${weekCode}`);
-    const list = (res.dispatches || []).filter(
-      (d: any) => d.dispatch_status === '已派工' && d.remaining_reportable_hours > 0
-    );
-    setBatchRows(
-      list.map((d: any) => ({
-        checked: true,
-        dispatchId: d.id,
-        dispatchCode: d.dispatch_code,
-        engineerId: d.engineer_id,
-        engineerName: d.engineer_name,
-        remainingHours: d.remaining_reportable_hours,
-        hours: Math.max(1, Math.min(8, Math.floor(Number(d.remaining_reportable_hours || 1)))),
-        workContent: `${d.stage_name || '项目'}本周推进交付`,
-      }))
-    );
+    try {
+      const res = await apiFetch(`/api/dispatches?projectId=${pid}&weekCode=${weekCode}`);
+      const list = (res.dispatches || []).filter(
+        (d: any) => d.dispatch_status === '已派工' && d.remaining_reportable_hours > 0
+      );
+      setBatchRows(
+        list.map((d: any) => ({
+          checked: true,
+          dispatchId: d.id,
+          dispatchCode: d.dispatch_code,
+          engineerId: d.engineer_id,
+          engineerName: d.engineer_name,
+          remainingHours: d.remaining_reportable_hours,
+          hours: Math.max(1, Math.min(8, Math.floor(Number(d.remaining_reportable_hours || 1)))),
+          workContent: `${d.stage_name || '项目'}本周推进交付`,
+        }))
+      );
+    } catch (err: any) {
+      setBatchRows([]);
+      setToast({ type: 'err', text: err?.message || '加载项目派工明细失败' });
+    }
   };
 
   const handleBatchSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (batchSubmitting) return;
     const selected = batchRows.filter((r) => r.checked && r.hours > 0);
     if (selected.length === 0) {
       setToast({ type: 'err', text: '请至少勾选一条有效工时明细' });
       return;
     }
+    setBatchSubmitting(true);
     try {
       const res = await apiFetch('/api/timesheets/batch-proxy', {
         method: 'POST',
@@ -180,15 +249,29 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
       });
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '批量代报失败' });
+    } finally {
+      setBatchSubmitting(false);
     }
   };
 
   useEffect(() => {
-    load();
+    if (!/^\d{4}-W\d{2}$/i.test(weekCode.trim())) return;
+    load().catch((err: any) => {
+      setToast({ type: 'err', text: err?.message || '加载报工数据失败' });
+    });
+    const days = getIsoWeekDays(weekCode);
+    if (days.length > 0 && !days.some((d) => d.date === batchWorkDate)) {
+      setBatchWorkDate(days[0].date);
+    }
+    if (showBatchModal && batchProjectId) {
+      void loadBatchDispatches(batchProjectId);
+    }
   }, [weekCode, selectedEngId]);
 
   const handleSubmitTimesheet = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting || exceeds24hCap) return;
+    setSubmitting(true);
     setToast(null);
     try {
       const res = await apiFetch('/api/timesheets', {
@@ -216,14 +299,18 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
       });
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '报工提交失败' });
+    } finally {
+      setSubmitting(false);
     }
   };
 
   const handleSubmitOvertime = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (otSubmitting) return;
     setToast(null);
     const targetEngId = user.role === 'engineer' ? user.engineerId : Number(selectedEngId);
     if (!targetEngId) return;
+    setOtSubmitting(true);
     try {
       await apiFetch('/api/weekly-quotas', {
         method: 'PUT',
@@ -246,6 +333,8 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
       });
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '加班申请提交失败' });
+    } finally {
+      setOtSubmitting(false);
     }
   };
 
@@ -319,11 +408,14 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
             setToast({ type: 'ok', text: `报工单已更新为：${res.status || '驳回'}` });
           } catch (err: any) {
             setToast({ type: 'err', text: err?.message || '审批失败' });
+            throw err;
           }
         },
       });
       return;
     }
+    if (reviewingId === id) return;
+    setReviewingId(id);
     try {
       const res = await apiFetch(`/api/timesheets/${id}/review`, {
         method: 'POST',
@@ -333,6 +425,8 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
       setToast({ type: 'ok', text: `报工单已更新为：${res.status || decision}` });
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '审批失败' });
+    } finally {
+      setReviewingId(null);
     }
   };
 
@@ -362,6 +456,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
           setToast({ type: 'ok', text: `已更正为 ${vals.hours}h 并记入审计日志` });
         } catch (err: any) {
           setToast({ type: 'err', text: err?.message || '更正失败' });
+          throw err;
         }
       },
     });
@@ -380,6 +475,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
           setToast({ type: 'ok', text: `报工单 ${ts.timesheet_code} 已撤回` });
         } catch (err: any) {
           setToast({ type: 'err', text: err?.message || '撤回失败' });
+          throw err;
         }
       },
     });
@@ -428,18 +524,25 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
           )}
           {canReview && engineers.length > 0 && (
             <>
-              <button
-                onClick={() => {
-                  setShowBatchModal(true);
-                  if (projects.length > 0 && !batchProjectId) {
-                    loadBatchDispatches(String(projects[0].id));
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-lg cursor-pointer"
-              >
-                <Users className="w-4 h-4" />
-                项目内批量代报
-              </button>
+              {(user.role === 'admin' || user.role === 'pm') && (
+                <button
+                  onClick={() => {
+                    const days = getIsoWeekDays(weekCode);
+                    if (days.length > 0 && !days.some((d) => d.date === batchWorkDate)) {
+                      setBatchWorkDate(days[0].date);
+                    }
+                    setShowBatchModal(true);
+                    const targetPid = batchProjectId || (projects[0] ? String(projects[0].id) : '');
+                    if (targetPid) {
+                      void loadBatchDispatches(targetPid);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-lg cursor-pointer"
+                >
+                  <Users className="w-4 h-4" />
+                  项目内批量代报
+                </button>
+              )}
               <select
                 value={selectedEngId}
                 onChange={(e) => setSelectedEngId(e.target.value)}
@@ -469,7 +572,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
 
       {toast && (
         <div
-          className={`flex items-center justify-between p-3.5 rounded-xl border text-sm ${
+          className={`fixed top-4 right-4 z-[60] max-w-md shadow-lg flex items-center justify-between gap-3 p-3.5 rounded-xl border text-sm ${
             toast.type === 'err'
               ? 'bg-rose-50 border-rose-200 text-rose-700'
               : 'bg-emerald-50 border-emerald-200 text-emerald-800'
@@ -574,7 +677,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                 onChange={(e) => setForm({ ...form, workCategory: e.target.value })}
                 className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white"
               >
-                {WORK_CATEGORIES.map((c) => (
+                {allowedWorkCategories.map((c) => (
                   <option key={c} value={c}>{c}</option>
                 ))}
               </select>
@@ -595,6 +698,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                   {reportable.map((d) => (
                     <option key={d.id} value={d.id}>
                       [{d.week_code}] {d.project_name} · 剩 {d.remaining_reportable_hours}h/{d.dispatch_hours}h
+                      {d.dispatch_status && d.dispatch_status !== '已派工' ? `（${d.dispatch_status}）` : ''}
                     </option>
                   ))}
                 </select>
@@ -686,9 +790,14 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
 
             <button
               type="submit"
-              className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg cursor-pointer"
+              disabled={submitting || exceeds24hCap}
+              className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-medium rounded-lg cursor-pointer"
             >
-              {previewTriggers.length === 0 ? '提交报工（免审直通）' : '提交多报 / 加班申请'}
+              {submitting
+                ? '提交中...'
+                : previewTriggers.length === 0
+                ? '提交报工（免审直通）'
+                : '提交多报 / 加班申请'}
             </button>
           </form>
         </div>
@@ -741,7 +850,14 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                         {d.dispatch_status}
                       </span>
                     </div>
-                    <div className="text-sm font-medium text-slate-900 mt-1">{d.project_name}</div>
+                    <div className="text-sm font-medium text-slate-900 mt-1 flex items-center gap-1.5 flex-wrap">
+                      {Number(d.is_presales || 0) === 1 && (
+                        <span className="px-1.5 py-0.5 rounded bg-violet-100 text-violet-700 text-[10px] font-semibold">
+                          售前
+                        </span>
+                      )}
+                      <span>{d.project_name}</span>
+                    </div>
                     <div className="text-xs text-slate-500 mt-0.5">{d.stage_name}</div>
                     <div className="flex items-center justify-between text-xs mt-2 pt-2 border-t border-slate-200/70 tabular-nums">
                       <span className="text-slate-500">
@@ -968,8 +1084,13 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                 </div>
 
                 <div className="bg-slate-50 rounded-lg p-2.5 space-y-1 border border-slate-100">
-                  <div className="font-medium text-slate-800">
-                    {t.project_name || '非项目工时'} ·{' '}
+                  <div className="font-medium text-slate-800 flex items-center gap-1.5 flex-wrap">
+                    {Number(t.is_presales || 0) === 1 && (
+                      <span className="px-1.5 py-0.5 rounded bg-violet-100 text-violet-700 text-[10px] font-semibold">
+                        售前
+                      </span>
+                    )}
+                    <span>{t.project_name || '非项目工时'} · </span>
                     <span className="text-slate-500 font-normal">{t.work_category}</span>
                   </div>
                   {!t.project_id && t.week_non_project_reserved !== undefined && (
@@ -1015,10 +1136,11 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                     {canReview && (t.status === '待审' || t.status === '驳回') && canApproveRow && (
                       <button
                         type="button"
+                        disabled={reviewingId === t.id}
                         onClick={() => handleReview(t.id, '通过')}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-medium cursor-pointer"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-lg text-xs font-medium cursor-pointer"
                       >
-                        <CheckCircle2 className="w-3.5 h-3.5" /> 通过
+                        <CheckCircle2 className="w-3.5 h-3.5" /> {reviewingId === t.id ? '处理中' : '通过'}
                       </button>
                     )}
                     {canReview && t.status === '待审' && canApproveRow && (
@@ -1084,8 +1206,13 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                     {t.engineer_name}
                   </td>
                   <td className="px-3 py-2.5">
-                    <div className="font-medium text-slate-800">
-                      {t.project_name || '非项目工时'}
+                    <div className="font-medium text-slate-800 flex items-center gap-1.5 flex-wrap">
+                      {Number(t.is_presales || 0) === 1 && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 font-semibold">
+                          售前
+                        </span>
+                      )}
+                      <span>{t.project_name || '非项目工时'}</span>
                     </div>
                     <div className="text-slate-500">{t.work_category}</div>
                     {!t.project_id && t.week_non_project_reserved !== undefined && (
@@ -1150,10 +1277,11 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                         )}
                         {(t.status === '待审' || t.status === '驳回') && canApproveRow && (
                           <button
+                            disabled={reviewingId === t.id}
                             onClick={() => handleReview(t.id, '通过')}
-                            className="inline-flex items-center gap-0.5 px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded cursor-pointer"
+                            className="inline-flex items-center gap-0.5 px-2 py-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded cursor-pointer"
                           >
-                            <CheckCircle2 className="w-3 h-3" /> 通过
+                            <CheckCircle2 className="w-3 h-3" /> {reviewingId === t.id ? '处理中' : '通过'}
                           </button>
                         )}
                         {t.status === '待审' && canApproveRow && (
@@ -1243,6 +1371,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                     <option value="">请选择项目...</option>
                     {projects.map((p) => (
                       <option key={p.id} value={p.id}>
+                        {Number(p.is_presales || 0) === 1 ? '[售前] ' : ''}
                         {p.name} ({p.team_code})
                       </option>
                     ))}
@@ -1339,9 +1468,10 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg cursor-pointer"
+                  disabled={batchSubmitting}
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-medium rounded-lg cursor-pointer"
                 >
-                  批量提交并直接通过（免审批）
+                  {batchSubmitting ? '提交中...' : '批量提交并直接通过（免审批）'}
                 </button>
               </div>
             </form>
@@ -1392,6 +1522,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                     <option value="">请选择在组项目...</option>
                     {activeProjects.map((p) => (
                       <option key={p.id} value={p.id}>
+                        {Number(p.is_presales || 0) === 1 ? '[售前] ' : ''}
                         {p.name} ({p.pm_name || 'PM'})
                       </option>
                     ))}
@@ -1434,6 +1565,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                     <option value="">请选择在组项目...</option>
                     {activeProjects.map((p) => (
                       <option key={p.id} value={p.id}>
+                        {Number(p.is_presales || 0) === 1 ? '[售前] ' : ''}
                         {p.name} ({p.pm_name || 'PM'})
                       </option>
                     ))}
@@ -1461,9 +1593,10 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-amber-500 hover:bg-amber-600 text-white font-medium rounded-lg cursor-pointer"
+                  disabled={otSubmitting}
+                  className="px-4 py-2 bg-amber-500 hover:bg-amber-600 disabled:opacity-60 text-white font-medium rounded-lg cursor-pointer"
                 >
-                  提交加班申请
+                  {otSubmitting ? '提交中...' : '提交加班申请'}
                 </button>
               </div>
             </form>

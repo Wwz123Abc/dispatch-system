@@ -15,6 +15,10 @@ data/
 *.pem
 *.key
 *.crt
+*.csr
+*.pfx
+*.p12
+*_nginx.zip
 
 # Python cache & OS files
 **/__pycache__/
@@ -25,6 +29,7 @@ Thumbs.db
 # Regeneratable binary manual exports (use scripts/export_docs_to_docx.py)
 docs/word/
 docs/操作手册.zip
+/*.docx
 
 # Internal server ops details (SSH user, co-hosted domain & port map)
 docs/08-正式上线切换与灾备恢复操作指南.md

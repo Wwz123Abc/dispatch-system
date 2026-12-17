@@ -53,6 +53,9 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
     accountPassword: '',
   });
 
+  const [submitting, setSubmitting] = useState(false);
+  const [pageErr, setPageErr] = useState('');
+
   const canCreate = user.role !== 'engineer';
   const canEdit = user.role === 'admin' || user.role === 'dispatcher' || user.role === 'hr';
   const [benchmarkMap, setBenchmarkMap] = useState<Record<string, number>>({
@@ -89,6 +92,8 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
         const dRes = await apiFetch(`/api/engineers/${user.engineerId}/dossier`);
         setDossier(dRes);
       }
+    } catch (err: any) {
+      setPageErr(err?.message || '加载工程师档案失败');
     } finally {
       setLoading(false);
     }
@@ -148,6 +153,8 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
+    setSubmitting(true);
     setErrMsg('');
     try {
       if (editing) {
@@ -165,12 +172,19 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
       await load();
     } catch (err: any) {
       setErrMsg(err?.message || '保存失败');
+    } finally {
+      setSubmitting(false);
     }
   };
 
   const openDossier = async (id: number) => {
-    const res = await apiFetch(`/api/engineers/${id}/dossier`);
-    setDossier(res);
+    setPageErr('');
+    try {
+      const res = await apiFetch(`/api/engineers/${id}/dossier`);
+      setDossier(res);
+    } catch (err: any) {
+      setPageErr(err?.message || '加载工程师能力档案失败');
+    }
   };
 
   const filtered = engineers.filter((e) => {
@@ -211,7 +225,9 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
           <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={() =>
-                downloadCsv('/api/engineers/import-template', 'engineers_import_template.csv')
+                downloadCsv('/api/engineers/import-template', 'engineers_import_template.csv').catch(
+                  (err: any) => setPageErr(err?.message || '下载导入模板失败')
+                )
               }
               className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-medium rounded-lg cursor-pointer"
             >
@@ -240,6 +256,15 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
           </div>
         )}
       </div>
+
+      {pageErr && (
+        <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs">
+          <span>{pageErr}</span>
+          <button type="button" onClick={() => setPageErr('')} className="underline cursor-pointer shrink-0">
+            关闭
+          </button>
+        </div>
+      )}
 
       {user.role === 'engineer' ? (
         loading || !dossier ? (
@@ -297,13 +322,17 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                 <div className="bg-slate-50 p-3 rounded-lg border border-slate-200">
                   <div className="text-[11px] text-slate-500">近3月盈亏</div>
                   <div className="text-base font-bold text-indigo-600 mt-0.5 tabular-nums">
-                    {fmtMoney(dossier.engineer.recentThreeMonthProfit)}
+                    {dossier.engineer.recentThreeMonthProfit === undefined
+                      ? '—'
+                      : fmtMoney(dossier.engineer.recentThreeMonthProfit)}
                   </div>
                 </div>
                 <div className="bg-slate-50 p-3 rounded-lg border border-slate-200">
                   <div className="text-[11px] text-slate-500">DCN 质量成本</div>
                   <div className="text-base font-bold text-rose-600 mt-0.5 tabular-nums">
-                    {fmtMoney(dossier.engineer.dcnTotalCost)}
+                    {dossier.engineer.dcnTotalCost === undefined
+                      ? '—'
+                      : fmtMoney(dossier.engineer.dcnTotalCost)}
                   </div>
                 </div>
               </div>
@@ -561,16 +590,24 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                     )}
                   </td>
                   <td className="px-4 py-3 tabular-nums">
-                    <div
-                      className={`font-semibold ${
-                        e.recentThreeMonthProfit >= 0 ? 'text-emerald-600' : 'text-rose-600'
-                      }`}
-                    >
-                      {fmtMoney(e.recentThreeMonthProfit)}
-                    </div>
-                    <div className="text-xs text-slate-500">
-                      利用率 {fmtPct(e.avgUtilization)}
-                    </div>
+                    {e.recentThreeMonthProfit === undefined && e.avgUtilization === undefined ? (
+                      <div className="text-xs text-slate-400">权限已脱敏</div>
+                    ) : (
+                      <>
+                        <div
+                          className={`font-semibold ${
+                            (e.recentThreeMonthProfit ?? 0) >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                          }`}
+                        >
+                          {e.recentThreeMonthProfit === undefined
+                            ? '—'
+                            : fmtMoney(e.recentThreeMonthProfit)}
+                        </div>
+                        <div className="text-xs text-slate-500">
+                          利用率 {e.avgUtilization === undefined ? '—' : fmtPct(e.avgUtilization)}
+                        </div>
+                      </>
+                    )}
                   </td>
                   <td className="px-4 py-3 text-xs text-slate-600">
                     <div>
@@ -901,9 +938,10 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 text-sm font-medium bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg cursor-pointer"
+                  disabled={submitting}
+                  className="px-4 py-2 text-sm font-medium bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-lg cursor-pointer"
                 >
-                  保存档案
+                  {submitting ? '保存中...' : '保存档案'}
                 </button>
               </div>
             </form>
@@ -956,13 +994,17 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
               <div className="bg-slate-50 p-3 rounded-lg border border-slate-200">
                 <div className="text-[11px] text-slate-500">近3月盈亏</div>
                 <div className="text-base font-bold text-indigo-600 mt-0.5">
-                  {fmtMoney(dossier.engineer.recentThreeMonthProfit)}
+                  {dossier.engineer.recentThreeMonthProfit === undefined
+                    ? '—'
+                    : fmtMoney(dossier.engineer.recentThreeMonthProfit)}
                 </div>
               </div>
               <div className="bg-slate-50 p-3 rounded-lg border border-slate-200">
                 <div className="text-[11px] text-slate-500">DCN 质量成本</div>
                 <div className="text-base font-bold text-rose-600 mt-0.5">
-                  {fmtMoney(dossier.engineer.dcnTotalCost)}
+                  {dossier.engineer.dcnTotalCost === undefined
+                    ? '—'
+                    : fmtMoney(dossier.engineer.dcnTotalCost)}
                 </div>
               </div>
             </div>

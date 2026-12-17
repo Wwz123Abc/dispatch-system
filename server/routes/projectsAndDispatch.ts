@@ -15,12 +15,21 @@ import {
   ensureWeeklyQuotaRow,
 } from '../helpers.js';
 import {
+  buildDefaultStageAllocations,
   calcStandardRate,
   DEFAULT_LEVEL_CONFIG,
   EXP_LEVEL_ORDER,
+  FUTURE_SUPPLY_CHANGE_TYPES,
   getDefaultStandardRate,
+  getRoleSeries,
+  isDefaultKeyRole,
+  JOB_ROLES,
+  PROJECT_CYCLE_TAGS,
+  PROJECT_IMPORTANCE_TAGS,
   STAGE_CHAINS,
+  STAGE_DISTRIBUTION_CURVES,
   TEMPLATE_SUMMARY,
+  getCurrentMonthCode,
   getCurrentWeekCode,
   getLocalDateStr,
   getLocalDateTimeStr,
@@ -30,6 +39,12 @@ import {
   type TemplateCategory,
 } from '../../src/shared/domain.js';
 import { buildMasterResourcePlan, buildAnnualDemandActualTrend } from '../masterPlan.js';
+import { buildDemandSupplyPlan, resolveProjectStageWindows } from '../masterPlanDemand.js';
+import {
+  applyMasterPlanAdjustments,
+  generateBalanceAdvice,
+  simulateMasterPlan,
+} from '../masterPlanBalance.js';
 import {
   notifyBorrowReviewed,
   notifyBorrowSubmitted,
@@ -43,7 +58,7 @@ function assertCanManageProject(
   proj: Record<string, any>,
   res: Response
 ): boolean {
-  if (user.role === 'pm' && proj.pm_user_id && Number(proj.pm_user_id) !== user.userId) {
+  if (user.role === 'pm' && Number(proj.pm_user_id || 0) !== user.userId) {
     res.status(403).json({ error: '权限不足：项目经理仅可操作本人负责的项目' });
     return false;
   }
@@ -145,10 +160,13 @@ function mapStageToProjectCategory(
   return chain[0] || stageName;
 }
 
-function syncProjectStageDemandHours(projectId: number): void {
+function syncProjectStageDemandHours(
+  projectId: number,
+  options?: { clearedStageName?: string }
+): void {
   const proj = db
-    .prepare(`SELECT project_category FROM projects WHERE id = ?`)
-    .get(projectId) as { project_category: ProjectCategory } | undefined;
+    .prepare(`SELECT project_category, budget_hours FROM projects WHERE id = ?`)
+    .get(projectId) as { project_category: ProjectCategory; budget_hours: number } | undefined;
   if (!proj) return;
 
   const benchRows = db
@@ -166,6 +184,9 @@ function syncProjectStageDemandHours(projectId: number): void {
        WHERE project_id = ? AND stage_name != ''`
     )
     .all(projectId) as { stage_name: string; exp_level: string; demand_hours: number }[];
+
+  // 若项目已无任何需求行，保留既有手工填报的阶段预算，避免误清零
+  if (demandRows.length === 0) return;
 
   let fullCycleHours = 0;
   let fullCycleCost = 0;
@@ -189,7 +210,7 @@ function syncProjectStageDemandHours(projectId: number): void {
 
   const stageRows = db
     .prepare(
-      `SELECT id, stage_name, hours_ratio, cost_ratio
+      `SELECT id, stage_name, hours_ratio, cost_ratio, planned_hours, planned_cost, manual_hours_locked
        FROM project_stages
        WHERE project_id = ?
        ORDER BY stage_order ASC`
@@ -199,6 +220,9 @@ function syncProjectStageDemandHours(projectId: number): void {
     stage_name: string;
     hours_ratio: number;
     cost_ratio: number;
+    planned_hours: number;
+    planned_cost: number;
+    manual_hours_locked: number;
   }[];
 
   if (stageRows.length === 0) return;
@@ -217,16 +241,46 @@ function syncProjectStageDemandHours(projectId: number): void {
       const denomCost = sumCostRatio > 0 ? sumCostRatio : sumHoursRatio;
       const allocatedH = (fullCycleHours * hr) / sumHoursRatio;
       const allocatedC = (fullCycleCost * cr) / denomCost;
-      const finalH = Math.round((allocatedH + (stageExplicitHours.get(st.stage_name) || 0)) * 10) / 10;
-      const finalC = Math.round(allocatedC + (stageExplicitCost.get(st.stage_name) || 0));
+      const explicitH = stageExplicitHours.get(st.stage_name) || 0;
+      const explicitC = stageExplicitCost.get(st.stage_name) || 0;
+      const existingH = Number(st.planned_hours || 0);
+      const existingC = Number(st.planned_cost || 0);
+      const finalH = Math.round((allocatedH + explicitH) * 10) / 10;
+      const finalC = Math.round(allocatedC + explicitC);
+
+      if (Number(st.manual_hours_locked || 0) === 1) {
+        if (explicitH > existingH) {
+          updStmt.run(Math.round(explicitH * 10) / 10, Math.round(Math.max(existingC, explicitC)), st.id);
+        }
+        return;
+      }
+      if (hr === 0 && existingH > 0 && finalH === 0 && st.stage_name !== options?.clearedStageName) {
+        return;
+      }
       updStmt.run(finalH, finalC, st.id);
     });
   } else {
+    const firstUnlockedIdx = stageRows.findIndex((st) => Number(st.manual_hours_locked || 0) !== 1);
     stageRows.forEach((st, idx) => {
-      const baseH = idx === 0 ? fullCycleHours : 0;
-      const baseC = idx === 0 ? fullCycleCost : 0;
-      const finalH = Math.round((baseH + (stageExplicitHours.get(st.stage_name) || 0)) * 10) / 10;
-      const finalC = Math.round(baseC + (stageExplicitCost.get(st.stage_name) || 0));
+      const explicitH = stageExplicitHours.get(st.stage_name) || 0;
+      const explicitC = stageExplicitCost.get(st.stage_name) || 0;
+      const existingH = Number(st.planned_hours || 0);
+      const existingC = Number(st.planned_cost || 0);
+
+      if (Number(st.manual_hours_locked || 0) === 1) {
+        if (explicitH > existingH) {
+          updStmt.run(Math.round(explicitH * 10) / 10, Math.round(Math.max(existingC, explicitC)), st.id);
+        }
+        return;
+      }
+
+      const baseH = idx === firstUnlockedIdx ? fullCycleHours : 0;
+      const baseC = idx === firstUnlockedIdx ? fullCycleCost : 0;
+      const finalH = Math.round((baseH + explicitH) * 10) / 10;
+      const finalC = Math.round(baseC + explicitC);
+      if (existingH > 0 && finalH === 0 && st.stage_name !== options?.clearedStageName) {
+        return;
+      }
       updStmt.run(finalH, finalC, st.id);
     });
   }
@@ -252,18 +306,22 @@ function enrichProjectRow(p: Record<string, any>) {
 
   const dispAgg = db
     .prepare(
-      `SELECT COALESCE(SUM(dispatch_hours), 0) as disp_hours,
-              COALESCE(SUM(dispatch_hours * unit_rate * overtime_multiplier), 0) as disp_cost
-       FROM dispatches WHERE project_id = ? AND dispatch_status != '已撤销'`
+      `SELECT COALESCE(SUM(d.dispatch_hours), 0) as disp_hours,
+              COALESCE(SUM(d.dispatch_hours * (d.unit_rate / COALESCE(NULLIF(lb.target_utilization, 0), 1)) * d.overtime_multiplier), 0) as disp_cost
+       FROM dispatches d
+       JOIN engineers e ON e.id = d.engineer_id
+       LEFT JOIN level_benchmarks lb ON lb.exp_level = e.exp_level
+       WHERE d.project_id = ? AND d.dispatch_status != '已撤销'`
     )
     .get(p.id) as { disp_hours: number; disp_cost: number };
 
   const repAgg = db
     .prepare(
       `SELECT COALESCE(SUM(t.hours), 0) as rep_hours,
-              COALESCE(SUM(t.hours * e.standard_rate), 0) as rep_cost
+              COALESCE(SUM(t.hours * (e.standard_rate / COALESCE(NULLIF(lb.target_utilization, 0), 1))), 0) as rep_cost
        FROM timesheets t
        JOIN engineers e ON e.id = t.engineer_id
+       LEFT JOIN level_benchmarks lb ON lb.exp_level = e.exp_level
        WHERE t.project_id = ? AND t.work_category = '项目有效工时' AND t.status = '通过'`
     )
     .get(p.id) as { rep_hours: number; rep_cost: number };
@@ -292,12 +350,13 @@ function enrichProjectRow(p: Record<string, any>) {
   const budgetHours = Number(p.budget_hours || 0);
   const hourVariance = Number((actualHours - budgetHours).toFixed(2));
   const today = getLocalDateStr();
+  const isPresalesProj = Number(p.is_presales || 0) === 1;
   const isD3Overdue =
-    p.status === '进行中' && !p.actual_accept_date && p.plan_d3_date < today;
+    !isPresalesProj && p.status === '进行中' && !p.actual_accept_date && p.plan_d3_date < today;
 
-  // F18: 项目交付周期偏差（实际验收日 - 计划D3日，单位天；未验收且超期按今日计算）
+  // F18: 项目交付周期偏差（实际验收日 - 计划D3日，单位天；未验收且超期按今日计算；售前项目不计 D3 偏差）
   let deliveryCycleDeviationDays: number | null = null;
-  if (p.plan_d3_date) {
+  if (!isPresalesProj && p.plan_d3_date) {
     if (p.actual_accept_date) {
       deliveryCycleDeviationDays = Math.round(
         (new Date(`${p.actual_accept_date}T00:00:00Z`).getTime() -
@@ -416,6 +475,73 @@ function getProjectPendingTimesheetGuardError(projectId: number): string | null 
   return `该项目尚有 ${pendingRows.length} 条待审报工（合计 ${totalH}h，涉及：${names.join('、')}${uniqueNames.length > 5 ? ' 等' : ''}），请先完成审批或驳回后再执行归档`;
 }
 
+function closeProjectResourcesOnArchiveInTx(
+  projectId: number,
+  today: string
+): { engineerId: number; weekCode: string }[] {
+  const allNonRevokedDisps = db
+    .prepare(
+      `SELECT id, engineer_id, week_code, dispatch_status FROM dispatches
+       WHERE project_id = ? AND dispatch_status != '已撤销'`
+    )
+    .all(projectId) as { id: number; engineer_id: number; week_code: string; dispatch_status: string }[];
+  const affectedPairs = new Map<string, { engineerId: number; weekCode: string }>();
+  for (const d of allNonRevokedDisps) {
+    if (['待确认', '已派工', '超派工待协调'].includes(d.dispatch_status)) {
+      const repAgg = db
+        .prepare(
+          `SELECT COALESCE(SUM(hours), 0) as total_h
+           FROM timesheets
+           WHERE dispatch_id = ? AND work_category = '项目有效工时' AND status = '通过'`
+        )
+        .get(d.id) as { total_h: number };
+      if (Number(repAgg?.total_h || 0) > 0) {
+        db.prepare(
+          `UPDATE dispatches
+           SET dispatch_status = '已完成',
+               coord_note = CASE WHEN coord_note != '' THEN coord_note || '；项目归档自动结清' ELSE '项目归档自动结清' END
+           WHERE id = ?`
+        ).run(d.id);
+      } else {
+        db.prepare(
+          `UPDATE dispatches
+           SET dispatch_status = '已撤销',
+               coord_note = '项目归档自动撤销'
+           WHERE id = ?`
+        ).run(d.id);
+      }
+    }
+    const normWeek = normalizeWeekCode(d.week_code);
+    const pairKey = `${d.engineer_id}::${normWeek}`;
+    if (!affectedPairs.has(pairKey)) {
+      affectedPairs.set(pairKey, {
+        engineerId: Number(d.engineer_id),
+        weekCode: normWeek,
+      });
+    }
+  }
+  db.prepare(
+    `UPDATE project_members
+     SET member_status = '已退出', exit_date = ?, change_reason = '项目归档自动退出'
+     WHERE project_id = ? AND member_status = '在组'`
+  ).run(today, projectId);
+  db.prepare(
+    `UPDATE project_claims SET status = '已拒绝' WHERE project_id = ? AND status = '待确认'`
+  ).run(projectId);
+  db.prepare(
+    `UPDATE borrow_requests SET status = '驳回', approval_comment = '项目归档自动驳回'
+     WHERE to_project_id = ? AND status = '待批'`
+  ).run(projectId);
+  db.prepare(
+    `UPDATE borrow_requests
+     SET status = '已归还',
+         actual_return_date = ?,
+         approval_comment = CASE WHEN approval_comment != '' THEN approval_comment || '；项目归档自动归还' ELSE '项目归档自动归还' END
+     WHERE to_project_id = ? AND status = '通过'`
+  ).run(today, projectId);
+  return Array.from(affectedPairs.values());
+}
+
 // ==================== 1. 项目主单与立项建组 ====================
 projectsAndDispatchRouter.get('/projects', requireAuth, (req, res) => {
   const user = req.user!;
@@ -513,6 +639,14 @@ function buildProjectStaffingComparison(
 
   const enrichedMembers = members.map((m) => {
     if (m.member_status !== '在组') {
+      if (hideFinancials) {
+        const { standard_rate: _sr, ...safeExited } = m;
+        return {
+          ...safeExited,
+          match_status: '已退出',
+          match_detail: '',
+        };
+      }
       return {
         ...m,
         match_status: '已退出',
@@ -741,9 +875,9 @@ projectsAndDispatchRouter.get('/projects/:id', requireAuth, (req, res) => {
     .prepare(
       `SELECT ps.*,
               COALESCE((SELECT SUM(d.dispatch_hours) FROM dispatches d WHERE d.project_id = ps.project_id AND d.stage_name = ps.stage_name AND d.dispatch_status != '已撤销'), 0) as dispatched_hours,
-              COALESCE((SELECT SUM(d.dispatch_hours * d.unit_rate * d.overtime_multiplier) FROM dispatches d WHERE d.project_id = ps.project_id AND d.stage_name = ps.stage_name AND d.dispatch_status != '已撤销'), 0) as dispatched_cost,
+              COALESCE((SELECT SUM(d.dispatch_hours * (d.unit_rate / COALESCE(NULLIF(lb.target_utilization, 0), 1)) * d.overtime_multiplier) FROM dispatches d JOIN engineers e ON e.id = d.engineer_id LEFT JOIN level_benchmarks lb ON lb.exp_level = e.exp_level WHERE d.project_id = ps.project_id AND d.stage_name = ps.stage_name AND d.dispatch_status != '已撤销'), 0) as dispatched_cost,
               COALESCE((SELECT SUM(t.hours) FROM timesheets t WHERE t.project_id = ps.project_id AND t.stage_name = ps.stage_name AND t.work_category = '项目有效工时' AND t.status = '通过'), 0) as reported_hours,
-              COALESCE((SELECT SUM(t.hours * e.standard_rate) FROM timesheets t JOIN engineers e ON e.id = t.engineer_id WHERE t.project_id = ps.project_id AND t.stage_name = ps.stage_name AND t.work_category = '项目有效工时' AND t.status = '通过'), 0) as reported_cost
+              COALESCE((SELECT SUM(t.hours * (e.standard_rate / COALESCE(NULLIF(lb.target_utilization, 0), 1))) FROM timesheets t JOIN engineers e ON e.id = t.engineer_id LEFT JOIN level_benchmarks lb ON lb.exp_level = e.exp_level WHERE t.project_id = ps.project_id AND t.stage_name = ps.stage_name AND t.work_category = '项目有效工时' AND t.status = '通过'), 0) as reported_cost
        FROM project_stages ps
        WHERE ps.project_id = ?
        ORDER BY ps.stage_order ASC`
@@ -840,7 +974,8 @@ projectsAndDispatchRouter.get('/projects/:id', requireAuth, (req, res) => {
 
 function applyTemplateToProjectInternal(
   projectId: number,
-  templateCategory: string
+  templateCategory: string,
+  skipStageSync: boolean = false
 ): { insertedCount: number; totalHours: number } {
   const proj = db
     .prepare(`SELECT project_category FROM projects WHERE id = ?`)
@@ -853,8 +988,8 @@ function applyTemplateToProjectInternal(
 
   const insertDemand = db.prepare(
     `INSERT INTO project_role_demands
-      (project_id, stage_name, job_role, exp_level, demand_headcount, demand_hours, fulfill_status)
-     VALUES (?, ?, ?, ?, ?, ?, '待到位')`
+      (project_id, stage_name, job_role, exp_level, demand_headcount, demand_hours, series, is_key_role, fulfill_status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, '待到位')`
   );
 
   let totalHours = 0;
@@ -864,20 +999,97 @@ function applyTemplateToProjectInternal(
       row.stage_name === '全周期'
         ? '全周期'
         : mapStageToProjectCategory(row.stage_name, targetCategory, projectId);
+    const normLvl = normalizeExpLevel(row.exp_level) || String(row.exp_level || '工程师');
     insertDemand.run(
       projectId,
       mappedStage,
       row.job_role,
-      row.exp_level,
+      normLvl,
       row.standard_headcount,
-      row.standard_hours
+      row.standard_hours,
+      getRoleSeries(row.job_role),
+      isDefaultKeyRole(row.job_role, normLvl) ? 1 : 0
     );
     totalHours += Number(row.standard_hours || 0);
   }
 
-  syncProjectStageDemandHours(projectId);
+  if (!skipStageSync) {
+    syncProjectStageDemandHours(projectId);
+  }
 
   return { insertedCount: tplRows.length, totalHours };
+}
+
+type ParsedStageAllocations = {
+  isDirectStageMode: boolean;
+  allocMap: Map<string, { hoursRatio: number; costRatio: number; plannedHours: number; plannedCost: number }>;
+};
+
+function parseStageAllocationsInput(
+  stageAllocations: any,
+  res: any
+): ParsedStageAllocations | null {
+  const hasStageAllocations = Array.isArray(stageAllocations) && stageAllocations.length > 0;
+  const isDirectStageMode =
+    hasStageAllocations &&
+    stageAllocations.some((a: any) => a?.plannedHours !== undefined || a?.plannedCost !== undefined);
+  const allocMap = new Map<
+    string,
+    { hoursRatio: number; costRatio: number; plannedHours: number; plannedCost: number }
+  >();
+  if (!hasStageAllocations) return { isDirectStageMode: false, allocMap };
+
+  if (isDirectStageMode) {
+    let totalPlannedH = 0;
+    let totalPlannedC = 0;
+    const rawEntries: { stageName: string; plannedHours: number; plannedCost: number }[] = [];
+    for (const a of stageAllocations) {
+      const sName = String(a?.stageName || '').trim();
+      const ph = Number(a?.plannedHours ?? 0);
+      const pc = Number(a?.plannedCost ?? 0);
+      if (!sName || !Number.isFinite(ph) || ph < 0 || !Number.isFinite(pc) || pc < 0) {
+        res.status(400).json({ error: '阶段节点预计工时与预计成本必须为非负数字' });
+        return null;
+      }
+      totalPlannedH += ph;
+      totalPlannedC += pc;
+      rawEntries.push({
+        stageName: sName,
+        plannedHours: Math.round(ph * 10) / 10,
+        plannedCost: Math.round(pc),
+      });
+    }
+    for (const item of rawEntries) {
+      const hr = totalPlannedH > 0 ? Math.round((item.plannedHours / totalPlannedH) * 1000) / 10 : 0;
+      const cr = totalPlannedC > 0 ? Math.round((item.plannedCost / totalPlannedC) * 1000) / 10 : 0;
+      allocMap.set(item.stageName, {
+        hoursRatio: hr,
+        costRatio: cr,
+        plannedHours: item.plannedHours,
+        plannedCost: item.plannedCost,
+      });
+    }
+  } else {
+    let sumH = 0;
+    let sumC = 0;
+    for (const a of stageAllocations) {
+      const sName = String(a?.stageName || '').trim();
+      const hr = Number(a?.hoursRatio ?? 0);
+      const cr = Number(a?.costRatio ?? hr);
+      if (!sName || !Number.isFinite(hr) || hr < 0 || hr > 100 || !Number.isFinite(cr) || cr < 0 || cr > 100) {
+        res.status(400).json({ error: '阶段节点占比数值不合法（每项须在 0% ~ 100% 之间）' });
+        return null;
+      }
+      sumH += hr;
+      sumC += cr;
+      allocMap.set(sName, { hoursRatio: hr, costRatio: cr, plannedHours: 0, plannedCost: 0 });
+    }
+    if (Math.abs(sumH - 100) > 0.5 || Math.abs(sumC - 100) > 0.5) {
+      res.status(400).json({ error: `各阶段工时占比合计（${sumH.toFixed(1)}%）与成本占比合计（${sumC.toFixed(1)}%）均须等于 100%` });
+      return null;
+    }
+  }
+  return { isDirectStageMode, allocMap };
 }
 
 projectsAndDispatchRouter.post(
@@ -889,6 +1101,11 @@ projectsAndDispatchRouter.post(
       projectCode,
       name,
       customerBusiness,
+      customerName,
+      departmentName,
+      productName,
+      bdName,
+      buName,
       projectCategory,
       projectType,
       templateCategory,
@@ -904,20 +1121,36 @@ projectsAndDispatchRouter.post(
       pmName,
       isOpenPool,
       applyTemplate,
+      isPresales: rawIsPresales,
+      cycleTag: rawCycleTag,
+      importanceTag: rawImportanceTag,
       demands: customDemands,
       stageAllocations,
       notes,
     } = req.body || {};
 
+    const isPresales = Boolean(rawIsPresales);
+    const cycleTag = String(rawCycleTag || '标准').trim() || '标准';
+    const importanceTag = String(rawImportanceTag || '标准').trim() || '标准';
+    if (!(PROJECT_CYCLE_TAGS as readonly string[]).includes(cycleTag)) {
+      res.status(400).json({ error: `无效的周期标记：${cycleTag}` });
+      return;
+    }
+    if (!(PROJECT_IMPORTANCE_TAGS as readonly string[]).includes(importanceTag)) {
+      res.status(400).json({ error: `无效的重要度标记：${importanceTag}` });
+      return;
+    }
     const finalProjectType = String(projectType || '新方案').trim() || '新方案';
     const hasCustomDemands = Array.isArray(customDemands) && customDemands.length > 0;
-    const finalTemplateCategory = String(templateCategory || (hasCustomDemands ? '自定义' : '')).trim();
+    const finalTemplateCategory = String(
+      templateCategory || (isPresales ? '售前暂定' : hasCustomDemands ? '自定义' : '')
+    ).trim();
 
     if (
       !name ||
       !customerBusiness ||
       !projectCategory ||
-      !finalTemplateCategory ||
+      (!isPresales && !finalTemplateCategory) ||
       !planStartDate ||
       !planD3Date ||
       !leadEngineerId
@@ -947,28 +1180,9 @@ projectsAndDispatchRouter.post(
         }
       }
     }
-    const hasStageAllocations = Array.isArray(stageAllocations) && stageAllocations.length > 0;
-    const allocMap = new Map<string, { hoursRatio: number; costRatio: number }>();
-    if (hasStageAllocations) {
-      let sumH = 0;
-      let sumC = 0;
-      for (const a of stageAllocations) {
-        const sName = String(a?.stageName || '').trim();
-        const hr = Number(a?.hoursRatio ?? 0);
-        const cr = Number(a?.costRatio ?? hr);
-        if (!sName || !Number.isFinite(hr) || hr < 0 || hr > 100 || !Number.isFinite(cr) || cr < 0 || cr > 100) {
-          res.status(400).json({ error: '阶段节点占比数值不合法（每项须在 0% ~ 100% 之间）' });
-          return;
-        }
-        sumH += hr;
-        sumC += cr;
-        allocMap.set(sName, { hoursRatio: hr, costRatio: cr });
-      }
-      if (Math.abs(sumH - 100) > 0.5 || Math.abs(sumC - 100) > 0.5) {
-        res.status(400).json({ error: `各阶段工时占比合计（${sumH.toFixed(1)}%）与成本占比合计（${sumC.toFixed(1)}%）均须等于 100%` });
-        return;
-      }
-    }
+    const parsedStageAlloc = parseStageAllocationsInput(stageAllocations, res);
+    if (!parsedStageAlloc) return;
+    const { isDirectStageMode, allocMap } = parsedStageAlloc;
     if (!isValidIsoDate(planStartDate) || !isValidIsoDate(planD3Date)) {
       res.status(400).json({ error: '计划启动日或计划交付日（D3）日期格式无效' });
       return;
@@ -1010,6 +1224,10 @@ projectsAndDispatchRouter.post(
       res.status(400).json({ error: '主责工程师不存在' });
       return;
     }
+    if (Number(leadEng.is_active ?? 1) === 0) {
+      res.status(400).json({ error: `主责工程师「${leadEng.name}」账号已停用，无法担任新项目主责` });
+      return;
+    }
 
     // F01: 若主责工程师为跨业务 Core，立项前需先有借用审批（通常主责在本业务内；跨业务先立项后再借用或先选本业务主责）
     if (
@@ -1022,7 +1240,7 @@ projectsAndDispatchRouter.post(
       return;
     }
 
-    const projCode = customCode || nextCode('PRJ', 'projects', 'project_code');
+    const projCode = customCode || nextCode(isPresales ? 'PRE' : 'PRJ', 'projects', 'project_code');
     const teamCode = nextCode('GRP', 'projects', 'team_code');
     const today = getLocalDateStr();
 
@@ -1041,6 +1259,9 @@ projectsAndDispatchRouter.post(
       }
       resolvedPmUserId = targetPm.id;
       resolvedPmName = targetPm.display_name;
+    } else if (req.user!.role === 'dispatcher') {
+      res.status(400).json({ error: '资源调度岗立项时必须明确指定负责项目经理（PM）' });
+      return;
     }
     const tplAgg = db
       .prepare(
@@ -1073,11 +1294,25 @@ projectsAndDispatchRouter.post(
       ? Array.from(new Set(customDemands.map((d: any) => String(d.jobRole))))
       : [];
 
+    if (baselineQuote !== undefined && (!Number.isFinite(Number(baselineQuote)) || Number(baselineQuote) < 0)) {
+      res.status(400).json({ error: '基准报价必须为非负数字' });
+      return;
+    }
+    if (budgetHours !== undefined && (!Number.isFinite(Number(budgetHours)) || Number(budgetHours) < 0)) {
+      res.status(400).json({ error: '预算工时必须为非负数字' });
+      return;
+    }
+
     const finalBudgetHours =
-      budgetHours !== undefined && Number(budgetHours) > 0
+      budgetHours !== undefined &&
+      budgetHours !== '' &&
+      Number.isFinite(Number(budgetHours)) &&
+      Number(budgetHours) >= 0
         ? Number(budgetHours)
         : hasCustomDemands
         ? customSumHours
+        : isPresales
+        ? 40
         : tplMeta.hours;
 
     const resolvedOverviewRoles = hasCustomDemands
@@ -1094,16 +1329,22 @@ projectsAndDispatchRouter.post(
       const r = db
         .prepare(
           `INSERT INTO projects
-            (project_code, name, customer_business, project_category, project_type, template_category,
+            (project_code, name, customer_business, customer_name, department_name, product_name, bd_name, bu_name,
+             project_category, project_type, template_category,
              current_stage, overview_roles, overview_headcount, overview_level,
              plan_start_date, plan_d3_date, budget_hours, template_hours, baseline_quote,
-             lead_engineer_id, pm_user_id, pm_name, team_code, team_created_date, is_open_pool, notes)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+             lead_engineer_id, pm_user_id, pm_name, team_code, team_created_date, is_open_pool, is_presales, promoted_at, cycle_tag, importance_tag, notes)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           projCode,
           String(name).trim(),
           String(customerBusiness).trim(),
+          String(customerName || '').trim(),
+          String(departmentName || '').trim(),
+          String(productName || '').trim(),
+          String(bdName || '').trim(),
+          String(buName || '').trim(),
           projectCategory,
           finalProjectType,
           finalTemplateCategory,
@@ -1114,14 +1355,18 @@ projectsAndDispatchRouter.post(
           planStartDate,
           planD3Date,
           finalBudgetHours,
-          tplMeta.hours,
-          Number(baselineQuote || 0),
+          isPresales ? 0 : tplMeta.hours,
+          isPresales ? 0 : Number(baselineQuote || 0),
           Number(leadEngineerId),
           resolvedPmUserId,
           resolvedPmName,
           teamCode,
           today,
           isOpenPool ? 1 : 0,
+          isPresales ? 1 : 0,
+          '',
+          cycleTag,
+          importanceTag,
           notes || ''
         );
 
@@ -1130,17 +1375,22 @@ projectsAndDispatchRouter.post(
       // 初始化阶段链
       const stageStmt = db.prepare(
         `INSERT INTO project_stages
-          (project_id, stage_order, stage_name, planned_hours, hours_ratio, cost_ratio, entered_at, owner_name, stage_status)
-         VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?)`
+          (project_id, stage_order, stage_name, planned_hours, planned_cost, hours_ratio, cost_ratio, manual_hours_locked, entered_at, owner_name, stage_status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       stages.forEach((st, idx) => {
         const alloc = allocMap.get(st);
+        const presalesFallbackH = isPresales && allocMap.size === 0 && idx === 0 ? finalBudgetHours : 0;
+        const presalesFallbackRatio = isPresales && allocMap.size === 0 && idx === 0 ? 100 : 0;
         stageStmt.run(
           projectId,
           idx + 1,
           st,
-          alloc ? alloc.hoursRatio : 0,
-          alloc ? alloc.costRatio : 0,
+          isDirectStageMode && alloc ? alloc.plannedHours : presalesFallbackH,
+          isDirectStageMode && alloc ? alloc.plannedCost : 0,
+          alloc ? alloc.hoursRatio : presalesFallbackRatio,
+          alloc ? alloc.costRatio : presalesFallbackRatio,
+          isDirectStageMode && alloc ? 1 : 0,
           idx === 0 ? today : '',
           leadEng.name,
           idx === 0 ? '进行中' : '未开始'
@@ -1166,8 +1416,8 @@ projectsAndDispatchRouter.post(
       if (hasCustomDemands) {
         const insDem = db.prepare(
           `INSERT INTO project_role_demands
-            (project_id, stage_name, job_role, exp_level, demand_headcount, demand_hours, fulfill_status)
-           VALUES (?, '全周期', ?, ?, ?, ?, '待到位')`
+            (project_id, stage_name, job_role, exp_level, demand_headcount, demand_hours, series, is_key_role, fulfill_status)
+           VALUES (?, '全周期', ?, ?, ?, ?, ?, ?, '待到位')`
         );
         for (const d of customDemands) {
           const hc = Number(d.demandHeadcount || 1);
@@ -1175,12 +1425,18 @@ projectsAndDispatchRouter.post(
             d.demandHours !== undefined
               ? Number(d.demandHours)
               : Number(d.perPersonHours || 0) * hc;
+          const jRole = String(d.jobRole).trim();
           const normLvl = normalizeExpLevel(d.expLevel) || String(d.expLevel).trim();
-          insDem.run(projectId, String(d.jobRole).trim(), normLvl, hc, hrs);
+          const sTag = getRoleSeries(jRole);
+          const isKey =
+            d.isKeyRole !== undefined ? (d.isKeyRole ? 1 : 0) : isDefaultKeyRole(jRole, normLvl) ? 1 : 0;
+          insDem.run(projectId, jRole, normLvl, hc, hrs, sTag, isKey);
         }
-        syncProjectStageDemandHours(projectId);
-      } else if (applyTemplate !== false && finalTemplateCategory !== '自定义') {
-        applyTemplateToProjectInternal(projectId, finalTemplateCategory);
+        if (!isDirectStageMode) {
+          syncProjectStageDemandHours(projectId);
+        }
+      } else if (!isPresales && applyTemplate !== false && finalTemplateCategory !== '自定义') {
+        applyTemplateToProjectInternal(projectId, finalTemplateCategory, isDirectStageMode);
       }
 
       // 自动为主责工程师匹配一条最吻合的岗位需求槽位
@@ -1200,9 +1456,9 @@ projectsAndDispatchRouter.post(
 
       writeAuditLog({
         module: '项目立项',
-        action: '立项并同步建组',
+        action: isPresales ? '售前立项并同步建组' : '立项并同步建组',
         targetCode: projCode,
-        detail: `新建项目 ${name}（项目组 ${teamCode}，主责：${leadEng.name}，预算 ${finalBudgetHours}h）`,
+        detail: `${isPresales ? '新建售前项目' : '新建项目'} ${name}（项目组 ${teamCode}，主责：${leadEng.name}，预算 ${finalBudgetHours}h）`,
         operatorName: req.user!.displayName,
         operatorRole: req.user!.role,
       });
@@ -1212,6 +1468,7 @@ projectsAndDispatchRouter.post(
         id: projectId,
         projectCode: projCode,
         teamCode,
+        isPresales,
       });
     } catch (err: any) {
       try {
@@ -1244,13 +1501,30 @@ projectsAndDispatchRouter.patch(
       isOpenPool,
       actualAcceptDate,
       acceptScore,
+      planD3Date,
       budgetHours,
       baselineQuote,
       cbbMaterialAmount,
       totalMaterialAmount,
       pmUserId,
+      cycleTag,
+      importanceTag,
+      customerName,
+      departmentName,
+      productName,
+      bdName,
+      buName,
       notes,
     } = req.body || {};
+
+    if (cycleTag !== undefined && !(PROJECT_CYCLE_TAGS as readonly string[]).includes(String(cycleTag))) {
+      res.status(400).json({ error: `无效的周期标记：${cycleTag}` });
+      return;
+    }
+    if (importanceTag !== undefined && !(PROJECT_IMPORTANCE_TAGS as readonly string[]).includes(String(importanceTag))) {
+      res.status(400).json({ error: `无效的重要度标记：${importanceTag}` });
+      return;
+    }
 
     if (status !== undefined && !['进行中', '暂停', '已验收', '归档', '已终止'].includes(String(status))) {
       res.status(400).json({ error: `无效的项目状态：${status}` });
@@ -1266,9 +1540,38 @@ projectsAndDispatchRouter.patch(
       res.status(400).json({ error: '已终止项目请使用「重新启动」功能恢复' });
       return;
     }
+    if (existing.status === '归档' && status !== undefined && status !== '归档') {
+      res.status(400).json({ error: '已归档项目为终态档案，不可直接恢复为活动状态' });
+      return;
+    }
     if (actualAcceptDate !== undefined && String(actualAcceptDate).trim() !== '' && !isValidIsoDate(String(actualAcceptDate))) {
       res.status(400).json({ error: `无效的实际验收日期：${actualAcceptDate}` });
       return;
+    }
+    const nextPlanD3Date =
+      planD3Date !== undefined ? String(planD3Date || '').trim() : String(existing.plan_d3_date || '');
+    if (planD3Date !== undefined) {
+      if (!nextPlanD3Date || !isValidIsoDate(nextPlanD3Date)) {
+        res.status(400).json({ error: `无效的计划交付日（D3）：${planD3Date}` });
+        return;
+      }
+      if (existing.plan_start_date && nextPlanD3Date < String(existing.plan_start_date)) {
+        res.status(400).json({ error: '计划交付日（D3）不能早于项目计划启动日' });
+        return;
+      }
+      const conflictStage = db
+        .prepare(
+          `SELECT stage_name, plan_end_date FROM project_stages
+           WHERE project_id = ? AND plan_end_date != '' AND plan_end_date > ?
+           ORDER BY stage_order ASC LIMIT 1`
+        )
+        .get(id, nextPlanD3Date) as { stage_name: string; plan_end_date: string } | undefined;
+      if (conflictStage) {
+        res.status(400).json({
+          error: `阶段「${conflictStage.stage_name}」结束日（${conflictStage.plan_end_date}）晚于目标 D3（${nextPlanD3Date}），请先调整该阶段排期`,
+        });
+        return;
+      }
     }
     if (acceptScore !== undefined && acceptScore !== null && String(acceptScore).trim() !== '') {
       const sc = Number(acceptScore);
@@ -1307,7 +1610,7 @@ projectsAndDispatchRouter.patch(
         ? Number(totalMaterialAmount)
         : Number(existing.total_material_amount || 0);
     const nextIsOpenPool =
-      nextStatus === '归档'
+      nextStatus !== '进行中'
         ? 0
         : isOpenPool !== undefined
         ? isOpenPool
@@ -1315,6 +1618,16 @@ projectsAndDispatchRouter.patch(
           : 0
         : existing.is_open_pool;
 
+    if (Number(existing.is_presales || 0) === 1) {
+      if (['已验收', '归档'].includes(nextStatus)) {
+        res.status(400).json({ error: '售前项目不可直接验收或归档，请先「转为正式项目」或执行「一键中止」' });
+        return;
+      }
+      if (String(nextActualAcceptDate || '').trim() !== '' || nextAcceptScore !== null) {
+        res.status(400).json({ error: '售前项目不可填写实际验收日期或验收评分，请先「转为正式项目」' });
+        return;
+      }
+    }
     if (nextStatus === '已验收' && !String(nextActualAcceptDate || '').trim()) {
       res.status(400).json({ error: '项目状态设为「已验收」时必须填写实际验收日期（actualAcceptDate）' });
       return;
@@ -1354,26 +1667,66 @@ projectsAndDispatchRouter.patch(
       pmChangedNote = `，PM 移交：${existing.pm_name} -> ${nextPmName}`;
     }
 
-    db.prepare(
-      `UPDATE projects
-       SET status = ?, is_open_pool = ?, actual_accept_date = ?, accept_score = ?,
-           budget_hours = ?, baseline_quote = ?, cbb_material_amount = ?, total_material_amount = ?,
-           pm_user_id = ?, pm_name = ?, notes = ?
-       WHERE id = ?`
-    ).run(
-      nextStatus,
-      nextIsOpenPool,
-      nextActualAcceptDate,
-      nextAcceptScore,
-      budgetHours !== undefined ? Number(budgetHours) : existing.budget_hours,
-      baselineQuote !== undefined ? Number(baselineQuote) : existing.baseline_quote,
-      nextCbb,
-      nextTotalMat,
-      nextPmUserId,
-      nextPmName,
-      notes ?? existing.notes,
-      id
-    );
+    const isArchivingNow = nextStatus === '归档' && existing.status !== '归档';
+    const isResumingFromPause = existing.status === '暂停' && nextStatus === '进行中';
+    let archiveAffectedPairs: { engineerId: number; weekCode: string }[] = [];
+    if (isArchivingNow) {
+      db.exec('BEGIN IMMEDIATE');
+    }
+    try {
+      db.prepare(
+        `UPDATE projects
+         SET status = ?, is_open_pool = ?, actual_accept_date = ?, accept_score = ?, plan_d3_date = ?,
+             budget_hours = ?, baseline_quote = ?, cbb_material_amount = ?, total_material_amount = ?,
+             pm_user_id = ?, pm_name = ?, cycle_tag = ?, importance_tag = ?,
+             customer_name = ?, department_name = ?, product_name = ?, bd_name = ?, bu_name = ?,
+             notes = ?
+         WHERE id = ?`
+      ).run(
+        nextStatus,
+        nextIsOpenPool,
+        nextActualAcceptDate,
+        nextAcceptScore,
+        nextPlanD3Date,
+        budgetHours !== undefined ? Number(budgetHours) : existing.budget_hours,
+        baselineQuote !== undefined ? Number(baselineQuote) : existing.baseline_quote,
+        nextCbb,
+        nextTotalMat,
+        nextPmUserId,
+        nextPmName,
+        cycleTag !== undefined ? String(cycleTag) : existing.cycle_tag || '标准',
+        importanceTag !== undefined ? String(importanceTag) : existing.importance_tag || '标准',
+        customerName !== undefined ? String(customerName).trim() : existing.customer_name || '',
+        departmentName !== undefined ? String(departmentName).trim() : existing.department_name || '',
+        productName !== undefined ? String(productName).trim() : existing.product_name || '',
+        bdName !== undefined ? String(bdName).trim() : existing.bd_name || '',
+        buName !== undefined ? String(buName).trim() : existing.bu_name || '',
+        notes ?? existing.notes,
+        id
+      );
+      if (isResumingFromPause) {
+        db.prepare(
+          `UPDATE project_stages SET entered_at = ? WHERE project_id = ? AND stage_name = ? AND stage_status = '进行中'`
+        ).run(getLocalDateStr(), id, existing.current_stage);
+      }
+      if (isArchivingNow) {
+        archiveAffectedPairs = closeProjectResourcesOnArchiveInTx(id, getLocalDateStr());
+        db.prepare(`UPDATE projects SET core_borrowed = 0 WHERE id = ?`).run(id);
+        db.exec('COMMIT');
+      }
+    } catch (err) {
+      if (isArchivingNow) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // ignore
+        }
+      }
+      throw err;
+    }
+    for (const pair of archiveAffectedPairs) {
+      syncEngineerWeekOverDispatchStatus(pair.engineerId, pair.weekCode);
+    }
 
     writeAuditLog({
       module: '项目管理',
@@ -1406,8 +1759,8 @@ projectsAndDispatchRouter.post(
       return;
     }
     if (!assertCanManageProject(req.user!, existing, res)) return;
-    if (existing.status === '已终止') {
-      res.status(400).json({ error: '该项目已处于「已终止」状态' });
+    if (!['进行中', '暂停'].includes(existing.status)) {
+      res.status(400).json({ error: `项目当前状态为「${existing.status}」，仅「进行中」或「暂停」项目可执行中止` });
       return;
     }
 
@@ -1424,43 +1777,45 @@ projectsAndDispatchRouter.post(
         `UPDATE timesheets SET status = '驳回', reject_reason = ? WHERE project_id = ? AND status = '待审'`
       ).run(`项目中止自动驳回：${reason}`, id);
 
-      const openDispatches = db
+      const allNonRevokedDispatches = db
         .prepare(
           `SELECT * FROM dispatches
-           WHERE project_id = ? AND dispatch_status NOT IN ('已完成', '已撤销', '已顺延')`
+           WHERE project_id = ? AND dispatch_status != '已撤销'`
         )
         .all(id) as Record<string, any>[];
 
-      for (const disp of openDispatches) {
-        const repAgg = db
-          .prepare(
-            `SELECT COALESCE(SUM(hours), 0) as cum FROM timesheets WHERE dispatch_id = ? AND work_category = '项目有效工时' AND status != '驳回'`
-          )
-          .get(disp.id) as { cum: number };
-        const cumReported = Number((repAgg?.cum || 0).toFixed(2));
-        if (cumReported > 0) {
-          db.prepare(
-            `UPDATE dispatches
-             SET dispatch_hours = ?, dispatch_status = '已完成', is_auto_settled = 1, coord_status = '无需协调',
-                 coord_note = ?, revision_flag = '异常修订', revision_reason = ?
-             WHERE id = ?`
-          ).run(
-            cumReported,
-            `项目中止自动收口已报工时 ${cumReported}h`,
-            `项目中止收口：${reason}`,
-            disp.id
-          );
-          settledDispatches++;
-        } else {
-          db.prepare(
-            `UPDATE dispatches
-             SET dispatch_status = '已撤销', coord_status = '无需协调',
-                 coord_note = '项目中止自动撤销', revision_flag = '异常修订', revision_reason = ?
-             WHERE id = ?`
-          ).run(`项目中止撤销：${reason}`, disp.id);
-          revokedDispatches++;
+      for (const disp of allNonRevokedDispatches) {
+        if (!['已完成', '已撤销', '已顺延'].includes(disp.dispatch_status)) {
+          const repAgg = db
+            .prepare(
+              `SELECT COALESCE(SUM(hours), 0) as cum FROM timesheets WHERE dispatch_id = ? AND work_category = '项目有效工时' AND status != '驳回'`
+            )
+            .get(disp.id) as { cum: number };
+          const cumReported = Number((repAgg?.cum || 0).toFixed(2));
+          if (cumReported > 0) {
+            db.prepare(
+              `UPDATE dispatches
+               SET dispatch_hours = ?, dispatch_status = '已完成', is_auto_settled = 1, coord_status = '无需协调',
+                   coord_note = ?, revision_flag = '异常修订', revision_reason = ?
+               WHERE id = ?`
+            ).run(
+              cumReported,
+              `项目中止自动收口已报工时 ${cumReported}h`,
+              `项目中止收口：${reason}`,
+              disp.id
+            );
+            settledDispatches++;
+          } else {
+            db.prepare(
+              `UPDATE dispatches
+               SET dispatch_status = '已撤销', coord_status = '无需协调',
+                   coord_note = '项目中止自动撤销', revision_flag = '异常修订', revision_reason = ?
+               WHERE id = ?`
+            ).run(`项目中止撤销：${reason}`, disp.id);
+            revokedDispatches++;
+          }
         }
-        affectedWeeks.add(`${disp.engineer_id}:${disp.week_code}`);
+        affectedWeeks.add(`${disp.engineer_id}:${normalizeWeekCode(disp.week_code)}`);
       }
 
       const memRes = db
@@ -1489,7 +1844,7 @@ projectsAndDispatchRouter.post(
 
       const newNotes = [existing.notes, `[中止 ${today}] ${reason}`].filter(Boolean).join('\n');
       db.prepare(
-        `UPDATE projects SET status = '已终止', is_open_pool = 0, notes = ? WHERE id = ?`
+        `UPDATE projects SET status = '已终止', is_open_pool = 0, core_borrowed = 0, notes = ? WHERE id = ?`
       ).run(newNotes, id);
 
       db.exec('COMMIT');
@@ -1550,6 +1905,19 @@ projectsAndDispatchRouter.post(
         res.status(400).json({ error: '新计划交付日（D3）不能早于项目计划启动日' });
         return;
       }
+      const conflictStage = db
+        .prepare(
+          `SELECT stage_name, plan_end_date FROM project_stages
+           WHERE project_id = ? AND plan_end_date != '' AND plan_end_date > ?
+           ORDER BY stage_order ASC LIMIT 1`
+        )
+        .get(id, newPlanD3Date) as { stage_name: string; plan_end_date: string } | undefined;
+      if (conflictStage) {
+        res.status(400).json({
+          error: `阶段「${conflictStage.stage_name}」结束日（${conflictStage.plan_end_date}）晚于新 D3（${newPlanD3Date}），请先调整该阶段排期`,
+        });
+        return;
+      }
     }
 
     const today = getLocalDateStr();
@@ -1575,7 +1943,8 @@ projectsAndDispatchRouter.post(
              FROM project_members pm
              JOIN engineers e ON e.id = pm.engineer_id
              WHERE pm.project_id = ? AND pm.member_status = '已退出'
-               AND pm.change_reason LIKE '项目中止自动退出%'
+               AND COALESCE(e.is_active, 1) = 1
+               AND (pm.change_reason LIKE '项目中止自动退出%' OR pm.change_reason LIKE '主计划中止自动退出%')
              ORDER BY pm.id DESC`
           )
           .all(id) as Record<string, any>[];
@@ -1621,6 +1990,19 @@ projectsAndDispatchRouter.post(
       throw err;
     }
 
+    const restartAffectedDisps = db
+      .prepare(
+        `SELECT DISTINCT engineer_id, week_code FROM dispatches
+         WHERE project_id = ? AND dispatch_status != '已撤销'`
+      )
+      .all(id) as { engineer_id: number; week_code: string }[];
+    for (const d of restartAffectedDisps) {
+      const nw = normalizeWeekCode(d.week_code);
+      if (isValidWeekCode(nw)) {
+        syncEngineerWeekOverDispatchStatus(Number(d.engineer_id), nw);
+      }
+    }
+
     writeAuditLog({
       module: '项目与项目组',
       action: '重新启动项目',
@@ -1631,6 +2013,338 @@ projectsAndDispatchRouter.post(
     });
 
     res.json({ ok: true, restoredMembers, skippedCoreMembers });
+  }
+);
+
+projectsAndDispatchRouter.post(
+  '/projects/:id/promote',
+  requireAuth,
+  requireRoles('admin', 'pm', 'dispatcher'),
+  (req, res) => {
+    const id = Number(req.params.id);
+    const existing = db.prepare(`SELECT * FROM projects WHERE id = ?`).get(id) as
+      | Record<string, any>
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: '项目不存在' });
+      return;
+    }
+    if (!assertCanManageProject(req.user!, existing, res)) return;
+    if (Number(existing.is_presales || 0) !== 1) {
+      res.status(400).json({ error: '该项目已是正式项目，无需重复转正' });
+      return;
+    }
+    if (existing.status === '已终止') {
+      res.status(400).json({ error: '已终止的售前项目请先「重新启动」后再转为正式项目' });
+      return;
+    }
+    if (existing.status === '暂停') {
+      res.status(400).json({ error: '暂停状态下的售前项目请先恢复进行后再转为正式项目' });
+      return;
+    }
+
+    const {
+      projectCode,
+      templateCategory,
+      planD3Date,
+      budgetHours,
+      baselineQuote,
+      applyTemplate,
+      demands: customDemands,
+      stageAllocations,
+      notes,
+    } = req.body || {};
+
+    const hasCustomDemands = Array.isArray(customDemands) && customDemands.length > 0;
+    const finalTemplateCategory = String(
+      templateCategory || (hasCustomDemands ? '自定义' : '')
+    ).trim();
+    if (!finalTemplateCategory || !planD3Date) {
+      res.status(400).json({ error: '转正时请填写套用岗位模板及计划交付日（D3）' });
+      return;
+    }
+    if (!isValidIsoDate(String(planD3Date))) {
+      res.status(400).json({ error: `无效的计划交付日（D3）：${planD3Date}` });
+      return;
+    }
+    if (String(planD3Date) < String(existing.plan_start_date)) {
+      res.status(400).json({ error: '计划交付日（D3）不能早于项目计划启动日' });
+      return;
+    }
+    const promoteConflict = db
+      .prepare(
+        `SELECT stage_name, plan_end_date FROM project_stages
+         WHERE project_id = ? AND plan_end_date != '' AND plan_end_date > ?
+         ORDER BY stage_order ASC LIMIT 1`
+      )
+      .get(id, String(planD3Date)) as { stage_name: string; plan_end_date: string } | undefined;
+    if (promoteConflict) {
+      res.status(400).json({
+        error: `阶段「${promoteConflict.stage_name}」结束日（${promoteConflict.plan_end_date}）晚于目标 D3（${planD3Date}），请先调整该阶段排期`,
+      });
+      return;
+    }
+    if (baselineQuote !== undefined && (!Number.isFinite(Number(baselineQuote)) || Number(baselineQuote) < 0)) {
+      res.status(400).json({ error: '基准报价必须为非负数字' });
+      return;
+    }
+    if (budgetHours !== undefined && (!Number.isFinite(Number(budgetHours)) || Number(budgetHours) < 0)) {
+      res.status(400).json({ error: '预算工时必须为非负数字' });
+      return;
+    }
+
+    if (hasCustomDemands) {
+      for (const row of customDemands) {
+        if (!row?.jobRole || !row?.expLevel) {
+          res.status(400).json({ error: '岗位配置明细中存在未选择的岗位或职级' });
+          return;
+        }
+        const normLvl = normalizeExpLevel(row.expLevel);
+        if (!normLvl) {
+          res.status(400).json({ error: `岗位配置明细中的经验等级无效：${row.expLevel}` });
+          return;
+        }
+        const hc = Number(row.demandHeadcount);
+        const hrs =
+          row.demandHours !== undefined
+            ? Number(row.demandHours)
+            : Number(row.perPersonHours || 0) * hc;
+        if (!Number.isFinite(hc) || hc < 1 || !Number.isFinite(hrs) || hrs < 0) {
+          res.status(400).json({ error: '岗位配置明细的人数须 >= 1，工时须 >= 0' });
+          return;
+        }
+      }
+    }
+
+    const parsedStageAlloc = parseStageAllocationsInput(stageAllocations, res);
+    if (!parsedStageAlloc) return;
+    const { isDirectStageMode, allocMap } = parsedStageAlloc;
+
+    const requestedCode = String(projectCode || '').trim();
+    const nextProjectCode = requestedCode || String(existing.project_code);
+    if (nextProjectCode !== String(existing.project_code)) {
+      const dupCode = db
+        .prepare(`SELECT id FROM projects WHERE project_code = ? AND id != ?`)
+        .get(nextProjectCode, id);
+      if (dupCode) {
+        res.status(400).json({ error: `项目唯一号「${nextProjectCode}」已存在，请更换唯一编号` });
+        return;
+      }
+    }
+
+    const tplAgg = db
+      .prepare(
+        `SELECT COALESCE(SUM(standard_headcount), 0) as headcount,
+                COALESCE(SUM(standard_hours), 0) as hours
+         FROM role_templates WHERE template_category = ?`
+      )
+      .get(finalTemplateCategory) as { headcount: number; hours: number };
+    const fallbackMeta =
+      TEMPLATE_SUMMARY[finalTemplateCategory as TemplateCategory] || { headcount: 1, hours: 0 };
+    const tplMeta = {
+      headcount: Number(tplAgg?.headcount || 0) > 0 ? Number(tplAgg.headcount) : fallbackMeta.headcount,
+      hours: Number(tplAgg?.hours || 0) > 0 ? Number(tplAgg.hours) : fallbackMeta.hours,
+    };
+
+    const customSumHeadcount = hasCustomDemands
+      ? customDemands.reduce((s: number, d: any) => s + Number(d.demandHeadcount || 0), 0)
+      : 0;
+    const customSumHours = hasCustomDemands
+      ? customDemands.reduce((s: number, d: any) => {
+          const hc = Number(d.demandHeadcount || 1);
+          const hrs =
+            d.demandHours !== undefined
+              ? Number(d.demandHours)
+              : Number(d.perPersonHours || 0) * hc;
+          return s + hrs;
+        }, 0)
+      : 0;
+    const customRoles = hasCustomDemands
+      ? Array.from(new Set(customDemands.map((d: any) => String(d.jobRole))))
+      : [];
+
+    const finalBudgetHours =
+      budgetHours !== undefined && Number(budgetHours) > 0
+        ? Number(budgetHours)
+        : hasCustomDemands
+        ? customSumHours
+        : tplMeta.hours > 0
+        ? tplMeta.hours
+        : Number(existing.budget_hours || 0);
+
+    const promotedAt = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' });
+    const nextNotes = notes !== undefined ? String(notes) : String(existing.notes || '');
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare(
+        `UPDATE projects
+         SET is_presales = 0,
+             promoted_at = ?,
+             project_code = ?,
+             template_category = ?,
+             plan_d3_date = ?,
+             budget_hours = ?,
+             template_hours = ?,
+             baseline_quote = ?,
+             overview_roles = ?,
+             overview_headcount = ?,
+             notes = ?
+         WHERE id = ?`
+      ).run(
+        promotedAt,
+        nextProjectCode,
+        finalTemplateCategory,
+        String(planD3Date),
+        finalBudgetHours,
+        tplMeta.hours,
+        Number(baselineQuote ?? existing.baseline_quote ?? 0),
+        hasCustomDemands ? JSON.stringify(customRoles) : existing.overview_roles,
+        hasCustomDemands ? Math.max(1, customSumHeadcount) : Math.max(1, Number(existing.overview_headcount || tplMeta.headcount)),
+        nextNotes,
+        id
+      );
+
+      // 重建正式岗位需求（100% 保留既有成员、派工单与报工，仅重连 demand_id）
+      if (hasCustomDemands || (applyTemplate !== false && finalTemplateCategory !== '自定义')) {
+        db.prepare(`UPDATE project_members SET demand_id = NULL WHERE project_id = ?`).run(id);
+        db.prepare(`DELETE FROM project_role_demands WHERE project_id = ?`).run(id);
+
+        if (hasCustomDemands) {
+          const insDem = db.prepare(
+            `INSERT INTO project_role_demands
+              (project_id, stage_name, job_role, exp_level, demand_headcount, demand_hours, series, is_key_role, fulfill_status)
+             VALUES (?, '全周期', ?, ?, ?, ?, ?, ?, '待到位')`
+          );
+          for (const d of customDemands) {
+            const hc = Number(d.demandHeadcount || 1);
+            const hrs =
+              d.demandHours !== undefined
+                ? Number(d.demandHours)
+                : Number(d.perPersonHours || 0) * hc;
+            const jRole = String(d.jobRole).trim();
+            const normLvl = normalizeExpLevel(d.expLevel) || String(d.expLevel).trim();
+            const sTag = getRoleSeries(jRole);
+            const isKey =
+              d.isKeyRole !== undefined ? (d.isKeyRole ? 1 : 0) : isDefaultKeyRole(jRole, normLvl) ? 1 : 0;
+            insDem.run(id, jRole, normLvl, hc, hrs, sTag, isKey);
+          }
+        } else {
+          applyTemplateToProjectInternal(id, finalTemplateCategory, true);
+        }
+
+        // 将现有「在组」成员自动匹配挂接到新的正式需求槽位
+        const newDemands = db
+          .prepare(`SELECT id, job_role, exp_level, demand_headcount FROM project_role_demands WHERE project_id = ? ORDER BY id ASC`)
+          .all(id) as { id: number; job_role: string; exp_level: string; demand_headcount: number }[];
+        const slotUsed = new Map<number, number>();
+        const activeMembers = db
+          .prepare(`SELECT id, assigned_job_role, exp_level FROM project_members WHERE project_id = ? AND member_status = '在组' ORDER BY id ASC`)
+          .all(id) as { id: number; assigned_job_role: string; exp_level: string }[];
+        for (const m of activeMembers) {
+          const mRole = String(m.assigned_job_role || '').trim();
+          const mLvl = normalizeExpLevel(m.exp_level) || String(m.exp_level || '').trim();
+          const match =
+            newDemands.find((d) => d.job_role === mRole && d.exp_level === mLvl && (slotUsed.get(d.id) || 0) < d.demand_headcount) ||
+            newDemands.find((d) => d.job_role === mRole && (slotUsed.get(d.id) || 0) < d.demand_headcount) ||
+            newDemands.find((d) => d.job_role === mRole && d.exp_level === mLvl) ||
+            newDemands.find((d) => d.job_role === mRole);
+          if (match) {
+            slotUsed.set(match.id, (slotUsed.get(match.id) || 0) + 1);
+            db.prepare(`UPDATE project_members SET demand_id = ? WHERE id = ?`).run(match.id, m.id);
+          }
+        }
+        const updFulfillStmt = db.prepare(`UPDATE project_role_demands SET fulfill_status = ? WHERE id = ?`);
+        for (const d of newDemands) {
+          const used = slotUsed.get(d.id) || 0;
+          const nextFulfill = used >= d.demand_headcount ? '已到位' : used > 0 ? '部分到位' : '待到位';
+          updFulfillStmt.run(nextFulfill, d.id);
+        }
+        if (!hasCustomDemands && newDemands.length > 0) {
+          const tplRoles = Array.from(new Set(newDemands.map((d) => d.job_role)));
+          const tplSumHc = newDemands.reduce((s, d) => s + Number(d.demand_headcount || 0), 0);
+          db.prepare(`UPDATE projects SET overview_roles = ?, overview_headcount = ? WHERE id = ?`).run(
+            JSON.stringify(tplRoles),
+            Math.max(1, tplSumHc),
+            id
+          );
+        }
+      }
+
+      // 原地更新阶段预算（完整保留既有 stage_status / entered_at / completed_at / deliverable）
+      if (allocMap.size > 0) {
+        if (isDirectStageMode) {
+          const updStage = db.prepare(
+            `UPDATE project_stages SET planned_hours = ?, planned_cost = ?, hours_ratio = ?, cost_ratio = ?, manual_hours_locked = 1 WHERE project_id = ? AND stage_name = ?`
+          );
+          for (const [sName, alloc] of allocMap.entries()) {
+            updStage.run(alloc.plannedHours, alloc.plannedCost, alloc.hoursRatio, alloc.costRatio, id, sName);
+          }
+        } else {
+          const updStageRatio = db.prepare(
+            `UPDATE project_stages SET hours_ratio = ?, cost_ratio = ?, manual_hours_locked = 0 WHERE project_id = ? AND stage_name = ?`
+          );
+          for (const [sName, alloc] of allocMap.entries()) {
+            updStageRatio.run(alloc.hoursRatio, alloc.costRatio, id, sName);
+          }
+          syncProjectStageDemandHours(id);
+        }
+      } else {
+        const existingStages = db
+          .prepare(`SELECT id, stage_name FROM project_stages WHERE project_id = ? ORDER BY stage_order ASC`)
+          .all(id) as { id: number; stage_name: string }[];
+        const defaultAllocs = buildDefaultStageAllocations(existingStages.map((s) => s.stage_name));
+        const updStageRatioById = db.prepare(
+          `UPDATE project_stages SET hours_ratio = ?, cost_ratio = ?, manual_hours_locked = 0 WHERE id = ?`
+        );
+        existingStages.forEach((st, i) => {
+          const def = defaultAllocs[i];
+          if (def) {
+            updStageRatioById.run(def.hoursRatio, def.costRatio, st.id);
+          }
+        });
+        syncProjectStageDemandHours(id);
+      }
+
+      const memCnt = (
+        db.prepare(`SELECT COUNT(*) as c FROM project_members WHERE project_id = ? AND member_status = '在组'`).get(id) as { c: number }
+      ).c;
+      const dispCnt = (
+        db.prepare(`SELECT COUNT(*) as c FROM dispatches WHERE project_id = ? AND dispatch_status != '已撤销'`).get(id) as { c: number }
+      ).c;
+      const repHrs = (
+        db.prepare(`SELECT COALESCE(SUM(hours), 0) as h FROM timesheets WHERE project_id = ? AND status = '通过'`).get(id) as { h: number }
+      ).h;
+
+      writeAuditLog({
+        module: '项目立项',
+        action: '售前转正式项目',
+        targetCode: nextProjectCode,
+        detail: `售前项目 ${existing.name}（原编号 ${existing.project_code}）转为正式项目（${nextProjectCode}），报价 ¥${Number(baselineQuote ?? existing.baseline_quote ?? 0)}，预算 ${finalBudgetHours}h；完整继承在组成员 ${memCnt} 人、派工 ${dispCnt} 条、已通过报工 ${repHrs}h`,
+        operatorName: req.user!.displayName,
+        operatorRole: req.user!.role,
+      });
+
+      db.exec('COMMIT');
+      res.json({
+        ok: true,
+        id,
+        projectCode: nextProjectCode,
+        promotedAt,
+        inherited: {
+          membersCount: memCnt,
+          dispatchesCount: dispCnt,
+          approvedHours: repHrs,
+        },
+      });
+    } catch (err: any) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      res.status(400).json({ error: err?.message || '售前转正式项目失败' });
+    }
   }
 );
 
@@ -1649,8 +2363,16 @@ projectsAndDispatchRouter.post(
       return;
     }
     if (!assertCanManageProject(req.user!, proj, res)) return;
-    if (proj.status === '已终止') {
-      res.status(400).json({ error: '已终止项目不可推进阶段，请先重新启动项目' });
+    if (['已终止', '归档'].includes(proj.status)) {
+      res.status(400).json({ error: `项目「${proj.name}」当前状态为「${proj.status}」，不可修改配置或排期` });
+      return;
+    }
+    if (['已终止', '归档', '暂停'].includes(proj.status)) {
+      res.status(400).json({ error: `项目「${proj.name}」当前状态为「${proj.status}」，不可推进阶段` });
+      return;
+    }
+    if (toStage === proj.current_stage) {
+      res.status(400).json({ error: `项目当前已处于「${toStage}」阶段，无需重复流转` });
       return;
     }
     const stageRows = db
@@ -1663,6 +2385,13 @@ projectsAndDispatchRouter.post(
     }
 
     const isArchiveStage = toStage.includes('归档') || toStage.includes('结项');
+    if (
+      Number(proj.is_presales || 0) === 1 &&
+      (isArchiveStage || toStage.includes('验收') || toStage.includes('维保'))
+    ) {
+      res.status(400).json({ error: `售前项目不可直接流转至「${toStage}」阶段，请先「转为正式项目」或执行「一键中止」` });
+      return;
+    }
     if (isArchiveStage && proj.status !== '归档') {
       const pendingGuard = getProjectPendingTimesheetGuardError(id);
       if (pendingGuard) {
@@ -1672,26 +2401,46 @@ projectsAndDispatchRouter.post(
     }
 
     const today = getLocalDateStr();
-    db.prepare(
-      `UPDATE project_stages SET stage_status = '已完成', completed_at = ?, deliverable = ? WHERE project_id = ? AND stage_name = ?`
-    ).run(today, deliverableNote || '阶段交付物确认', id, proj.current_stage);
+    db.exec('BEGIN');
+    try {
+      db.prepare(
+        `UPDATE project_stages SET stage_status = '已完成', completed_at = ?, deliverable = ? WHERE project_id = ? AND stage_name = ?`
+      ).run(today, deliverableNote || '阶段交付物确认', id, proj.current_stage);
 
-    db.prepare(
-      `UPDATE project_stages SET stage_status = '进行中', entered_at = CASE WHEN entered_at = '' THEN ? ELSE entered_at END WHERE project_id = ? AND stage_name = ?`
-    ).run(today, id, toStage);
+      db.prepare(
+        `UPDATE project_stages SET stage_status = '进行中', completed_at = '', entered_at = ? WHERE project_id = ? AND stage_name = ?`
+      ).run(today, id, toStage);
 
-    db.prepare(
-      `UPDATE projects
-       SET current_stage = ?,
-           status = CASE WHEN ? = 1 THEN '归档' WHEN status = '归档' THEN '进行中' ELSE status END,
-           is_open_pool = CASE WHEN ? = 1 THEN 0 ELSE is_open_pool END
-       WHERE id = ?`
-    ).run(toStage, isArchiveStage ? 1 : 0, isArchiveStage ? 1 : 0, id);
+      db.prepare(
+        `UPDATE projects
+         SET current_stage = ?,
+             status = CASE WHEN ? = 1 THEN '归档' WHEN status = '归档' THEN '进行中' ELSE status END,
+             is_open_pool = CASE WHEN ? = 1 THEN 0 ELSE is_open_pool END,
+             core_borrowed = CASE WHEN ? = 1 THEN 0 ELSE core_borrowed END
+         WHERE id = ?`
+      ).run(toStage, isArchiveStage ? 1 : 0, isArchiveStage ? 1 : 0, isArchiveStage ? 1 : 0, id);
 
-    db.prepare(
-      `INSERT INTO project_stage_logs (project_id, from_stage, to_stage, operator_name, deliverable_note)
-       VALUES (?, ?, ?, ?, ?)`
-    ).run(id, proj.current_stage, toStage, req.user!.displayName, deliverableNote || '');
+      let archiveStageAffectedPairs: { engineerId: number; weekCode: string }[] = [];
+      if (isArchiveStage) {
+        archiveStageAffectedPairs = closeProjectResourcesOnArchiveInTx(id, today);
+      }
+
+      db.prepare(
+        `INSERT INTO project_stage_logs (project_id, from_stage, to_stage, operator_name, deliverable_note)
+         VALUES (?, ?, ?, ?, ?)`
+      ).run(id, proj.current_stage, toStage, req.user!.displayName, deliverableNote || '');
+      db.exec('COMMIT');
+      for (const pair of archiveStageAffectedPairs) {
+        syncEngineerWeekOverDispatchStatus(pair.engineerId, pair.weekCode);
+      }
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore if already committed
+      }
+      throw err;
+    }
 
     writeAuditLog({
       module: '阶段流转',
@@ -1729,6 +2478,10 @@ projectsAndDispatchRouter.post(
       return;
     }
     if (!assertCanManageProject(req.user!, proj, res)) return;
+    if (['已终止', '归档'].includes(proj.status)) {
+      res.status(400).json({ error: `项目「${proj.name}」当前状态为「${proj.status}」，不可新增阶段` });
+      return;
+    }
     const dup = db
       .prepare(`SELECT id FROM project_stages WHERE project_id = ? AND stage_name = ?`)
       .get(projectId, stageName);
@@ -1743,10 +2496,10 @@ projectsAndDispatchRouter.post(
     ).m;
     const r = db
       .prepare(
-        `INSERT INTO project_stages (project_id, stage_order, stage_name, planned_hours, owner_name, stage_status)
-         VALUES (?, ?, ?, ?, ?, '未开始')`
+        `INSERT INTO project_stages (project_id, stage_order, stage_name, planned_hours, manual_hours_locked, owner_name, stage_status)
+         VALUES (?, ?, ?, ?, ?, ?, '未开始')`
       )
-      .run(projectId, maxOrd + 1, stageName, plannedHours, req.user!.displayName);
+      .run(projectId, maxOrd + 1, stageName, plannedHours, plannedHours > 0 ? 1 : 0, req.user!.displayName);
 
     writeAuditLog({
       module: '阶段流转',
@@ -1781,12 +2534,25 @@ projectsAndDispatchRouter.put(
       return;
     }
     if (!assertCanManageProject(req.user!, proj, res)) return;
+    if (['已终止', '归档'].includes(proj.status)) {
+      res.status(400).json({ error: `项目「${proj.name}」当前状态为「${proj.status}」，不可修改配置或排期` });
+      return;
+    }
+    const existingStages = db
+      .prepare(`SELECT id FROM project_stages WHERE project_id = ?`)
+      .all(projectId) as { id: number }[];
+    const existingIdSet = new Set(existingStages.map((s) => Number(s.id)));
+    const uniqueStageIds = Array.from(new Set(stageIds.filter((n) => Number.isInteger(n) && existingIdSet.has(n))));
+    if (uniqueStageIds.length !== existingIdSet.size || uniqueStageIds.length !== stageIds.length) {
+      res.status(400).json({ error: '阶段排序 ID 列表不完整或包含无效/重复阶段 ID' });
+      return;
+    }
     db.exec('BEGIN');
     try {
       const upd = db.prepare(
         `UPDATE project_stages SET stage_order = ? WHERE id = ? AND project_id = ?`
       );
-      stageIds.forEach((sid, idx) => upd.run(idx + 1, sid, projectId));
+      uniqueStageIds.forEach((sid, idx) => upd.run(idx + 1, sid, projectId));
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
@@ -1825,7 +2591,80 @@ projectsAndDispatchRouter.patch(
 
     const allocations = Array.isArray(req.body?.allocations) ? req.body.allocations : [];
     if (allocations.length === 0) {
-      res.status(400).json({ error: '请提供阶段占比明细' });
+      res.status(400).json({ error: '请提供阶段预算明细' });
+      return;
+    }
+
+    const isDirectStageMode = allocations.some(
+      (a: any) => a?.plannedHours !== undefined || a?.plannedCost !== undefined
+    );
+
+    if (isDirectStageMode) {
+      let totalPlannedH = 0;
+      let totalPlannedC = 0;
+      const directItems: { stageId?: number; stageName: string; plannedHours: number; plannedCost: number }[] = [];
+      for (const a of allocations) {
+        const stageId = a?.stageId ? Number(a.stageId) : undefined;
+        const stageName = String(a?.stageName || '').trim();
+        const ph = Number(a?.plannedHours ?? 0);
+        const pc = Number(a?.plannedCost ?? 0);
+        if ((!stageId && !stageName) || !Number.isFinite(ph) || ph < 0 || !Number.isFinite(pc) || pc < 0) {
+          res.status(400).json({ error: '阶段预计工时与预计成本必须为非负数字' });
+          return;
+        }
+        const cleanH = Math.round(ph * 10) / 10;
+        const cleanC = Math.round(pc);
+        totalPlannedH += cleanH;
+        totalPlannedC += cleanC;
+        directItems.push({ stageId, stageName, plannedHours: cleanH, plannedCost: cleanC });
+      }
+
+      db.exec('BEGIN');
+      try {
+        for (const item of directItems) {
+          const lockedFlag = 1;
+          if (item.stageId) {
+            db.prepare(
+              `UPDATE project_stages SET planned_hours = ?, planned_cost = ?, manual_hours_locked = ? WHERE id = ? AND project_id = ?`
+            ).run(item.plannedHours, item.plannedCost, lockedFlag, item.stageId, projectId);
+          } else {
+            db.prepare(
+              `UPDATE project_stages SET planned_hours = ?, planned_cost = ?, manual_hours_locked = ? WHERE project_id = ? AND stage_name = ?`
+            ).run(item.plannedHours, item.plannedCost, lockedFlag, projectId, item.stageName);
+          }
+        }
+        const allStageRows = db
+          .prepare(`SELECT id, planned_hours, planned_cost FROM project_stages WHERE project_id = ?`)
+          .all(projectId) as { id: number; planned_hours: number; planned_cost: number }[];
+        const fullH = allStageRows.reduce((s, r) => s + Math.max(0, Number(r.planned_hours || 0)), 0);
+        const fullC = allStageRows.reduce((s, r) => s + Math.max(0, Number(r.planned_cost || 0)), 0);
+        const updRatio = db.prepare(`UPDATE project_stages SET hours_ratio = ?, cost_ratio = ? WHERE id = ?`);
+        for (const sr of allStageRows) {
+          const hr = fullH > 0 ? Math.round((Math.max(0, Number(sr.planned_hours || 0)) / fullH) * 1000) / 10 : 0;
+          const cr = fullC > 0 ? Math.round((Math.max(0, Number(sr.planned_cost || 0)) / fullC) * 1000) / 10 : 0;
+          updRatio.run(hr, cr, sr.id);
+        }
+        totalPlannedH = fullH;
+        totalPlannedC = fullC;
+        db.exec('COMMIT');
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // ignore
+        }
+        throw err;
+      }
+
+      writeAuditLog({
+        module: '阶段流转',
+        action: '调整阶段预计工时与成本',
+        targetCode: proj.project_code,
+        detail: `更新项目 ${proj.name} 各阶段预计工时（合计 ${Math.round(totalPlannedH * 10) / 10}h）与预计成本（合计 ¥${Math.round(totalPlannedC)}）`,
+        operatorName: req.user!.displayName,
+        operatorRole: req.user!.role,
+      });
+      res.json({ ok: true });
       return;
     }
 
@@ -1857,11 +2696,11 @@ projectsAndDispatchRouter.patch(
       for (const item of normalized) {
         if (item.stageId) {
           db.prepare(
-            `UPDATE project_stages SET hours_ratio = ?, cost_ratio = ? WHERE id = ? AND project_id = ?`
+            `UPDATE project_stages SET hours_ratio = ?, cost_ratio = ?, manual_hours_locked = 0 WHERE id = ? AND project_id = ?`
           ).run(item.hoursRatio, item.costRatio, item.stageId, projectId);
         } else {
           db.prepare(
-            `UPDATE project_stages SET hours_ratio = ?, cost_ratio = ? WHERE project_id = ? AND stage_name = ?`
+            `UPDATE project_stages SET hours_ratio = ?, cost_ratio = ?, manual_hours_locked = 0 WHERE project_id = ? AND stage_name = ?`
           ).run(item.hoursRatio, item.costRatio, projectId, item.stageName);
         }
       }
@@ -1889,6 +2728,264 @@ projectsAndDispatchRouter.patch(
 );
 
 projectsAndDispatchRouter.patch(
+  '/projects/:id/stages/:stageId/schedule',
+  requireAuth,
+  requireRoles('admin', 'pm', 'dispatcher'),
+  (req, res) => {
+    const projectId = Number(req.params.id);
+    const stageId = Number(req.params.stageId);
+    const proj = db.prepare(`SELECT * FROM projects WHERE id = ?`).get(projectId) as
+      | Record<string, any>
+      | undefined;
+    if (!proj) {
+      res.status(404).json({ error: '项目不存在' });
+      return;
+    }
+    if (!assertCanManageProject(req.user!, proj, res)) return;
+    if (['已终止', '归档'].includes(proj.status)) {
+      res.status(400).json({ error: '已终止或已归档项目不可修改阶段排期' });
+      return;
+    }
+    const stage = db
+      .prepare(`SELECT * FROM project_stages WHERE id = ? AND project_id = ?`)
+      .get(stageId, projectId) as Record<string, any> | undefined;
+    if (!stage) {
+      res.status(404).json({ error: '阶段不存在' });
+      return;
+    }
+    if (stage.stage_status === '已完成') {
+      res.status(400).json({ error: '已完成阶段不可修改排期或手工周工时覆盖' });
+      return;
+    }
+
+    const { planStartDate, planEndDate, distributionCurve, manualWeeklyOverrides } = req.body || {};
+    const nextStart =
+      planStartDate !== undefined ? String(planStartDate || '').trim() : String(stage.plan_start_date || '');
+    const nextEnd =
+      planEndDate !== undefined ? String(planEndDate || '').trim() : String(stage.plan_end_date || '');
+
+    if (nextStart && !isValidIsoDate(nextStart)) {
+      res.status(400).json({ error: `无效的阶段开始日期：${nextStart}` });
+      return;
+    }
+    if (nextEnd && !isValidIsoDate(nextEnd)) {
+      res.status(400).json({ error: `无效的阶段结束日期：${nextEnd}` });
+      return;
+    }
+    if ((nextStart && !nextEnd) || (!nextStart && nextEnd)) {
+      res.status(400).json({ error: '阶段计划开始日与结束日须同时填写或同时清空' });
+      return;
+    }
+    if (nextStart && nextEnd && nextEnd < nextStart) {
+      res.status(400).json({ error: '阶段计划结束日不能早于开始日' });
+      return;
+    }
+    if (nextStart && proj.plan_start_date && isValidIsoDate(proj.plan_start_date) && nextStart < proj.plan_start_date) {
+      res.status(400).json({
+        error: `阶段计划开始日（${nextStart}）不能早于项目计划启动日（${proj.plan_start_date}）`,
+      });
+      return;
+    }
+    if (nextEnd && proj.plan_d3_date && isValidIsoDate(proj.plan_d3_date) && nextEnd > proj.plan_d3_date) {
+      res.status(400).json({
+        error: `阶段计划结束日（${nextEnd}）不能超过项目 D3 交付日（${proj.plan_d3_date}），如需延后请先在项目设置调整 D3 交付日`,
+      });
+      return;
+    }
+
+    if (nextStart && nextEnd) {
+      const orderedStages = db
+        .prepare(`SELECT * FROM project_stages WHERE project_id = ? ORDER BY stage_order ASC`)
+        .all(projectId) as Record<string, any>[];
+      const resolvedWins = resolveProjectStageWindows(proj, orderedStages);
+      const curIdx = orderedStages.findIndex((s) => Number(s.id) === stageId);
+      for (let i = 0; i < curIdx; i++) {
+        const prev = orderedStages[i];
+        const prevWin = resolvedWins[i];
+        const hasPrevExplicit =
+          isValidIsoDate(String(prev.plan_start_date || '')) && isValidIsoDate(String(prev.plan_end_date || ''));
+        const refStart = hasPrevExplicit ? String(prev.plan_start_date) : prevWin.startDate;
+        const refEnd = hasPrevExplicit ? String(prev.plan_end_date) : prevWin.endDate;
+        if (nextStart < refStart || nextEnd < refEnd) {
+          res.status(400).json({
+            error: `阶段「${stage.stage_name}」（${nextStart}~${nextEnd}）不能早于前置阶段「${prev.stage_name}」（${refStart}~${refEnd}）`,
+          });
+          return;
+        }
+      }
+      for (let i = curIdx + 1; i < orderedStages.length; i++) {
+        const nextSt = orderedStages[i];
+        const nextWin = resolvedWins[i];
+        const hasNextExplicit =
+          isValidIsoDate(String(nextSt.plan_start_date || '')) && isValidIsoDate(String(nextSt.plan_end_date || ''));
+        if (hasNextExplicit) {
+          if (nextStart > String(nextSt.plan_start_date) || nextEnd > String(nextSt.plan_end_date)) {
+            res.status(400).json({
+              error: `阶段「${stage.stage_name}」（${nextStart}~${nextEnd}）不能晚于后续阶段「${nextSt.stage_name}」（${nextSt.plan_start_date}~${nextSt.plan_end_date}）`,
+            });
+            return;
+          }
+        } else if (nextWin && nextStart > nextWin.startDate) {
+          res.status(400).json({
+            error: `阶段「${stage.stage_name}」开始日（${nextStart}）不能晚于后续阶段「${nextSt.stage_name}」排期开始日（${nextWin.startDate}）`,
+          });
+          return;
+        }
+      }
+
+      const dispRange = db
+        .prepare(
+          `SELECT MIN(plan_start_date) as min_d,
+                  MAX(CASE WHEN due_date != '' THEN due_date ELSE plan_start_date END) as max_d
+           FROM dispatches
+           WHERE project_id = ? AND stage_name = ? AND dispatch_status != '已撤销' AND plan_start_date != ''`
+        )
+        .get(projectId, stage.stage_name) as { min_d: string | null; max_d: string | null } | undefined;
+      const tsRange = db
+        .prepare(
+          `SELECT MIN(work_date) as min_d, MAX(work_date) as max_d
+           FROM timesheets
+           WHERE project_id = ? AND stage_name = ? AND status != '驳回' AND work_date != ''`
+        )
+        .get(projectId, stage.stage_name) as { min_d: string | null; max_d: string | null } | undefined;
+      const earliestDates = [dispRange?.min_d, tsRange?.min_d].filter((d): d is string => Boolean(d && isValidIsoDate(d)));
+      const latestDates = [dispRange?.max_d, tsRange?.max_d].filter((d): d is string => Boolean(d && isValidIsoDate(d)));
+      if (earliestDates.length > 0 && nextStart > earliestDates.sort()[0]) {
+        res.status(400).json({
+          error: `阶段「${stage.stage_name}」在 ${earliestDates[0]} 已有已派工/已报工记录，开始日不可晚于该日期`,
+        });
+        return;
+      }
+      if (latestDates.length > 0 && nextEnd < latestDates.sort().reverse()[0]) {
+        res.status(400).json({
+          error: `阶段「${stage.stage_name}」在 ${latestDates[0]} 已有已派工/已报工记录，结束日不可早于该日期`,
+        });
+        return;
+      }
+    }
+
+    const nextCurve =
+      distributionCurve !== undefined
+        ? String(distributionCurve).trim()
+        : String(stage.distribution_curve || '均布');
+    if (!(STAGE_DISTRIBUTION_CURVES as readonly string[]).includes(nextCurve)) {
+      res.status(400).json({ error: `无效的摊分权重曲线：${nextCurve}` });
+      return;
+    }
+
+    let nextOverridesJson = String(stage.manual_weekly_overrides || '{}');
+    if (manualWeeklyOverrides !== undefined) {
+      if (
+        !manualWeeklyOverrides ||
+        typeof manualWeeklyOverrides !== 'object' ||
+        Array.isArray(manualWeeklyOverrides)
+      ) {
+        res.status(400).json({ error: '手工周工时覆盖参数格式无效' });
+        return;
+      }
+      const cleanMap: Record<string, number> = {};
+      for (const [rawWc, rawVal] of Object.entries(manualWeeklyOverrides as Record<string, unknown>)) {
+        const wc = normalizeWeekCode(rawWc);
+        const val = Number(rawVal);
+        if (!isValidWeekCode(wc) || !Number.isFinite(val) || val < 0) {
+          res.status(400).json({ error: `无效的手工周覆盖项：${rawWc} = ${rawVal}` });
+          return;
+        }
+        cleanMap[wc] = Math.round(val * 10) / 10;
+      }
+      if (Object.keys(cleanMap).length > 0) {
+        const allStages = db
+          .prepare(`SELECT id, planned_hours FROM project_stages WHERE project_id = ? ORDER BY stage_order ASC`)
+          .all(projectId) as { id: number; planned_hours: number }[];
+        const totalStagePlanned = allStages.reduce((s, x) => s + Math.max(0, Number(x.planned_hours || 0)), 0);
+        const isFirstStage = allStages.length > 0 && Number(allStages[0].id) === stageId;
+        let stageBudgetHours = Math.max(0, Number(stage.planned_hours || 0));
+        if (totalStagePlanned <= 0 && isFirstStage && Number(proj.budget_hours || 0) > 0) {
+          stageBudgetHours = Number(proj.budget_hours || 0);
+        }
+        const explicitAgg = db
+          .prepare(
+            `SELECT COALESCE(SUM(demand_hours), 0) as h
+             FROM project_role_demands
+             WHERE project_id = ? AND stage_name = ? AND stage_name != '全周期'`
+          )
+          .get(projectId, stage.stage_name) as { h: number };
+        const explicitCovered = Math.max(0, Number(explicitAgg?.h || 0));
+        const allocatableHours = Math.max(0, Math.round((stageBudgetHours - explicitCovered) * 10) / 10);
+        const overrideSum = Math.round(Object.values(cleanMap).reduce((s, v) => s + v, 0) * 10) / 10;
+        if (overrideSum > allocatableHours + 0.05) {
+          res.status(400).json({
+            error: `手工周工时覆盖合计（${overrideSum}h）不能超过阶段可摊分计划工时（${allocatableHours}h）`,
+          });
+          return;
+        }
+      }
+      nextOverridesJson = JSON.stringify(cleanMap);
+    } else if (nextStart && isValidIsoDate(nextStart) && stage.plan_start_date && isValidIsoDate(stage.plan_start_date) && nextStart !== stage.plan_start_date) {
+      const deltaDays = Math.round(
+        (new Date(`${nextStart}T00:00:00Z`).getTime() - new Date(`${stage.plan_start_date}T00:00:00Z`).getTime()) /
+          (24 * 60 * 60 * 1000)
+      );
+      if (deltaDays !== 0) {
+        try {
+          const parsedOld = JSON.parse(nextOverridesJson || '{}');
+          if (parsedOld && typeof parsedOld === 'object' && !Array.isArray(parsedOld)) {
+            const shifted: Record<string, number> = {};
+            for (const [wc, val] of Object.entries(parsedOld)) {
+              const rng = weekCodeToDateRange(wc);
+              const dt = new Date(`${rng.start}T00:00:00Z`);
+              dt.setUTCDate(dt.getUTCDate() + deltaDays);
+              const newWc = dateToWeekCode(dt.toISOString().slice(0, 10));
+              shifted[newWc] = Number(((shifted[newWc] || 0) + Number(val || 0)).toFixed(1));
+            }
+            nextOverridesJson = JSON.stringify(shifted);
+          }
+        } catch {
+          // ignore malformed overrides
+        }
+      }
+    }
+
+    db.prepare(
+      `UPDATE project_stages
+       SET plan_start_date = ?, plan_end_date = ?, distribution_curve = ?, manual_weekly_overrides = ?
+       WHERE id = ? AND project_id = ?`
+    ).run(nextStart, nextEnd, nextCurve, nextOverridesJson, stageId, projectId);
+
+    if (nextStart && nextEnd) {
+      db.prepare(
+        `UPDATE project_role_demands
+         SET plan_start_date = ?, plan_end_date = ?, plan_onboard_date = ?
+         WHERE project_id = ? AND stage_name = ? AND fulfill_status != '已到位'`
+      ).run(nextStart, nextEnd, nextStart, projectId, stage.stage_name);
+    } else if (stage.plan_start_date || stage.plan_end_date) {
+      const updatedStages = db
+        .prepare(`SELECT * FROM project_stages WHERE project_id = ? ORDER BY stage_order ASC`)
+        .all(projectId) as Record<string, any>[];
+      const restoredWin = resolveProjectStageWindows(proj, updatedStages).find((w) => w.stageId === stageId);
+      const oldStart = String(stage.plan_start_date || '').trim();
+      db.prepare(
+        `UPDATE project_role_demands
+         SET plan_start_date = '',
+             plan_end_date = '',
+             plan_onboard_date = CASE WHEN ? != '' AND plan_onboard_date = ? THEN ? ELSE plan_onboard_date END
+         WHERE project_id = ? AND stage_name = ? AND fulfill_status != '已到位'`
+      ).run(oldStart, oldStart, restoredWin?.startDate || '', projectId, stage.stage_name);
+    }
+
+    writeAuditLog({
+      module: '阶段流转',
+      action: '维护阶段排期与摊分曲线',
+      targetCode: proj.project_code,
+      detail: `更新项目 ${proj.name} 阶段「${stage.stage_name}」排期 ${nextStart || '自动'}~${nextEnd || '自动'}（曲线：${nextCurve}）`,
+      operatorName: req.user!.displayName,
+      operatorRole: req.user!.role,
+    });
+    res.json({ ok: true });
+  }
+);
+
+projectsAndDispatchRouter.patch(
   '/projects/:id/stages/:stageId',
   requireAuth,
   requireRoles('admin', 'pm', 'dispatcher'),
@@ -1906,6 +3003,10 @@ projectsAndDispatchRouter.patch(
       return;
     }
     if (!assertCanManageProject(req.user!, proj, res)) return;
+    if (['已终止', '归档'].includes(proj.status)) {
+      res.status(400).json({ error: `项目「${proj.name}」当前状态为「${proj.status}」，不可修改配置或排期` });
+      return;
+    }
 
     const nextName =
       req.body?.stageName !== undefined ? String(req.body.stageName).trim() : st.stage_name;
@@ -1929,13 +3030,27 @@ projectsAndDispatchRouter.patch(
       }
     }
 
+    const nextManualLocked =
+      req.body?.plannedHours !== undefined ? (nextHours > 0 ? 1 : 0) : Number(st.manual_hours_locked || 0);
     db.exec('BEGIN');
     try {
-      db.prepare(`UPDATE project_stages SET stage_name = ?, planned_hours = ? WHERE id = ?`).run(
+      db.prepare(`UPDATE project_stages SET stage_name = ?, planned_hours = ?, manual_hours_locked = ? WHERE id = ?`).run(
         nextName,
         nextHours,
+        nextManualLocked,
         stageId
       );
+      if (req.body?.plannedHours !== undefined) {
+        const allStageRows = db
+          .prepare(`SELECT id, planned_hours FROM project_stages WHERE project_id = ?`)
+          .all(projectId) as { id: number; planned_hours: number }[];
+        const totalH = allStageRows.reduce((s, r) => s + Math.max(0, Number(r.planned_hours || 0)), 0);
+        const updRatio = db.prepare(`UPDATE project_stages SET hours_ratio = ? WHERE id = ?`);
+        for (const sr of allStageRows) {
+          const hr = totalH > 0 ? Math.round((Math.max(0, Number(sr.planned_hours || 0)) / totalH) * 1000) / 10 : 0;
+          updRatio.run(hr, sr.id);
+        }
+      }
       if (nextName !== st.stage_name) {
         if (proj.current_stage === st.stage_name) {
           db.prepare(`UPDATE projects SET current_stage = ? WHERE id = ?`).run(nextName, projectId);
@@ -1986,6 +3101,14 @@ projectsAndDispatchRouter.delete(
       return;
     }
     if (!assertCanManageProject(req.user!, proj, res)) return;
+    if (['已终止', '归档'].includes(proj.status)) {
+      res.status(400).json({ error: `项目「${proj.name}」当前状态为「${proj.status}」，不可删除阶段` });
+      return;
+    }
+    if (st.stage_status === '已完成') {
+      res.status(400).json({ error: `阶段「${st.stage_name}」已完成，不可删除` });
+      return;
+    }
     const totalStages = (
       db.prepare(`SELECT COUNT(*) as cnt FROM project_stages WHERE project_id = ?`).get(projectId) as {
         cnt: number;
@@ -2135,7 +3258,7 @@ projectsAndDispatchRouter.post(
       return;
     }
     if (!assertCanManageProject(req.user!, projCheck, res)) return;
-    if (['已终止', '归档'].includes(projCheck.status)) {
+    if (['暂停', '已终止', '归档'].includes(projCheck.status)) {
       res.status(400).json({ error: `项目「${projCheck.name}」当前状态为「${projCheck.status}」，不可新增项目组成员` });
       return;
     }
@@ -2145,6 +3268,10 @@ projectsAndDispatchRouter.post(
       .get(Number(engineerId)) as Record<string, any> | undefined;
     if (!eng) {
       res.status(404).json({ error: '工程师不存在' });
+      return;
+    }
+    if (Number(eng.is_active ?? 1) === 0) {
+      res.status(400).json({ error: `工程师「${eng.name}」账号已停用，不可加入项目组` });
       return;
     }
 
@@ -2233,6 +3360,10 @@ projectsAndDispatchRouter.patch(
       | Record<string, any>
       | undefined;
     if (projCheck && !assertCanManageProject(req.user!, projCheck, res)) return;
+    if (projCheck && ['暂停', '已终止', '归档'].includes(projCheck.status)) {
+      res.status(400).json({ error: `项目「${projCheck.name}」当前状态为「${projCheck.status}」，不可变更项目组成员状态` });
+      return;
+    }
     if (!String(changeReason || '').trim()) {
       res.status(400).json({ error: '成员退出或角色调整必须填写变更原因（留痕要求）' });
       return;
@@ -2247,6 +3378,13 @@ projectsAndDispatchRouter.patch(
     if (existing.member_status === '已退出' && nextStatus === '在组') {
       if (projCheck && ['已终止', '归档'].includes(projCheck.status)) {
         res.status(400).json({ error: `项目「${projCheck.name}」当前状态为「${projCheck.status}」，不可恢复成员入组` });
+        return;
+      }
+      const restoreEng = db
+        .prepare(`SELECT id, name, is_active FROM engineers WHERE id = ?`)
+        .get(existing.engineer_id) as { id: number; name: string; is_active?: number } | undefined;
+      if (!restoreEng || Number(restoreEng.is_active ?? 1) === 0) {
+        res.status(400).json({ error: `工程师「${restoreEng?.name || existing.engineer_id}」档案已停用，不可恢复入组` });
         return;
       }
       const dupActive = db
@@ -2394,6 +3532,10 @@ projectsAndDispatchRouter.post(
       return;
     }
     if (!assertCanManageProject(req.user!, proj, res)) return;
+    if (['已终止', '归档'].includes(proj.status)) {
+      res.status(400).json({ error: `项目「${proj.name}」当前状态为「${proj.status}」，不可修改配置或排期` });
+      return;
+    }
     if (proj.status === '已终止') {
       res.status(400).json({ error: '已终止项目不可套用岗位模板，请先重新启动项目' });
       return;
@@ -2439,10 +3581,23 @@ projectsAndDispatchRouter.post(
       fulfillStatus,
       planOnboardDate,
       specialRequirements,
+      isKeyRole,
+      planStartDate,
+      planEndDate,
     } = req.body || {};
 
     if (!jobRole || !expLevel) {
       res.status(400).json({ error: '岗位和经验等级必须分开填写且不能为空' });
+      return;
+    }
+    const cleanStart = String(planStartDate || '').trim();
+    const cleanEnd = String(planEndDate || '').trim();
+    if ((cleanStart && !isValidIsoDate(cleanStart)) || (cleanEnd && !isValidIsoDate(cleanEnd))) {
+      res.status(400).json({ error: '岗位需求计划起止日期格式无效' });
+      return;
+    }
+    if (cleanStart && cleanEnd && cleanEnd < cleanStart) {
+      res.status(400).json({ error: '岗位需求计划结束日不能早于开始日' });
       return;
     }
     const normExpLevel = normalizeExpLevel(expLevel);
@@ -2461,17 +3616,17 @@ projectsAndDispatchRouter.post(
       return;
     }
     const proj = db
-      .prepare(`SELECT project_code, project_category, pm_user_id, status FROM projects WHERE id = ?`)
+      .prepare(`SELECT name, project_code, project_category, pm_user_id, status FROM projects WHERE id = ?`)
       .get(projectId) as
-      | { project_code: string; project_category: ProjectCategory; pm_user_id: number | null; status: string }
+      | { name: string; project_code: string; project_category: ProjectCategory; pm_user_id: number | null; status: string }
       | undefined;
     if (!proj) {
       res.status(404).json({ error: '项目不存在' });
       return;
     }
     if (!assertCanManageProject(req.user!, proj, res)) return;
-    if (proj.status === '已终止') {
-      res.status(400).json({ error: '已终止项目不可新增岗位需求，请先重新启动项目' });
+    if (['已终止', '归档'].includes(proj.status)) {
+      res.status(400).json({ error: '已终止或已归档项目不可新增岗位需求' });
       return;
     }
     const cleanStageInput = String(stageName || '').trim();
@@ -2480,11 +3635,21 @@ projectsAndDispatchRouter.post(
         ? '全周期'
         : mapStageToProjectCategory(cleanStageInput, proj.project_category, projectId);
 
+    const sTag = getRoleSeries(jobRole);
+    const keyFlag =
+      isKeyRole !== undefined
+        ? isKeyRole
+          ? 1
+          : 0
+        : isDefaultKeyRole(jobRole, normExpLevel)
+        ? 1
+        : 0;
+
     const r = db
       .prepare(
         `INSERT INTO project_role_demands
-          (project_id, stage_name, job_role, exp_level, demand_headcount, demand_hours, fulfill_status, plan_onboard_date, special_requirements)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          (project_id, stage_name, job_role, exp_level, demand_headcount, demand_hours, series, is_key_role, plan_start_date, plan_end_date, fulfill_status, plan_onboard_date, special_requirements)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         projectId,
@@ -2493,6 +3658,10 @@ projectsAndDispatchRouter.post(
         normExpLevel,
         Number(demandHeadcount || 1),
         Number(demandHours || 0),
+        sTag,
+        keyFlag,
+        cleanStart,
+        cleanEnd,
         fulfillStatus || '待到位',
         planOnboardDate || '',
         specialRequirements || ''
@@ -2517,8 +3686,17 @@ projectsAndDispatchRouter.patch(
   (req, res) => {
     const projectId = Number(req.params.id);
     const demandId = Number(req.params.demandId);
-    const { demandHeadcount, demandHours, fulfillStatus, expLevel, jobRole, stageName } =
-      req.body || {};
+    const {
+      demandHeadcount,
+      demandHours,
+      fulfillStatus,
+      expLevel,
+      jobRole,
+      stageName,
+      isKeyRole,
+      planStartDate,
+      planEndDate,
+    } = req.body || {};
     const existing = db
       .prepare(`SELECT * FROM project_role_demands WHERE id = ? AND project_id = ?`)
       .get(demandId, projectId) as Record<string, any> | undefined;
@@ -2527,9 +3705,17 @@ projectsAndDispatchRouter.patch(
       return;
     }
     const projDem = db
-      .prepare(`SELECT pm_user_id FROM projects WHERE id = ?`)
+      .prepare(`SELECT pm_user_id, name, status, project_category FROM projects WHERE id = ?`)
       .get(existing.project_id) as Record<string, any> | undefined;
-    if (projDem && !assertCanManageProject(req.user!, projDem, res)) return;
+    if (!projDem) {
+      res.status(404).json({ error: '关联项目不存在' });
+      return;
+    }
+    if (!assertCanManageProject(req.user!, projDem, res)) return;
+    if (['已终止', '归档'].includes(projDem.status)) {
+      res.status(400).json({ error: `项目「${projDem.name}」当前状态为「${projDem.status}」，不可修改岗位需求` });
+      return;
+    }
     if (demandHeadcount !== undefined && (!Number.isFinite(Number(demandHeadcount)) || Number(demandHeadcount) < 1)) {
       res.status(400).json({ error: '需求人数必须为大于等于 1 的数字' });
       return;
@@ -2547,20 +3733,72 @@ projectsAndDispatchRouter.patch(
       }
       nextExpLevel = norm;
     }
+    const nextJobRole = String(jobRole ?? existing.job_role).trim();
+    if (!nextJobRole || !JOB_ROLES.includes(nextJobRole as any)) {
+      res.status(400).json({ error: `无效的岗位名称：${jobRole}` });
+      return;
+    }
+    const nextStageName =
+      stageName !== undefined
+        ? !String(stageName).trim() || String(stageName).trim() === '全周期'
+          ? '全周期'
+          : mapStageToProjectCategory(
+              String(stageName).trim(),
+              projDem.project_category as ProjectCategory,
+              existing.project_id
+            )
+        : existing.stage_name;
+    const nextSeries = getRoleSeries(nextJobRole);
+    const nextIsKeyRole =
+      isKeyRole !== undefined
+        ? isKeyRole
+          ? 1
+          : 0
+        : jobRole !== undefined || expLevel !== undefined
+        ? isDefaultKeyRole(nextJobRole, nextExpLevel)
+          ? 1
+          : 0
+        : Number(existing.is_key_role || 0);
+    const nextDemStart =
+      planStartDate !== undefined ? String(planStartDate || '').trim() : String(existing.plan_start_date || '');
+    const nextDemEnd =
+      planEndDate !== undefined ? String(planEndDate || '').trim() : String(existing.plan_end_date || '');
+    if ((nextDemStart && !isValidIsoDate(nextDemStart)) || (nextDemEnd && !isValidIsoDate(nextDemEnd))) {
+      res.status(400).json({ error: '岗位需求计划起止日期格式无效' });
+      return;
+    }
+    if (nextDemStart && nextDemEnd && nextDemEnd < nextDemStart) {
+      res.status(400).json({ error: '岗位需求计划结束日不能早于开始日' });
+      return;
+    }
+
     db.prepare(
       `UPDATE project_role_demands
-       SET stage_name = ?, job_role = ?, exp_level = ?, demand_headcount = ?, demand_hours = ?, fulfill_status = ?
+       SET stage_name = ?, job_role = ?, exp_level = ?, demand_headcount = ?, demand_hours = ?,
+           series = ?, is_key_role = ?, plan_start_date = ?, plan_end_date = ?, fulfill_status = ?
        WHERE id = ?`
     ).run(
-      stageName !== undefined ? stageName : existing.stage_name,
-      jobRole ?? existing.job_role,
+      nextStageName,
+      nextJobRole,
       nextExpLevel,
       demandHeadcount !== undefined ? Number(demandHeadcount) : existing.demand_headcount,
       demandHours !== undefined ? Number(demandHours) : existing.demand_hours,
+      nextSeries,
+      nextIsKeyRole,
+      nextDemStart,
+      nextDemEnd,
       fulfillStatus ?? existing.fulfill_status,
       demandId
     );
-    syncProjectStageDemandHours(existing.project_id || projectId);
+    // 仅在工时、等级或阶段发生实质变更时同步阶段预算；切换关键岗位等元数据不覆盖手工阶段预算
+    if (demandHours !== undefined || expLevel !== undefined || stageName !== undefined) {
+      syncProjectStageDemandHours(
+        existing.project_id || projectId,
+        nextStageName !== existing.stage_name
+          ? { clearedStageName: existing.stage_name }
+          : undefined
+      );
+    }
     writeAuditLog({
       module: '岗位需求',
       action: '修改岗位需求',
@@ -2588,12 +3826,22 @@ projectsAndDispatchRouter.delete(
       return;
     }
     const projDem = db
-      .prepare(`SELECT pm_user_id FROM projects WHERE id = ?`)
+      .prepare(`SELECT pm_user_id, name, status FROM projects WHERE id = ?`)
       .get(existing.project_id) as Record<string, any> | undefined;
-    if (projDem && !assertCanManageProject(req.user!, projDem, res)) return;
+    if (!projDem) {
+      res.status(404).json({ error: '关联项目不存在' });
+      return;
+    }
+    if (!assertCanManageProject(req.user!, projDem, res)) return;
+    if (['已终止', '归档'].includes(projDem.status)) {
+      res.status(400).json({ error: `项目「${projDem.name}」当前状态为「${projDem.status}」，不可删除岗位需求` });
+      return;
+    }
     db.prepare(`UPDATE project_members SET demand_id = NULL WHERE demand_id = ?`).run(demandId);
     db.prepare(`DELETE FROM project_role_demands WHERE id = ?`).run(demandId);
-    syncProjectStageDemandHours(existing?.project_id || projectId);
+    syncProjectStageDemandHours(existing?.project_id || projectId, {
+      clearedStageName: existing.stage_name,
+    });
     writeAuditLog({
       module: '岗位需求',
       action: '删除岗位需求',
@@ -2638,6 +3886,10 @@ projectsAndDispatchRouter.post(
       .get(engId) as Record<string, any> | undefined;
     if (!eng) {
       res.status(404).json({ error: '工程师档案不存在' });
+      return;
+    }
+    if (Number(eng.is_active ?? 1) === 0) {
+      res.status(400).json({ error: `工程师「${eng.name}」档案已停用，不可报名认领项目` });
       return;
     }
     if (eng.resource_type !== 'FLOAT') {
@@ -2715,7 +3967,7 @@ projectsAndDispatchRouter.get('/claims', requireAuth, (req, res) => {
     user.role === 'engineer'
       ? db
           .prepare(
-            `SELECT c.*, p.name as project_name, p.project_code, p.customer_business, e.name as engineer_name, e.job_role, e.exp_level
+            `SELECT c.*, p.name as project_name, p.project_code, p.customer_business, p.is_presales, e.name as engineer_name, e.job_role, e.exp_level
              FROM project_claims c
              JOIN projects p ON p.id = c.project_id
              JOIN engineers e ON e.id = c.engineer_id
@@ -2725,7 +3977,7 @@ projectsAndDispatchRouter.get('/claims', requireAuth, (req, res) => {
           .all(user.engineerId || -1)
       : db
           .prepare(
-            `SELECT c.*, p.name as project_name, p.project_code, p.customer_business, e.name as engineer_name, e.job_role, e.exp_level
+            `SELECT c.*, p.name as project_name, p.project_code, p.customer_business, p.is_presales, e.name as engineer_name, e.job_role, e.exp_level
              FROM project_claims c
              JOIN projects p ON p.id = c.project_id
              JOIN engineers e ON e.id = c.engineer_id
@@ -2765,11 +4017,22 @@ projectsAndDispatchRouter.post(
       return;
     }
     if (!assertCanManageProject(req.user!, claimProj, res)) return;
-    if (decision === '已通过' && ['已终止', '归档'].includes(claimProj.status)) {
+    if (decision === '已通过' && ['已终止', '归档', '暂停'].includes(claimProj.status)) {
       res.status(400).json({ error: `项目「${claimProj.name}」当前状态为「${claimProj.status}」，不可同意入组` });
       return;
     }
     if (decision === '已通过') {
+      const claimEng = db
+        .prepare(`SELECT id, name, exp_level, is_active FROM engineers WHERE id = ?`)
+        .get(claim.engineer_id) as Record<string, any> | undefined;
+      if (!claimEng) {
+        res.status(404).json({ error: '关联工程师档案不存在' });
+        return;
+      }
+      if (Number(claimEng.is_active ?? 1) === 0) {
+        res.status(400).json({ error: `工程师「${claimEng.name}」档案已停用，不可审核通过入组` });
+        return;
+      }
       try {
         requireApprovedCoreBorrow(claim.engineer_id, claim.project_id);
       } catch (err: any) {
@@ -2778,34 +4041,41 @@ projectsAndDispatchRouter.post(
       }
     }
     const now = getLocalDateTimeStr();
-    db.prepare(
-      `UPDATE project_claims SET status = ?, reviewer_name = ?, review_comment = ?, reviewed_at = ? WHERE id = ?`
-    ).run(decision, req.user!.displayName, reviewComment || '', now, id);
+    db.exec('BEGIN');
+    try {
+      db.prepare(
+        `UPDATE project_claims SET status = ?, reviewer_name = ?, review_comment = ?, reviewed_at = ? WHERE id = ?`
+      ).run(decision, req.user!.displayName, reviewComment || '', now, id);
 
-    if (decision === '已通过') {
-      const inTeam = db
-        .prepare(
-          `SELECT id FROM project_members WHERE project_id = ? AND engineer_id = ? AND member_status = '在组'`
-        )
-        .get(claim.project_id, claim.engineer_id);
-      if (!inTeam) {
-        const eng = db
-          .prepare(`SELECT * FROM engineers WHERE id = ?`)
-          .get(claim.engineer_id) as Record<string, any>;
-        const memCode = nextCode('MEM', 'project_members', 'member_code');
-        db.prepare(
-          `INSERT INTO project_members
-            (member_code, project_id, engineer_id, member_role, assigned_job_role, exp_level, join_date, member_status, change_reason)
-           VALUES (?, ?, ?, '协助工程师', ?, ?, ?, '在组', '开放项目池自主认领审批通过')`
-        ).run(
-          memCode,
-          claim.project_id,
-          claim.engineer_id,
-          claim.apply_job_role,
-          eng.exp_level,
-          now.slice(0, 10)
-        );
+      if (decision === '已通过') {
+        const inTeam = db
+          .prepare(
+            `SELECT id FROM project_members WHERE project_id = ? AND engineer_id = ? AND member_status = '在组'`
+          )
+          .get(claim.project_id, claim.engineer_id);
+        if (!inTeam) {
+          const eng = db
+            .prepare(`SELECT * FROM engineers WHERE id = ?`)
+            .get(claim.engineer_id) as Record<string, any>;
+          const memCode = nextCode('MEM', 'project_members', 'member_code');
+          db.prepare(
+            `INSERT INTO project_members
+              (member_code, project_id, engineer_id, member_role, assigned_job_role, exp_level, join_date, member_status, change_reason)
+             VALUES (?, ?, ?, '协助工程师', ?, ?, ?, '在组', '开放项目池自主认领审批通过')`
+          ).run(
+            memCode,
+            claim.project_id,
+            claim.engineer_id,
+            claim.apply_job_role,
+            eng.exp_level,
+            now.slice(0, 10)
+          );
+        }
       }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
     }
 
     writeAuditLog({
@@ -2825,7 +4095,8 @@ projectsAndDispatchRouter.get('/borrow-requests', requireAuth, (req, res) => {
   const user = req.user!;
   const baseQuery = `
     SELECT b.*, e.name as engineer_name, e.engineer_code, e.job_role, e.exp_level,
-           p.name as to_project_name, p.project_code as to_project_code, p.customer_business as to_business
+           p.name as to_project_name, p.project_code as to_project_code, p.customer_business as to_business,
+           p.is_presales as to_project_is_presales
     FROM borrow_requests b
     JOIN engineers e ON e.id = b.engineer_id
     JOIN projects p ON p.id = b.to_project_id
@@ -2871,6 +4142,10 @@ projectsAndDispatchRouter.post(
       res.status(404).json({ error: '工程师不存在' });
       return;
     }
+    if (Number(eng.is_active ?? 1) === 0) {
+      res.status(400).json({ error: `工程师「${eng.name}」账号已停用，不可发起借用` });
+      return;
+    }
     if (eng.resource_type !== 'CORE') {
       res.status(400).json({ error: '仅 Core 核心资源需要发起跨业务借用审批，浮动资源可直接入组' });
       return;
@@ -2885,7 +4160,7 @@ projectsAndDispatchRouter.post(
       return;
     }
     if (!assertCanManageProject(req.user!, toProj, res)) return;
-    if (['已终止', '归档'].includes(toProj.status)) {
+    if (['已终止', '归档', '暂停'].includes(toProj.status)) {
       res.status(400).json({ error: `项目「${toProj.name}」当前状态为「${toProj.status}」，不可发起借用申请` });
       return;
     }
@@ -2972,12 +4247,23 @@ projectsAndDispatchRouter.post(
       return;
     }
     if (decision === '通过') {
+      const targetEng = db
+        .prepare(`SELECT id, name, is_active FROM engineers WHERE id = ?`)
+        .get(brw.engineer_id) as { id: number; name: string; is_active?: number } | undefined;
+      if (!targetEng) {
+        res.status(404).json({ error: '被借工程师档案不存在' });
+        return;
+      }
+      if (Number(targetEng.is_active ?? 1) === 0) {
+        res.status(400).json({ error: `工程师「${targetEng.name}」档案已停用，不可审批通过借用` });
+        return;
+      }
       const targetProj = db
         .prepare(`SELECT name, status FROM projects WHERE id = ?`)
         .get(brw.to_project_id) as { name: string; status: string } | undefined;
-      if (!targetProj || ['已终止', '归档'].includes(targetProj.status)) {
+      if (!targetProj || ['暂停', '已终止', '归档'].includes(targetProj.status)) {
         res.status(400).json({
-          error: `目标项目「${targetProj?.name || brw.to_project_id}」已处于「${targetProj?.status || '无效'}」状态，不可审批通过借用`,
+          error: `目标项目「${targetProj?.name || brw.to_project_id}」当前状态为「${targetProj?.status || '无效'}」，不可审批通过借用`,
         });
         return;
       }
@@ -3049,6 +4335,17 @@ projectsAndDispatchRouter.post(
           brw.to_project_id,
           brw.engineer_id
         );
+      }
+
+      if (decision === '已归还') {
+        const remApproved = (
+          db
+            .prepare(`SELECT COUNT(*) as cnt FROM borrow_requests WHERE to_project_id = ? AND status = '通过'`)
+            .get(brw.to_project_id) as { cnt: number }
+        ).cnt;
+        if (remApproved === 0) {
+          db.prepare(`UPDATE projects SET core_borrowed = 0 WHERE id = ?`).run(brw.to_project_id);
+        }
       }
 
       if (decision === '通过') {
@@ -3134,7 +4431,7 @@ projectsAndDispatchRouter.get('/weekly-quotas', requireAuth, (req, res) => {
   ) as { id: number }[];
 
   const memberProjectsStmt = db.prepare(
-    `SELECT p.id, p.name, p.project_code, p.pm_name, p.pm_user_id
+    `SELECT p.id, p.name, p.project_code, p.pm_name, p.pm_user_id, p.is_presales
      FROM project_members pm
      JOIN projects p ON p.id = pm.project_id
      WHERE pm.engineer_id = ? AND pm.member_status = '在组' AND p.status NOT IN ('已终止', '归档')
@@ -3310,6 +4607,15 @@ projectsAndDispatchRouter.put(
     }
   }
 
+  const satChanged =
+    nextSatH !== cur.sat_overtime_hours ||
+    Number(nextSatProjectId || 0) !== Number(cur.sat_project_id || 0) ||
+    (satOvertimeReason !== undefined && satOvertimeReason !== cur.sat_overtime_reason);
+  const sunChanged =
+    nextSunH !== cur.sun_overtime_hours ||
+    Number(nextSunProjectId || 0) !== Number(cur.sun_project_id || 0) ||
+    (sunOvertimeReason !== undefined && sunOvertimeReason !== cur.sun_overtime_reason);
+
   if (nextSatH > 0) {
     if (!String(satOvertimeReason ?? cur.sat_overtime_reason).trim()) {
       res.status(400).json({ error: '周六加班须填写加班事由' });
@@ -3319,27 +4625,29 @@ projectsAndDispatchRouter.put(
       res.status(400).json({ error: '周六加班须选择所属项目，以便路由对应项目经理（PM）审批' });
       return;
     }
-    const satProj = db
-      .prepare(
-        `SELECT p.id, p.name, p.pm_name, p.pm_user_id, p.status FROM project_members pm JOIN projects p ON p.id = pm.project_id
-         WHERE pm.engineer_id = ? AND pm.project_id = ? AND pm.member_status = '在组'`
-      )
-      .get(targetEngId, nextSatProjectId) as
-      | { id: number; name: string; pm_name: string; pm_user_id: number | null; status: string }
-      | undefined;
-    if (!satProj) {
-      res.status(400).json({ error: '周六加班所选项目无效：该工程师不是该项目组的在组成员' });
-      return;
+    if (satChanged) {
+      const satProj = db
+        .prepare(
+          `SELECT p.id, p.name, p.pm_name, p.pm_user_id, p.status FROM project_members pm JOIN projects p ON p.id = pm.project_id
+           WHERE pm.engineer_id = ? AND pm.project_id = ? AND pm.member_status = '在组'`
+        )
+        .get(targetEngId, nextSatProjectId) as
+        | { id: number; name: string; pm_name: string; pm_user_id: number | null; status: string }
+        | undefined;
+      if (!satProj) {
+        res.status(400).json({ error: '周六加班所选项目无效：该工程师不是该项目组的在组成员' });
+        return;
+      }
+      if (['暂停', '已终止', '归档'].includes(satProj.status)) {
+        res.status(400).json({ error: `周六加班所选项目「${satProj.name}」当前状态为「${satProj.status}」` });
+        return;
+      }
+      if (req.user!.role === 'pm' && Number(satProj.pm_user_id) !== req.user!.userId) {
+        res.status(403).json({ error: '权限不足：项目经理仅可申报本人负责项目的周六加班' });
+        return;
+      }
+      resolvedSatApprover = satProj.pm_name || resolvedSatApprover;
     }
-    if (['已终止', '归档'].includes(satProj.status)) {
-      res.status(400).json({ error: `周六加班所选项目「${satProj.name}」已处于「${satProj.status}」状态` });
-      return;
-    }
-    if (req.user!.role === 'pm' && Number(satProj.pm_user_id) !== req.user!.userId) {
-      res.status(403).json({ error: '权限不足：项目经理仅可申报本人负责项目的周六加班' });
-      return;
-    }
-    resolvedSatApprover = satProj.pm_name || resolvedSatApprover;
   }
 
   if (nextSunH > 0) {
@@ -3351,27 +4659,29 @@ projectsAndDispatchRouter.put(
       res.status(400).json({ error: '周日加班须选择所属项目，以便路由对应项目经理（PM）审批' });
       return;
     }
-    const sunProj = db
-      .prepare(
-        `SELECT p.id, p.name, p.pm_name, p.pm_user_id, p.status FROM project_members pm JOIN projects p ON p.id = pm.project_id
-         WHERE pm.engineer_id = ? AND pm.project_id = ? AND pm.member_status = '在组'`
-      )
-      .get(targetEngId, nextSunProjectId) as
-      | { id: number; name: string; pm_name: string; pm_user_id: number | null; status: string }
-      | undefined;
-    if (!sunProj) {
-      res.status(400).json({ error: '周日加班所选项目无效：该工程师不是该项目组的在组成员' });
-      return;
+    if (sunChanged) {
+      const sunProj = db
+        .prepare(
+          `SELECT p.id, p.name, p.pm_name, p.pm_user_id, p.status FROM project_members pm JOIN projects p ON p.id = pm.project_id
+           WHERE pm.engineer_id = ? AND pm.project_id = ? AND pm.member_status = '在组'`
+        )
+        .get(targetEngId, nextSunProjectId) as
+        | { id: number; name: string; pm_name: string; pm_user_id: number | null; status: string }
+        | undefined;
+      if (!sunProj) {
+        res.status(400).json({ error: '周日加班所选项目无效：该工程师不是该项目组的在组成员' });
+        return;
+      }
+      if (['暂停', '已终止', '归档'].includes(sunProj.status)) {
+        res.status(400).json({ error: `周日加班所选项目「${sunProj.name}」当前状态为「${sunProj.status}」` });
+        return;
+      }
+      if (req.user!.role === 'pm' && Number(sunProj.pm_user_id) !== req.user!.userId) {
+        res.status(403).json({ error: '权限不足：项目经理仅可申报本人负责项目的周日加班' });
+        return;
+      }
+      resolvedSunApprover = sunProj.pm_name || resolvedSunApprover;
     }
-    if (['已终止', '归档'].includes(sunProj.status)) {
-      res.status(400).json({ error: `周日加班所选项目「${sunProj.name}」已处于「${sunProj.status}」状态` });
-      return;
-    }
-    if (req.user!.role === 'pm' && Number(sunProj.pm_user_id) !== req.user!.userId) {
-      res.status(403).json({ error: '权限不足：项目经理仅可申报本人负责项目的周日加班' });
-      return;
-    }
-    resolvedSunApprover = sunProj.pm_name || resolvedSunApprover;
   }
 
   const nextSatStatus =
@@ -3505,11 +4815,26 @@ projectsAndDispatchRouter.post(
         return;
       }
       const proj = db
-        .prepare(`SELECT pm_user_id FROM projects WHERE id = ?`)
-        .get(projId) as { pm_user_id: number } | undefined;
+        .prepare(`SELECT pm_user_id, status, name FROM projects WHERE id = ?`)
+        .get(projId) as { pm_user_id: number; status: string; name: string } | undefined;
       if (!proj || proj.pm_user_id !== req.user!.userId) {
         res.status(403).json({ error: '权限不足：仅对应项目的项目经理（PM）可审批该周末加班申请' });
         return;
+      }
+      if (['已终止', '归档', '暂停'].includes(proj.status)) {
+        res.status(400).json({ error: `所属项目「${proj.name}」当前状态为「${proj.status}」，不可审批加班` });
+        return;
+      }
+    } else if (decision === '已批准') {
+      const projId = dayType === 'sat' ? row.sat_project_id : row.sun_project_id;
+      if (projId) {
+        const proj = db
+          .prepare(`SELECT status, name FROM projects WHERE id = ?`)
+          .get(projId) as { status: string; name: string } | undefined;
+        if (proj && ['已终止', '归档', '暂停'].includes(proj.status)) {
+          res.status(400).json({ error: `所属项目「${proj.name}」当前状态为「${proj.status}」，不可审批通过加班` });
+          return;
+        }
       }
     }
 
@@ -3566,7 +4891,7 @@ projectsAndDispatchRouter.get('/dispatches', requireAuth, (req, res) => {
   const rows = db
     .prepare(
       `SELECT d.*,
-              p.project_code, p.name as project_name, p.customer_business,
+              p.project_code, p.name as project_name, p.customer_business, p.is_presales, p.status as project_status,
               e.engineer_code, e.name as engineer_name, e.resource_type, e.home_business,
               COALESCE((SELECT SUM(t.hours) FROM timesheets t WHERE t.dispatch_id = d.id AND t.work_category = '项目有效工时' AND t.status != '驳回'), 0) as cumulative_reported_hours
        FROM dispatches d
@@ -3596,7 +4921,7 @@ projectsAndDispatchRouter.get('/dispatches', requireAuth, (req, res) => {
         `SELECT p.name as project_name, p.project_code, SUM(d2.dispatch_hours) as hours
          FROM dispatches d2
          JOIN projects p ON p.id = d2.project_id
-         WHERE d2.engineer_id = ? AND UPPER(TRIM(d2.week_code)) = ? AND d2.project_id != ? AND d2.dispatch_status != '已撤销'
+         WHERE d2.engineer_id = ? AND UPPER(TRIM(d2.week_code)) = ? AND d2.project_id != ? AND d2.dispatch_status != '已撤销' AND p.status NOT IN ('已终止', '归档')
          GROUP BY d2.project_id`
       )
       .all(r.engineer_id, normWeek, r.project_id) as {
@@ -3610,8 +4935,8 @@ projectsAndDispatchRouter.get('/dispatches', requireAuth, (req, res) => {
       Math.max(0, Number(r.dispatch_hours) - cumRep).toFixed(2)
     );
     const isOverdue =
-      r.dispatch_status !== '已完成' &&
-      r.dispatch_status !== '已撤销' &&
+      r.dispatch_status === '已派工' &&
+      !['暂停', '已终止', '归档'].includes(String(r.project_status || '')) &&
       r.due_date < today &&
       remainingReportable > 0;
 
@@ -3824,8 +5149,20 @@ function insertSingleDispatchInTx(
   if (!weekCode || !engineerId || !dispatchHours) {
     throw new Error('派工周次、工程师、派工工时为必填项');
   }
-  if (Number(dispatchHours) <= 0) {
-    throw new Error('派工工时必须大于 0');
+  const dispHoursNum = Number(dispatchHours);
+  if (!Number.isInteger(dispHoursNum) || dispHoursNum < 1) {
+    throw new Error('派工工时必须为 >= 1 的整数小时（与报工整小时口径一致）');
+  }
+
+  const resolvedStageName = String(stageName || proj.current_stage || '').trim();
+  const stageCheck = db
+    .prepare(`SELECT stage_status FROM project_stages WHERE project_id = ? AND stage_name = ?`)
+    .get(proj.id, resolvedStageName) as { stage_status: string } | undefined;
+  if (!stageCheck) {
+    throw new Error(`项目「${proj.name}」不存在阶段「${resolvedStageName}」`);
+  }
+  if (stageCheck.stage_status === '已完成') {
+    throw new Error(`阶段「${resolvedStageName}」已完成，不可向已完成阶段下发新派工`);
   }
 
   const member = db
@@ -3840,6 +5177,12 @@ function insertSingleDispatchInTx(
   const eng = db
     .prepare(`SELECT * FROM engineers WHERE id = ?`)
     .get(Number(engineerId)) as Record<string, any>;
+  if (!eng || Number(eng.is_active ?? 1) === 0) {
+    throw new Error(`工程师「${eng?.name || engineerId}」账号已停用，不可派工`);
+  }
+  if (eng.status === '休假') {
+    throw new Error(`工程师「${eng.name}」当前状态为「休假」，不可下发派工`);
+  }
 
   const effectiveRevFlag = dispatchType === '临时增补' ? '异常修订' : revisionFlag || '正常';
   if (effectiveRevFlag === '异常修订' && !String(revisionReason || '').trim()) {
@@ -3941,6 +5284,10 @@ projectsAndDispatchRouter.post(
     }
     if (!assertCanManageProject(req.user!, proj, res)) return;
     if (['已终止', '归档'].includes(proj.status)) {
+      res.status(400).json({ error: `项目「${proj.name}」当前状态为「${proj.status}」，不可修改配置或排期` });
+      return;
+    }
+    if (['已终止', '归档', '暂停'].includes(proj.status)) {
       res.status(400).json({ error: `项目「${proj.name}」当前状态为「${proj.status}」，不可新增派工` });
       return;
     }
@@ -4005,6 +5352,10 @@ projectsAndDispatchRouter.post(
     }
     if (!assertCanManageProject(req.user!, proj, res)) return;
     if (['已终止', '归档'].includes(proj.status)) {
+      res.status(400).json({ error: `项目「${proj.name}」当前状态为「${proj.status}」，不可修改配置或排期` });
+      return;
+    }
+    if (['已终止', '归档', '暂停'].includes(proj.status)) {
       res.status(400).json({ error: `项目「${proj.name}」当前状态为「${proj.status}」，不可新增派工` });
       return;
     }
@@ -4110,7 +5461,7 @@ projectsAndDispatchRouter.patch(
       res.status(400).json({ error: `当前派工单状态为「${existing.dispatch_status}」，终态单据不可修订` });
       return;
     }
-    if (dispProj && ['已终止', '归档'].includes(dispProj.status)) {
+    if (dispProj && ['暂停', '已终止', '归档'].includes(dispProj.status)) {
       res.status(400).json({ error: `所属项目「${dispProj.name}」当前状态为「${dispProj.status}」，不可修订派工` });
       return;
     }
@@ -4129,6 +5480,36 @@ projectsAndDispatchRouter.patch(
       res.status(400).json({ error: `无效任务截止日期：${dueDate}` });
       return;
     }
+    if (cleanDueDate) {
+      if (dateToWeekCode(cleanDueDate) !== normalizeWeekCode(existing.week_code)) {
+        res.status(400).json({ error: `截止日期 ${cleanDueDate} 必须属于派工周次 ${existing.week_code}` });
+        return;
+      }
+      if (existing.plan_start_date && cleanDueDate < String(existing.plan_start_date)) {
+        res.status(400).json({ error: `截止日期 ${cleanDueDate} 不能早于任务开始日期 ${existing.plan_start_date}` });
+        return;
+      }
+    }
+    if (stageName !== undefined) {
+      const cleanStage = String(stageName).trim();
+      if (!cleanStage) {
+        res.status(400).json({ error: '阶段名称不能为空' });
+        return;
+      }
+      if (dispProj) {
+        const stageExists = db
+          .prepare(`SELECT id, stage_status FROM project_stages WHERE project_id = ? AND stage_name = ?`)
+          .get(existing.project_id, cleanStage) as { id: number; stage_status: string } | undefined;
+        if (!stageExists) {
+          res.status(400).json({ error: `项目不存在阶段「${cleanStage}」` });
+          return;
+        }
+        if (stageExists.stage_status === '已完成') {
+          res.status(400).json({ error: `阶段「${cleanStage}」已完成，不可将派工转入已完成阶段` });
+          return;
+        }
+      }
+    }
     const repAggRev = db
       .prepare(
         `SELECT COALESCE(SUM(hours), 0) as cum FROM timesheets WHERE dispatch_id = ? AND work_category = '项目有效工时' AND status != '驳回'`
@@ -4137,9 +5518,9 @@ projectsAndDispatchRouter.patch(
     const cumReportedRev = Number((repAggRev?.cum || 0).toFixed(2));
     if (
       dispatchHours !== undefined &&
-      (!Number.isFinite(Number(dispatchHours)) || Number(dispatchHours) <= 0 || Number(dispatchHours) < cumReportedRev - 1e-6)
+      (!Number.isInteger(Number(dispatchHours)) || Number(dispatchHours) < 1 || Number(dispatchHours) < cumReportedRev - 1e-6)
     ) {
-      res.status(400).json({ error: `派工工时不可低于已报工时（${cumReportedRev}h）` });
+      res.status(400).json({ error: `派工工时必须为 >= 1 的整数小时，且不可低于已报工时（${cumReportedRev}h）` });
       return;
     }
     if (dispatchStatus === '已撤销' && cumReportedRev > 0) {
@@ -4148,17 +5529,21 @@ projectsAndDispatchRouter.patch(
     }
 
     const nextDispatchStatus = dispatchStatus ?? existing.dispatch_status;
+    const hoursIncreased =
+      dispatchHours !== undefined && Number(dispatchHours) > Number(existing.dispatch_hours || 0);
     db.prepare(
       `UPDATE dispatches
        SET dispatch_hours = ?, due_date = ?, stage_name = ?, dispatch_status = ?,
+           coord_status = CASE WHEN ? = 1 THEN '无需协调' ELSE coord_status END,
            is_auto_settled = CASE WHEN ? = '已完成' THEN 0 ELSE is_auto_settled END,
            revision_flag = '异常修订', revision_reason = ?
        WHERE id = ?`
     ).run(
       dispatchHours !== undefined ? Number(dispatchHours) : existing.dispatch_hours,
       cleanDueDate ?? existing.due_date,
-      stageName ?? existing.stage_name,
+      stageName !== undefined ? String(stageName).trim() : existing.stage_name,
       nextDispatchStatus,
+      hoursIncreased ? 1 : 0,
       nextDispatchStatus,
       String(revisionReason).trim(),
       id
@@ -4203,7 +5588,7 @@ projectsAndDispatchRouter.post(
       res.status(400).json({ error: `当前派工单状态为「${existing.dispatch_status}」，终态单据不可执行协调操作` });
       return;
     }
-    if (dispProj && ['已终止', '归档'].includes(dispProj.status)) {
+    if (dispProj && ['暂停', '已终止', '归档'].includes(dispProj.status)) {
       res.status(400).json({ error: `所属项目「${dispProj.name}」当前状态为「${dispProj.status}」，不可协调派工` });
       return;
     }
@@ -4221,18 +5606,23 @@ projectsAndDispatchRouter.post(
         `UPDATE dispatches SET dispatch_status = '已派工', coord_status = '已确认放行', coord_note = ? WHERE id = ?`
       ).run(coordNote || '主管确认超派工放行', id);
     } else if (coordAction === '已减派') {
-      if (!newHours || Number(newHours) <= 0) {
-        res.status(400).json({ error: '减派必须填写调整后的正数工时' });
+      const nextH = Number(newHours);
+      if (!Number.isInteger(nextH) || nextH < 1) {
+        res.status(400).json({ error: '减派工时必须为 >= 1 的整数小时' });
         return;
       }
-      if (Number(newHours) < cumReportedAll - 1e-6) {
+      if (nextH >= Number(existing.dispatch_hours)) {
+        res.status(400).json({ error: `减派后工时（${nextH}h）必须小于原派工工时（${existing.dispatch_hours}h）` });
+        return;
+      }
+      if (nextH < cumReportedAll - 1e-6) {
         res.status(400).json({ error: `减派后工时不可低于已报工时（${cumReportedAll}h）` });
         return;
       }
       db.prepare(
         `UPDATE dispatches SET dispatch_hours = ?, coord_status = '已减派', coord_note = ?, revision_flag = '异常修订', revision_reason = ? WHERE id = ?`
       ).run(
-        Number(newHours),
+        nextH,
         coordNote || '超派工减派调整',
         coordNote || '超派工减派调整',
         id
@@ -4259,6 +5649,14 @@ projectsAndDispatchRouter.post(
       const newEng = db
         .prepare(`SELECT * FROM engineers WHERE id = ?`)
         .get(Number(newEngineerId)) as Record<string, any>;
+      if (!newEng || Number(newEng.is_active ?? 1) === 0) {
+        res.status(400).json({ error: `改派目标工程师「${newEng?.name || newEngineerId}」账号已停用` });
+        return;
+      }
+      if (newEng.status === '休假') {
+        res.status(400).json({ error: `改派目标工程师「${newEng.name}」当前状态为「休假」，不可改派` });
+        return;
+      }
 
       try {
         requireApprovedCoreBorrow(newEng.id, existing.project_id);
@@ -4371,13 +5769,23 @@ projectsAndDispatchRouter.post(
         res.status(400).json({ error: `无效目标周次：${newWeekCode}（需为合法的 YYYY-W##，如 2026-W51）` });
         return;
       }
+      if (cleanWeek <= normalizeWeekCode(existing.week_code)) {
+        res.status(400).json({ error: `顺延目标周次（${cleanWeek}）必须晚于原派工周次（${existing.week_code}）` });
+        return;
+      }
       const nextRange = weekCodeToDateRange(cleanWeek);
+      const nextWeekdays: string[] = [];
+      for (let di = 0; di < 5; di++) {
+        const dt = new Date(`${nextRange.start}T00:00:00Z`);
+        dt.setUTCDate(dt.getUTCDate() + di);
+        nextWeekdays.push(dt.toISOString().slice(0, 10));
+      }
       db.exec('BEGIN');
       try {
         db.prepare(
           `UPDATE dispatches
            SET week_code = ?, report_cycle = ?, plan_start_date = ?, due_date = ?,
-               dispatch_dates = '[]', date_type = '工作日', overtime_approved = 0, overtime_multiplier = 1.0,
+               dispatch_dates = ?, date_type = '工作日', overtime_approved = 0, overtime_multiplier = 1.0,
                coord_status = '已顺延', dispatch_status = '已派工', coord_note = ?
            WHERE id = ?`
         ).run(
@@ -4385,6 +5793,7 @@ projectsAndDispatchRouter.post(
           cleanWeek,
           nextRange.start,
           nextRange.end,
+          JSON.stringify(nextWeekdays),
           coordNote || `顺延至 ${cleanWeek}`,
           id
         );
@@ -4436,7 +5845,9 @@ projectsAndDispatchRouter.get(
     }
     const horizon = req.query.horizon ? Number(req.query.horizon) : undefined;
     const jobRole = String(req.query.jobRole || '');
-    const plan = buildMasterResourcePlan({ granularity, startWeek, horizon, jobRole });
+    const rawLifecycle = String(req.query.lifecycle || 'all');
+    const lifecycle = rawLifecycle === 'formal' || rawLifecycle === 'presales' ? rawLifecycle : 'all';
+    const plan = buildMasterResourcePlan({ granularity, startWeek, horizon, jobRole, lifecycle });
     res.json(plan);
   }
 );
@@ -4460,7 +5871,679 @@ projectsAndDispatchRouter.get(
     const sfNorm = normalizeExpLevel(req.query.seniorFilter);
     const seniorFilter =
       sfNorm === '高级工程师' || sfNorm === '资深工程师' ? sfNorm : 'all_senior';
-    const trend = buildAnnualDemandActualTrend({ year, period, jobRole, seniorFilter });
+    const rawLifecycle = String(req.query.lifecycle || 'all');
+    const lifecycle = rawLifecycle === 'formal' || rawLifecycle === 'presales' ? rawLifecycle : 'all';
+    const trend = buildAnnualDemandActualTrend({ year, period, jobRole, seniorFilter, lifecycle });
     res.json(trend);
+  }
+);
+
+// ==================== 9. 阶段一增强：按周需求摊分看板 & HR 未来供给维护 ====================
+projectsAndDispatchRouter.get(
+  '/master-plan/demand-by-week',
+  requireAuth,
+  requireRoles('admin', 'dispatcher', 'pm', 'hr'),
+  (req, res) => {
+    const granularity = req.query.granularity === 'month' ? 'month' : 'week';
+    const startWeek = req.query.startWeek ? normalizeWeekCode(req.query.startWeek) : '';
+    if (startWeek && !isValidWeekCode(startWeek)) {
+      res.status(400).json({ error: `无效起始周次：${startWeek}` });
+      return;
+    }
+    const horizon = req.query.horizon ? Number(req.query.horizon) : undefined;
+    const series = String(req.query.series || '');
+    const keyRoleOnly = req.query.keyRoleOnly === 'true' || req.query.keyRoleOnly === '1';
+    const keyRoleType = String(req.query.keyRoleType || '');
+    const projectId = req.query.projectId ? Number(req.query.projectId) : undefined;
+    const rawLifecycle = String(req.query.lifecycle || 'all');
+    const lifecycle = rawLifecycle === 'formal' || rawLifecycle === 'presales' ? rawLifecycle : 'all';
+    const plan = buildDemandSupplyPlan({
+      granularity,
+      startWeek,
+      horizon,
+      series,
+      keyRoleOnly,
+      keyRoleType,
+      projectId,
+      lifecycle,
+    });
+    res.json(plan);
+  }
+);
+
+projectsAndDispatchRouter.get(
+  '/future-supply',
+  requireAuth,
+  requireRoles('admin', 'dispatcher', 'pm', 'hr'),
+  (req, res) => {
+    const scopeType = req.query.scopeType ? String(req.query.scopeType) : '';
+    const rows = scopeType
+      ? db
+          .prepare(
+            `SELECT f.*, e.name as engineer_name, e.engineer_code
+             FROM future_supply_adjustments f
+             LEFT JOIN engineers e ON e.id = f.engineer_id
+             WHERE f.scope_type = ?
+             ORDER BY f.period_key ASC, f.id DESC`
+          )
+          .all(scopeType)
+      : db
+          .prepare(
+            `SELECT f.*, e.name as engineer_name, e.engineer_code
+             FROM future_supply_adjustments f
+             LEFT JOIN engineers e ON e.id = f.engineer_id
+             ORDER BY f.scope_type ASC, f.period_key ASC, f.id DESC`
+          )
+          .all();
+    res.json({ adjustments: rows });
+  }
+);
+
+projectsAndDispatchRouter.post(
+  '/future-supply',
+  requireAuth,
+  requireRoles('admin', 'dispatcher', 'hr'),
+  (req, res) => {
+    const {
+      scopeType,
+      periodKey,
+      changeType,
+      engineerId,
+      personName,
+      jobRole,
+      expLevel,
+      isKeyRole,
+      deltaHeadcount,
+      deltaBaseHours,
+      notes,
+    } = req.body || {};
+
+    if (!['week_person', 'month_role'].includes(String(scopeType))) {
+      res.status(400).json({ error: '无效的供给调整粒度（应为 week_person 或 month_role）' });
+      return;
+    }
+    if (!(FUTURE_SUPPLY_CHANGE_TYPES as readonly string[]).includes(String(changeType))) {
+      res.status(400).json({ error: `无效的供给变动类型：${changeType}` });
+      return;
+    }
+
+    let cleanPeriod = String(periodKey || '').trim();
+    if (scopeType === 'week_person') {
+      cleanPeriod = normalizeWeekCode(cleanPeriod);
+      if (!isValidWeekCode(cleanPeriod)) {
+        res.status(400).json({ error: `短期调整周期须为合法 ISO 周次（如 2026-W51）：${periodKey}` });
+        return;
+      }
+      if (!['请假', '调出', '新入职'].includes(String(changeType))) {
+        res.status(400).json({ error: '短期按周/人调整仅支持：请假 / 调出 / 新入职' });
+        return;
+      }
+    } else {
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(cleanPeriod)) {
+        res.status(400).json({ error: `中长期调整周期须为 YYYY-MM 月份格式：${periodKey}` });
+        return;
+      }
+      if (!['增员', '减员'].includes(String(changeType))) {
+        res.status(400).json({ error: '中长期按月调整仅支持：增员 / 减员' });
+        return;
+      }
+    }
+
+    let resolvedEngId: number | null = engineerId ? Number(engineerId) : null;
+    let resolvedPersonName = String(personName || '').trim();
+    let resolvedRole = String(jobRole || '').trim();
+    let resolvedExp = expLevel ? normalizeExpLevel(expLevel) || String(expLevel).trim() : '工程师';
+
+    if (resolvedEngId) {
+      const eng = db.prepare(`SELECT * FROM engineers WHERE id = ?`).get(resolvedEngId) as
+        | Record<string, any>
+        | undefined;
+      if (!eng) {
+        res.status(404).json({ error: '所选工程师不存在' });
+        return;
+      }
+      resolvedPersonName = eng.name;
+      resolvedRole = eng.job_role;
+      resolvedExp = eng.exp_level;
+    } else if (scopeType === 'week_person' && ['请假', '调出'].includes(String(changeType))) {
+      res.status(400).json({ error: '请假或调出必须选择具体工程师' });
+      return;
+    } else if (scopeType === 'week_person' && changeType === '新入职' && !resolvedPersonName) {
+      res.status(400).json({ error: '新入职占位请填写姓名或备注标识' });
+      return;
+    }
+
+    if (!(JOB_ROLES as readonly string[]).includes(resolvedRole)) {
+      res.status(400).json({ error: `无效的岗位：${resolvedRole}` });
+      return;
+    }
+    const normExp = normalizeExpLevel(resolvedExp);
+    if (!normExp) {
+      res.status(400).json({ error: `无效的经验等级：${resolvedExp}` });
+      return;
+    }
+
+    const hcNum = Number(deltaHeadcount ?? (scopeType === 'week_person' ? 1 : 1));
+    let hrsNum = Number(deltaBaseHours ?? 0);
+    if (!Number.isFinite(hcNum) || hcNum < 0 || !Number.isFinite(hrsNum) || hrsNum < 0) {
+      res.status(400).json({ error: '调整人数与工时必须为非负数字' });
+      return;
+    }
+    if (scopeType === 'week_person' && changeType === '新入职' && hrsNum <= 0) {
+      hrsNum = 40 * Math.max(1, hcNum);
+    }
+    if (scopeType === 'week_person' && changeType === '请假' && hrsNum <= 0) {
+      res.status(400).json({ error: '请假调整请填写请假工时（小时数 > 0）' });
+      return;
+    }
+    if (scopeType === 'month_role' && hcNum <= 0) {
+      res.status(400).json({ error: '按月增减员请填写人数（> 0）' });
+      return;
+    }
+
+    const sTag = getRoleSeries(resolvedRole);
+    const keyFlag =
+      isKeyRole !== undefined
+        ? isKeyRole
+          ? 1
+          : 0
+        : isDefaultKeyRole(resolvedRole, normExp)
+        ? 1
+        : 0;
+
+    const r = db
+      .prepare(
+        `INSERT INTO future_supply_adjustments
+          (scope_type, period_key, change_type, engineer_id, person_name, job_role, exp_level, series, is_key_role, delta_headcount, delta_base_hours, notes, operator_name)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        scopeType,
+        cleanPeriod,
+        changeType,
+        resolvedEngId,
+        resolvedPersonName,
+        resolvedRole,
+        normExp,
+        sTag,
+        keyFlag,
+        hcNum,
+        hrsNum,
+        String(notes || '').trim(),
+        req.user!.displayName
+      );
+
+    writeAuditLog({
+      module: '主计划未来供给',
+      action: '新增未来供给调整',
+      targetCode: cleanPeriod,
+      detail: `[${cleanPeriod}] ${changeType} ${resolvedPersonName || `${resolvedRole}·${normExp}`}（人数：${hcNum}，基准工时：${hrsNum}h）`,
+      operatorName: req.user!.displayName,
+      operatorRole: req.user!.role,
+    });
+    res.status(201).json({ id: Number(r.lastInsertRowid) });
+  }
+);
+
+projectsAndDispatchRouter.patch(
+  '/future-supply/:id',
+  requireAuth,
+  requireRoles('admin', 'dispatcher', 'hr'),
+  (req, res) => {
+    const id = Number(req.params.id);
+    const existing = db
+      .prepare(`SELECT * FROM future_supply_adjustments WHERE id = ?`)
+      .get(id) as Record<string, any> | undefined;
+    if (!existing) {
+      res.status(404).json({ error: '未来供给调整记录不存在' });
+      return;
+    }
+    const { deltaHeadcount, deltaBaseHours, notes } = req.body || {};
+    const nextHc = deltaHeadcount !== undefined ? Number(deltaHeadcount) : Number(existing.delta_headcount);
+    const nextHrs = deltaBaseHours !== undefined ? Number(deltaBaseHours) : Number(existing.delta_base_hours);
+    if (!Number.isFinite(nextHc) || nextHc < 0 || !Number.isFinite(nextHrs) || nextHrs < 0) {
+      res.status(400).json({ error: '人数与工时必须为非负数字' });
+      return;
+    }
+    if (existing.scope_type === 'month_role' && nextHc <= 0) {
+      res.status(400).json({ error: '按月增减员人数必须大于 0' });
+      return;
+    }
+    if (existing.scope_type === 'week_person' && existing.change_type === '请假' && nextHrs <= 0) {
+      res.status(400).json({ error: '请假工时必须大于 0' });
+      return;
+    }
+    db.prepare(
+      `UPDATE future_supply_adjustments
+       SET delta_headcount = ?, delta_base_hours = ?, notes = ?, updated_at = datetime('now', 'localtime')
+       WHERE id = ?`
+    ).run(nextHc, nextHrs, notes !== undefined ? String(notes).trim() : existing.notes, id);
+    writeAuditLog({
+      module: '主计划未来供给',
+      action: '修改未来供给调整',
+      targetCode: existing.period_key,
+      detail: `修改 [${existing.period_key}] ${existing.change_type} ${existing.person_name || existing.job_role}（人数：${nextHc}，基准工时：${nextHrs}h）`,
+      operatorName: req.user!.displayName,
+      operatorRole: req.user!.role,
+    });
+    res.json({ ok: true });
+  }
+);
+
+projectsAndDispatchRouter.delete(
+  '/future-supply/:id',
+  requireAuth,
+  requireRoles('admin', 'dispatcher', 'hr'),
+  (req, res) => {
+    const id = Number(req.params.id);
+    const existing = db
+      .prepare(`SELECT * FROM future_supply_adjustments WHERE id = ?`)
+      .get(id) as Record<string, any> | undefined;
+    if (!existing) {
+      res.status(404).json({ error: '未来供给调整记录不存在' });
+      return;
+    }
+    db.prepare(`DELETE FROM future_supply_adjustments WHERE id = ?`).run(id);
+    writeAuditLog({
+      module: '主计划未来供给',
+      action: '删除未来供给调整',
+      targetCode: existing.period_key,
+      detail: `删除 [${existing.period_key}] ${existing.change_type} ${existing.person_name || existing.job_role}`,
+      operatorName: req.user!.displayName,
+      operatorRole: req.user!.role,
+    });
+    res.json({ ok: true });
+  }
+);
+
+// ==================== 10. 阶段二/三：AI平衡建议、拖拽模拟、多方案草稿与确认回写 ====================
+projectsAndDispatchRouter.post(
+  '/master-plan/simulate',
+  requireAuth,
+  requireRoles('admin', 'dispatcher', 'pm', 'hr'),
+  (req, res) => {
+    const body = req.body || {};
+    const params = body.params || {};
+    const items = Array.isArray(body.items) ? body.items : [];
+    const projectStatusChanges = Array.isArray(body.projectStatusChanges)
+      ? body.projectStatusChanges
+      : [];
+    const startWeek = params.startWeek ? normalizeWeekCode(params.startWeek) : '';
+    if (startWeek && !isValidWeekCode(startWeek)) {
+      res.status(400).json({ error: `无效起始周次：${startWeek}` });
+      return;
+    }
+    const result = simulateMasterPlan(
+      {
+        granularity: params.granularity === 'month' ? 'month' : 'week',
+        startWeek,
+        horizon: params.horizon ? Number(params.horizon) : undefined,
+        series: String(params.series || ''),
+        keyRoleOnly: Boolean(params.keyRoleOnly),
+        keyRoleType: String(params.keyRoleType || ''),
+        projectId: params.projectId ? Number(params.projectId) : undefined,
+        lifecycle:
+          params.lifecycle === 'formal' || params.lifecycle === 'presales' ? params.lifecycle : 'all',
+      },
+      items,
+      projectStatusChanges
+    );
+    if (!result.valid) {
+      res.status(400).json({ error: result.errors.join('；'), errors: result.errors });
+      return;
+    }
+    res.json(result);
+  }
+);
+
+projectsAndDispatchRouter.post(
+  '/master-plan/balance/advise',
+  requireAuth,
+  requireRoles('admin', 'dispatcher', 'pm', 'hr'),
+  async (req, res, next) => {
+    try {
+      const body = req.body || {};
+      const startWeek = body.startWeek ? normalizeWeekCode(body.startWeek) : '';
+      if (startWeek && !isValidWeekCode(startWeek)) {
+        res.status(400).json({ error: `无效起始周次：${startWeek}` });
+        return;
+      }
+      const advice = await generateBalanceAdvice({
+        granularity: 'week',
+        startWeek,
+        horizon: body.horizon ? Number(body.horizon) : 8,
+        series: String(body.series || ''),
+        keyRoleOnly: Boolean(body.keyRoleOnly),
+        keyRoleType: String(body.keyRoleType || ''),
+        projectId: body.projectId ? Number(body.projectId) : undefined,
+        lifecycle:
+          body.lifecycle === 'formal' || body.lifecycle === 'presales' ? body.lifecycle : 'all',
+      });
+      res.json(advice);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+projectsAndDispatchRouter.get(
+  '/master-plan/scenarios',
+  requireAuth,
+  requireRoles('admin', 'dispatcher', 'pm', 'hr'),
+  (_req, res) => {
+    const rows = db
+      .prepare(`SELECT * FROM master_plan_scenarios ORDER BY id DESC LIMIT 30`)
+      .all() as Record<string, any>[];
+    res.json({
+      scenarios: rows.map((r) => ({
+        ...r,
+        params: (() => {
+          try {
+            return JSON.parse(r.params_json || '{}');
+          } catch {
+            return {};
+          }
+        })(),
+        items: (() => {
+          try {
+            return JSON.parse(r.items_json || '[]');
+          } catch {
+            return [];
+          }
+        })(),
+        projectStatusChanges: (() => {
+          try {
+            return JSON.parse(r.project_status_changes_json || '[]');
+          } catch {
+            return [];
+          }
+        })(),
+        supplementary: (() => {
+          try {
+            return JSON.parse(r.supplementary_json || '[]');
+          } catch {
+            return [];
+          }
+        })(),
+      })),
+    });
+  }
+);
+
+projectsAndDispatchRouter.post(
+  '/master-plan/scenarios',
+  requireAuth,
+  requireRoles('admin', 'dispatcher', 'pm'),
+  (req, res) => {
+    const {
+      name,
+      sourceType,
+      params,
+      items,
+      projectStatusChanges,
+      explanation,
+      supplementaryAdvice,
+    } = req.body || {};
+    const cleanName = String(name || '').trim();
+    if (!cleanName) {
+      res.status(400).json({ error: '请填写候选方案名称' });
+      return;
+    }
+    const cleanSource = ['AI建议', '手工拖拽', '混合模拟'].includes(String(sourceType))
+      ? String(sourceType)
+      : '混合模拟';
+    const sim = simulateMasterPlan(
+      params || {},
+      Array.isArray(items) ? items : [],
+      Array.isArray(projectStatusChanges) ? projectStatusChanges : []
+    );
+    if (!sim.valid) {
+      res.status(400).json({ error: sim.errors.join('；'), errors: sim.errors });
+      return;
+    }
+
+    const code = nextCode('SCN', 'master_plan_scenarios', 'scenario_code');
+    const r = db
+      .prepare(
+        `INSERT INTO master_plan_scenarios
+          (scenario_code, name, source_type, status, params_json, items_json, project_status_changes_json,
+           before_sum_abs_gap_rate, after_sum_abs_gap_rate,
+           before_tight_weeks, after_tight_weeks,
+           before_ot_hours, after_ot_hours,
+           before_hard_gap_hours, after_hard_gap_hours,
+           explanation, supplementary_json, created_by, created_role)
+         VALUES (?, ?, ?, '草稿', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        code,
+        cleanName,
+        cleanSource,
+        JSON.stringify(params || {}),
+        JSON.stringify(sim.items || []),
+        JSON.stringify(
+          (sim.projectStatusChanges || []).map((c: any) => ({
+            projectId: c.projectId,
+            targetStatus: c.afterStatus,
+          }))
+        ),
+        sim.beforeMetrics!.sumAbsGapRate,
+        sim.afterMetrics!.sumAbsGapRate,
+        sim.beforeMetrics!.tightWeeks,
+        sim.afterMetrics!.tightWeeks,
+        sim.beforeMetrics!.totalOtStdHours,
+        sim.afterMetrics!.totalOtStdHours,
+        sim.beforeMetrics!.totalHardGapHours,
+        sim.afterMetrics!.totalHardGapHours,
+        String(explanation || ''),
+        JSON.stringify(Array.isArray(supplementaryAdvice) ? supplementaryAdvice : []),
+        req.user!.displayName,
+        req.user!.role
+      );
+
+    writeAuditLog({
+      module: '主计划模拟',
+      action: '保存候选方案草稿',
+      targetCode: code,
+      detail: `保存主计划候选方案「${cleanName}」（${cleanSource}，包含 ${sim.items?.length || 0} 项调整，Σ|缺口率| ${sim.beforeMetrics!.sumAbsGapRate.toFixed(2)} → ${sim.afterMetrics!.sumAbsGapRate.toFixed(2)}）`,
+      operatorName: req.user!.displayName,
+      operatorRole: req.user!.role,
+    });
+    res.status(201).json({ id: Number(r.lastInsertRowid), scenarioCode: code });
+  }
+);
+
+projectsAndDispatchRouter.delete(
+  '/master-plan/scenarios/:id',
+  requireAuth,
+  requireRoles('admin', 'dispatcher'),
+  (req, res) => {
+    const id = Number(req.params.id);
+    const existing = db
+      .prepare(`SELECT scenario_code, name FROM master_plan_scenarios WHERE id = ?`)
+      .get(id) as { scenario_code: string; name: string } | undefined;
+    if (!existing) {
+      res.status(404).json({ error: '候选方案不存在' });
+      return;
+    }
+    db.prepare(`DELETE FROM master_plan_scenarios WHERE id = ?`).run(id);
+    writeAuditLog({
+      module: '主计划模拟',
+      action: '删除候选方案',
+      targetCode: existing.scenario_code,
+      detail: `删除主计划候选方案「${existing.name}」（${existing.scenario_code}）`,
+      operatorName: req.user!.displayName,
+      operatorRole: req.user!.role,
+    });
+    res.json({ ok: true });
+  }
+);
+
+projectsAndDispatchRouter.post(
+  '/master-plan/apply',
+  requireAuth,
+  requireRoles('admin', 'dispatcher'),
+  (req, res) => {
+    try {
+      const { scenarioId, sourceType, sourceRef, items, projectStatusChanges, params } = req.body || {};
+      const cleanSource = ['AI建议', '手工拖拽', '混合模拟'].includes(String(sourceType))
+        ? (String(sourceType) as 'AI建议' | '手工拖拽' | '混合模拟')
+        : 'AI建议';
+      const result = applyMasterPlanAdjustments(
+        {
+          scenarioId: scenarioId ? Number(scenarioId) : undefined,
+          sourceType: cleanSource,
+          sourceRef,
+          items,
+          projectStatusChanges,
+          params,
+        },
+        req.user!
+      );
+      res.json(result);
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || '主计划回写失败' });
+    }
+  }
+);
+
+projectsAndDispatchRouter.get(
+  '/master-plan/adjustments',
+  requireAuth,
+  requireRoles('admin', 'dispatcher', 'pm', 'hr'),
+  (req, res) => {
+    const projectId = req.query.projectId ? Number(req.query.projectId) : 0;
+    const sourceType = req.query.sourceType ? String(req.query.sourceType) : '';
+    const decision = req.query.decision ? String(req.query.decision) : '';
+    const isPmScoped = req.user!.role === 'pm';
+    const conds: string[] = [];
+    const args: any[] = [];
+    if (isPmScoped) {
+      conds.push('p.pm_user_id = ?');
+      args.push(req.user!.userId);
+    }
+    if (projectId > 0) {
+      conds.push('a.project_id = ?');
+      args.push(projectId);
+    }
+    if (sourceType) {
+      conds.push('a.source_type = ?');
+      args.push(sourceType);
+    }
+    if (decision) {
+      conds.push('a.decision = ?');
+      args.push(decision);
+    }
+    const whereSql = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
+    const rows = db
+      .prepare(
+        `SELECT a.*
+         FROM master_plan_adjustments a
+         JOIN projects p ON p.id = a.project_id
+         ${whereSql}
+         ORDER BY a.id DESC LIMIT 200`
+      )
+      .all(...args);
+    const projectOptions = isPmScoped
+      ? db
+          .prepare(
+            `SELECT DISTINCT a.project_id as id, a.project_code as projectCode, a.project_name as name
+             FROM master_plan_adjustments a
+             JOIN projects p ON p.id = a.project_id
+             WHERE p.pm_user_id = ?
+             ORDER BY a.project_id DESC`
+          )
+          .all(req.user!.userId)
+      : db
+          .prepare(
+            `SELECT DISTINCT project_id as id, project_code as projectCode, project_name as name
+             FROM master_plan_adjustments
+             ORDER BY project_id DESC`
+          )
+          .all();
+    res.json({ adjustments: rows, projectOptions });
+  }
+);
+
+// 可选 AI 大模型配置（仅管理员可读写，读取时脱敏 api_key）
+projectsAndDispatchRouter.get(
+  '/ai-llm/config',
+  requireAuth,
+  requireRoles('admin'),
+  (_req, res) => {
+    const cfg = db.prepare(`SELECT * FROM ai_llm_config WHERE id = 1`).get() as
+      | Record<string, any>
+      | undefined;
+    const rawKey = String(cfg?.api_key || '');
+    const masked =
+      rawKey.length > 8
+        ? `${rawKey.slice(0, 4)}****${rawKey.slice(-4)}`
+        : rawKey.length > 0
+        ? '****'
+        : '';
+    res.json({
+      config: {
+        enabled: Number(cfg?.enabled || 0) === 1,
+        apiBaseUrl: cfg?.api_base_url || 'https://api.deepseek.com/v1',
+        hasApiKey: rawKey.length > 0,
+        apiKeyMasked: masked,
+        modelName: cfg?.model_name || 'deepseek-chat',
+        timeoutMs: Number(cfg?.timeout_ms || 15000),
+      },
+    });
+  }
+);
+
+projectsAndDispatchRouter.put(
+  '/ai-llm/config',
+  requireAuth,
+  requireRoles('admin'),
+  (req, res) => {
+    const { enabled, apiBaseUrl, apiKey, modelName, timeoutMs } = req.body || {};
+    const existing = db.prepare(`SELECT * FROM ai_llm_config WHERE id = 1`).get() as
+      | Record<string, any>
+      | undefined;
+    const nextEnabled = enabled ? 1 : 0;
+    const nextBaseUrl = String(apiBaseUrl || existing?.api_base_url || 'https://api.deepseek.com/v1').trim();
+    try {
+      const parsedUrl = new URL(nextBaseUrl);
+      if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+        res.status(400).json({ error: 'AI 接口地址仅支持 http 或 https 协议' });
+        return;
+      }
+    } catch {
+      res.status(400).json({ error: `无效的 AI 接口地址：${nextBaseUrl}` });
+      return;
+    }
+    const nextModel = String(modelName || existing?.model_name || 'deepseek-chat').trim();
+    if (!nextModel) {
+      res.status(400).json({ error: '模型名称不能为空' });
+      return;
+    }
+    if (timeoutMs !== undefined && timeoutMs !== '' && !Number.isFinite(Number(timeoutMs))) {
+      res.status(400).json({ error: '请求超时时间必须为有效数字（毫秒）' });
+      return;
+    }
+    const rawTimeout = timeoutMs !== undefined && timeoutMs !== '' ? Number(timeoutMs) : Number(existing?.timeout_ms || 15000);
+    const nextTimeout = Math.min(30000, Math.max(3000, rawTimeout));
+    const nextKey =
+      apiKey !== undefined && String(apiKey).trim() !== '' && !String(apiKey).includes('****')
+        ? String(apiKey).trim()
+        : String(existing?.api_key || '');
+
+    db.prepare(
+      `UPDATE ai_llm_config
+       SET enabled = ?, api_base_url = ?, api_key = ?, model_name = ?, timeout_ms = ?, updated_at = datetime('now', 'localtime')
+       WHERE id = 1`
+    ).run(nextEnabled, nextBaseUrl, nextKey, nextModel, nextTimeout);
+
+    writeAuditLog({
+      module: '系统配置',
+      action: '更新AI大模型解释配置',
+      targetCode: 'AI-LLM',
+      detail: `AI 大模型解释${nextEnabled ? '已启用' : '已关闭'}（模型：${nextModel}）`,
+      operatorName: req.user!.displayName,
+      operatorRole: req.user!.role,
+    });
+    res.json({ ok: true });
   }
 );

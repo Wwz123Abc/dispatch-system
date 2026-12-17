@@ -107,7 +107,7 @@ wecomRouter.get('/wecom/auth/url', (req, res) => {
     expiresAt: Date.now() + 5 * 60 * 1000,
   });
 
-  const baseUrl = (cfg.base_url || 'http://dispatch.colibri.com.cn:15081').replace(/\/+$/, '');
+  const baseUrl = (cfg.base_url || 'https://dispatch.colibri.com.cn:15081').replace(/\/+$/, '');
   const redirectUri = encodeURIComponent(`${baseUrl}/?wecom_callback=1`);
   const corpId = encodeURIComponent(cfg.corp_id.trim());
   const agentId = encodeURIComponent(cfg.agent_id.trim());
@@ -122,6 +122,10 @@ wecomRouter.get('/wecom/auth/url', (req, res) => {
 
 // 3. 企微授权回调换取系统 JWT（白名单强管控）
 wecomRouter.post('/wecom/auth/callback', async (req, res) => {
+  if (!checkAuthUrlRateLimit(req.ip || '')) {
+    res.status(429).json({ error: '登录请求过于频繁，请 1 分钟后再试' });
+    return;
+  }
   const { code, state } = req.body || {};
   if (!code || !state) {
     res.status(400).json({ error: '缺少企业微信授权 code 或 state 参数' });
@@ -262,7 +266,7 @@ wecomRouter.put('/wecom/config', requireAuth, requireRoles('admin'), (req, res) 
 
   const nextBaseUrl =
     baseUrl !== undefined
-      ? String(baseUrl).trim().replace(/\/+$/, '') || 'http://dispatch.colibri.com.cn:15081'
+      ? String(baseUrl).trim().replace(/\/+$/, '') || 'https://dispatch.colibri.com.cn:15081'
       : cur.base_url;
   try {
     const parsedUrl = new URL(nextBaseUrl);
@@ -271,7 +275,7 @@ wecomRouter.put('/wecom/config', requireAuth, requireRoles('admin'), (req, res) 
       return;
     }
   } catch {
-    res.status(400).json({ error: '系统访问域名格式无效，请填写完整 URL（如 http://dispatch.colibri.com.cn:15081）' });
+    res.status(400).json({ error: '系统访问域名格式无效，请填写完整 URL（如 https://dispatch.colibri.com.cn:15081）' });
     return;
   }
 
@@ -537,7 +541,7 @@ wecomRouter.post(
       const reqDeptSet = new Set(deptIds);
       const isPartialScope =
         !reqDeptSet.has(1) &&
-        (savedDepts.length === 0 || savedDepts.some((sd) => !reqDeptSet.has(sd)) || deptIds.length > 0);
+        (savedDepts.length === 0 || savedDepts.some((sd) => !reqDeptSet.has(sd)));
 
       const possiblyResigned = sysUsers
         .filter(
@@ -683,11 +687,12 @@ wecomRouter.post(
         }
 
         const customInitPwd = String(imp.initialPassword || '').trim();
+        if (customInitPwd && customInitPwd.length < 6) {
+          throw new Error(`成员「${name}」指定的初始密码长度不能少于 6 位`);
+        }
         const rawPassword =
           customInitPwd.length >= 6
             ? customInitPwd
-            : role === 'engineer'
-            ? 'Erp@2026'
             : crypto.randomBytes(16).toString('base64url');
 
         db.prepare(
@@ -722,10 +727,18 @@ wecomRouter.post(
           throw new Error('禁止停用系统中最后一个活跃管理员账号');
         }
         for (const uid of deactIds) {
+          const targetUser = db
+            .prepare(`SELECT engineer_id FROM users WHERE id = ?`)
+            .get(uid) as { engineer_id: number | null } | undefined;
           const upd = db
             .prepare(`UPDATE users SET is_active = 0, token_version = token_version + 1 WHERE id = ? AND is_active = 1`)
             .run(uid);
-          if (upd.changes > 0) deactivatedCount += 1;
+          if (upd.changes > 0) {
+            deactivatedCount += 1;
+            if (targetUser?.engineer_id) {
+              db.prepare(`UPDATE engineers SET is_active = 0 WHERE id = ?`).run(targetUser.engineer_id);
+            }
+          }
         }
       }
 

@@ -12,6 +12,12 @@ function initProduction() {
 
   db.exec(`
     PRAGMA foreign_keys = OFF;
+    DELETE FROM wecom_notify_logs;
+    DELETE FROM wecom_config;
+    DELETE FROM master_plan_adjustments;
+    DELETE FROM master_plan_scenarios;
+    DELETE FROM ai_llm_config;
+    DELETE FROM future_supply_adjustments;
     DELETE FROM stage_templates;
     DELETE FROM business_lines;
     DELETE FROM dingtalk_reconciliations;
@@ -38,6 +44,8 @@ function initProduction() {
     DELETE FROM engineers;
     DELETE FROM level_benchmarks;
     DELETE FROM sqlite_sequence;
+    INSERT OR IGNORE INTO wecom_config (id, base_url) VALUES (1, 'https://dispatch.colibri.com.cn:15081');
+    INSERT OR IGNORE INTO ai_llm_config (id, enabled) VALUES (1, 0);
     PRAGMA foreign_keys = ON;
   `);
 

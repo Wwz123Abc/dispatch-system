@@ -40,6 +40,7 @@ export function isWecomReady(cfg: WecomConfigRow = getWecomConfig()): boolean {
 let cachedTokenKey = '';
 let cachedAccessToken = '';
 let cachedTokenExpiresAt = 0;
+let tokenRefreshPromise: Promise<string> | null = null;
 
 function invalidateWecomTokenCache(): void {
   cachedTokenKey = '';
@@ -87,25 +88,37 @@ export async function getWecomAccessToken(forceRefresh = false): Promise<string>
     return cachedAccessToken;
   }
 
-  const url = `https://qyapi.weixin.qq.com/cgi-bin/gettoken?corpid=${encodeURIComponent(
-    cfg.corp_id.trim()
-  )}&corpsecret=${encodeURIComponent(cfg.app_secret.trim())}`;
-  const resp = await fetch(url, { signal: AbortSignal.timeout(6000) });
-  const data = (await resp.json()) as {
-    errcode?: number;
-    errmsg?: string;
-    access_token?: string;
-    expires_in?: number;
-  };
-  if (!resp.ok || data.errcode !== 0 || !data.access_token) {
-    throw new Error(
-      `获取企业微信 access_token 失败 (${data.errcode ?? resp.status}): ${data.errmsg || '未知错误'}`
-    );
+  if (tokenRefreshPromise) {
+    return tokenRefreshPromise;
   }
-  cachedTokenKey = key;
-  cachedAccessToken = data.access_token;
-  cachedTokenExpiresAt = nowSec + Number(data.expires_in || 7200);
-  return cachedAccessToken;
+
+  tokenRefreshPromise = (async () => {
+    const url = `https://qyapi.weixin.qq.com/cgi-bin/gettoken?corpid=${encodeURIComponent(
+      cfg.corp_id.trim()
+    )}&corpsecret=${encodeURIComponent(cfg.app_secret.trim())}`;
+    const resp = await fetch(url, { signal: AbortSignal.timeout(6000) });
+    const data = (await resp.json()) as {
+      errcode?: number;
+      errmsg?: string;
+      access_token?: string;
+      expires_in?: number;
+    };
+    if (!resp.ok || data.errcode !== 0 || !data.access_token) {
+      throw new Error(
+        `获取企业微信 access_token 失败 (${data.errcode ?? resp.status}): ${data.errmsg || '未知错误'}`
+      );
+    }
+    cachedTokenKey = key;
+    cachedAccessToken = data.access_token;
+    cachedTokenExpiresAt = Math.floor(Date.now() / 1000) + Number(data.expires_in || 7200);
+    return cachedAccessToken;
+  })();
+
+  try {
+    return await tokenRefreshPromise;
+  } finally {
+    tokenRefreshPromise = null;
+  }
 }
 
 export async function getWecomUserIdByCode(code: string): Promise<string> {
@@ -329,7 +342,7 @@ export async function sendWecomTextCard(params: {
   const cleanUsers = params.toUsers.filter((u) => String(u.wecomUserid || '').trim() !== '');
   if (cleanUsers.length === 0) return { sentCount: 0, failedCount: 0 };
 
-  const baseUrl = (cfg.base_url || 'http://dispatch.colibri.com.cn:15081').replace(/\/+$/, '');
+  const baseUrl = (cfg.base_url || 'https://dispatch.colibri.com.cn:15081').replace(/\/+$/, '');
   const jumpUrl = `${baseUrl}/?tab=${encodeURIComponent(params.tab)}`;
 
   try {

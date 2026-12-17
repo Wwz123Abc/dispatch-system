@@ -23,6 +23,8 @@ import {
   DEFAULT_LEVEL_CONFIG,
   getDefaultStandardRate,
   getLocalDateStr,
+  JOB_ROLES,
+  PROJECT_CATEGORIES,
   getLocalDateTimeStr,
   normalizeExpLevel,
   type ExpLevel,
@@ -33,6 +35,20 @@ export const authAndMasterRouter = Router();
 
 // 登录防暴力破解限流器（15分钟窗口，连续失败10次锁定5分钟）
 const loginAttempts = new Map<string, { count: number; firstAt: number; lockedUntil: number }>();
+
+function pruneLoginAttempts(now: number): void {
+  if (loginAttempts.size <= 1000) return;
+  for (const [k, v] of loginAttempts.entries()) {
+    if (v.lockedUntil <= now && now - v.firstAt > 15 * 60 * 1000) {
+      loginAttempts.delete(k);
+    }
+  }
+  while (loginAttempts.size > 5000) {
+    const oldest = loginAttempts.keys().next().value;
+    if (oldest === undefined) break;
+    loginAttempts.delete(oldest);
+  }
+}
 
 function getAttemptKey(ip: string | undefined, username: string): string {
   return `${ip || 'unknown'}::${username.toLowerCase()}`;
@@ -48,6 +64,7 @@ authAndMasterRouter.post('/auth/login', (req, res) => {
   const cleanUser = String(username).trim();
   const attemptKey = getAttemptKey(req.ip, cleanUser);
   const now = Date.now();
+  pruneLoginAttempts(now);
   const record = loginAttempts.get(attemptKey);
   if (record && record.lockedUntil > now) {
     const remainSec = Math.ceil((record.lockedUntil - now) / 1000);
@@ -233,7 +250,10 @@ authAndMasterRouter.post(
   (req, res) => {
     const { username, password, displayName, role, engineerId, department, wecomUserid } =
       req.body || {};
-    if (!username || !password || !displayName || !role) {
+    const cleanUsername = String(username || '').trim();
+    const cleanDisplayName = String(displayName || '').trim();
+    const cleanPassword = String(password || '');
+    if (!cleanUsername || !cleanDisplayName || !cleanPassword.trim() || !role) {
       res.status(400).json({ error: '用户名、密码、姓名、角色为必填项' });
       return;
     }
@@ -241,7 +261,7 @@ authAndMasterRouter.post(
       res.status(400).json({ error: `无效账号角色：${role}` });
       return;
     }
-    if (String(password).length < 6) {
+    if (cleanPassword.length < 6) {
       res.status(400).json({ error: '初始密码长度不少于 6 位' });
       return;
     }
@@ -275,6 +295,7 @@ authAndMasterRouter.post(
         return;
       }
     }
+    db.exec('BEGIN');
     try {
       const result = db
         .prepare(
@@ -291,6 +312,10 @@ authAndMasterRouter.post(
           cleanWecom || null,
           cleanWecom ? getLocalDateTimeStr() : ''
         );
+      if (engineerId) {
+        db.prepare(`UPDATE engineers SET is_active = 1 WHERE id = ?`).run(Number(engineerId));
+      }
+      db.exec('COMMIT');
       writeAuditLog({
         module: '权限与账号',
         action: '新建账号',
@@ -301,6 +326,11 @@ authAndMasterRouter.post(
       });
       res.status(201).json({ id: Number(result.lastInsertRowid) });
     } catch (err: any) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
       res.status(400).json({ error: err?.message || '账号创建失败（用户名可能已存在）' });
     }
   }
@@ -395,6 +425,7 @@ authAndMasterRouter.patch(
         }
       }
     }
+    db.exec('BEGIN');
     try {
       db.prepare(
         `UPDATE users
@@ -410,11 +441,25 @@ authAndMasterRouter.patch(
         nextWecomBoundAt,
         id
       );
+      if (nextEngId) {
+        db.prepare(`UPDATE engineers SET is_active = ? WHERE id = ?`).run(nextActive, nextEngId);
+      } else if (existing.engineer_id && nextActive === 0) {
+        db.prepare(`UPDATE engineers SET is_active = 0 WHERE id = ?`).run(existing.engineer_id);
+      }
+      const shouldBumpToken =
+        nextActive === 0 ||
+        nextRole !== existing.role ||
+        (resetPassword && String(resetPassword).trim().length >= 6);
       if (resetPassword && String(resetPassword).trim().length >= 6) {
         db.prepare(
           `UPDATE users SET password_hash = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id = ?`
         ).run(hashPassword(String(resetPassword).trim()), id);
+      } else if (shouldBumpToken) {
+        db.prepare(
+          `UPDATE users SET token_version = COALESCE(token_version, 1) + 1 WHERE id = ?`
+        ).run(id);
       }
+      db.exec('COMMIT');
       writeAuditLog({
         module: '权限与账号',
         action: '更新账号',
@@ -425,6 +470,11 @@ authAndMasterRouter.patch(
       });
       res.json({ ok: true });
     } catch (err: any) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
       res.status(400).json({ error: err?.message || '更新账号失败' });
     }
   }
@@ -579,6 +629,10 @@ authAndMasterRouter.post(
       res.status(400).json({ error: '模板名称不能为空' });
       return;
     }
+    if (!PROJECT_CATEGORIES.includes(defaultProjectCategory as any)) {
+      res.status(400).json({ error: `无效的默认项目大类：${defaultProjectCategory}` });
+      return;
+    }
     const dup = db
       .prepare(`SELECT id FROM template_sets WHERE name = ?`)
       .get(name);
@@ -673,6 +727,10 @@ authAndMasterRouter.patch(
 
     if (!nextName) {
       res.status(400).json({ error: '模板名称不能为空' });
+      return;
+    }
+    if (!PROJECT_CATEGORIES.includes(nextCat as any)) {
+      res.status(400).json({ error: `无效的默认项目大类：${nextCat}` });
       return;
     }
     if (nextName !== existing.name) {
@@ -999,7 +1057,38 @@ authAndMasterRouter.get('/engineers', requireAuth, (req, res) => {
     return;
   }
 
-  res.json({ engineers: buildEnrichedEngineers() });
+  const list = buildEnrichedEngineers();
+  if (user.role === 'dispatcher') {
+    res.json({
+      engineers: list.map(({ recentThreeMonthProfit: _p, avgUtilization: _u, ...rest }) => rest),
+    });
+    return;
+  }
+  if (user.role === 'pm') {
+    const pmEngIds = new Set<number>(
+      (
+        db
+          .prepare(
+            `SELECT DISTINCT pm.engineer_id
+             FROM project_members pm
+             JOIN projects p ON p.id = pm.project_id
+             WHERE p.pm_user_id = ?`
+          )
+          .all(user.userId) as { engineer_id: number }[]
+      ).map((r) => Number(r.engineer_id))
+    );
+    res.json({
+      engineers: list.map((e: any) => {
+        if (pmEngIds.has(Number(e.id))) {
+          return e;
+        }
+        const { recentThreeMonthProfit: _p, avgUtilization: _u, dcnTotalCost: _d, ...rest } = e;
+        return rest;
+      }),
+    });
+    return;
+  }
+  res.json({ engineers: list });
 });
 
 function buildEnrichedEngineers(onlyId?: number) {
@@ -1079,13 +1168,13 @@ function buildEnrichedEngineers(onlyId?: number) {
       .prepare(
         `SELECT
             COUNT(DISTINCT p.id) as finished_cnt,
-            COALESCE(SUM(CASE WHEN p.actual_accept_date != '' AND p.actual_accept_date <= p.plan_d3_date THEN 1 ELSE 0 END), 0) as on_time_cnt,
+            COUNT(DISTINCT CASE WHEN p.actual_accept_date != '' AND p.actual_accept_date <= p.plan_d3_date THEN p.id END) as on_time_cnt,
             AVG(p.accept_score) as avg_accept_score,
             AVG(CASE WHEN p.actual_accept_date != '' AND p.plan_d3_date != ''
                 THEN julianday(p.actual_accept_date) - julianday(p.plan_d3_date) ELSE NULL END) as avg_dev_days
          FROM project_members pm
          JOIN projects p ON p.id = pm.project_id
-         WHERE pm.engineer_id = ? AND p.actual_accept_date != ''`
+         WHERE pm.engineer_id = ? AND COALESCE(p.is_presales, 0) = 0 AND p.actual_accept_date != ''`
       )
       .get(e.id) as {
       finished_cnt: number;
@@ -1152,7 +1241,8 @@ function buildEnrichedEngineers(onlyId?: number) {
 
 authAndMasterRouter.get('/engineers/:id/dossier', requireAuth, (req, res) => {
   const id = Number(req.params.id);
-  if (req.user!.role === 'engineer' && req.user!.engineerId !== id) {
+  const user = req.user!;
+  if (user.role === 'engineer' && user.engineerId !== id) {
     res.status(403).json({ error: '权限隔离：工程师仅可查看本人能力与绩效档案' });
     return;
   }
@@ -1161,42 +1251,116 @@ authAndMasterRouter.get('/engineers/:id/dossier', requireAuth, (req, res) => {
     res.status(404).json({ error: '工程师档案不存在' });
     return;
   }
-  const projects = db
-    .prepare(
-      `SELECT pm.*, p.project_code, p.name as project_name, p.customer_business, p.project_category,
-              p.current_stage, p.plan_d3_date, p.actual_accept_date, p.accept_score, p.status as project_status
-       FROM project_members pm
-       JOIN projects p ON p.id = pm.project_id
-       WHERE pm.engineer_id = ?
-       ORDER BY pm.join_date DESC`
-    )
-    .all(id);
-  const settlements = db
-    .prepare(
-      `SELECT * FROM monthly_settlements WHERE engineer_id = ? ORDER BY month_code DESC`
-    )
-    .all(id);
-  const qualityRecords = db
-    .prepare(
-      `SELECT q.*, p.name as project_name
-       FROM quality_records q
-       JOIN projects p ON p.id = q.project_id
-       WHERE q.engineer_id = ?
-       ORDER BY q.occur_date DESC`
-    )
-    .all(id);
-  const maintenanceRecords = db
-    .prepare(
-      `SELECT m.*, p.name as project_name
-       FROM maintenance_orders m
-       JOIN projects p ON p.id = m.project_id
-       WHERE m.engineer_id = ?
-       ORDER BY m.start_date DESC`
-    )
-    .all(id);
+  const isPmMember =
+    user.role === 'pm'
+      ? Boolean(
+          db
+            .prepare(
+              `SELECT 1 FROM project_members pm JOIN projects p ON p.id = pm.project_id
+               WHERE pm.engineer_id = ? AND p.pm_user_id = ? LIMIT 1`
+            )
+            .get(id, user.userId)
+        )
+      : true;
+  const engineerOut =
+    user.role === 'dispatcher'
+      ? (({ recentThreeMonthProfit: _p, avgUtilization: _u, ...rest }) => rest)(list[0])
+      : user.role === 'pm' && !isPmMember
+      ? (({ recentThreeMonthProfit: _p, avgUtilization: _u, dcnTotalCost: _d, ...rest }) => rest)(list[0])
+      : list[0];
+  const projects = (
+    user.role === 'pm'
+      ? db
+          .prepare(
+            `SELECT pm.*, p.project_code, p.name as project_name, p.customer_business, p.project_category,
+                    p.current_stage, p.plan_d3_date, p.actual_accept_date, p.accept_score, p.status as project_status
+             FROM project_members pm
+             JOIN projects p ON p.id = pm.project_id
+             WHERE pm.engineer_id = ? AND p.pm_user_id = ?
+             ORDER BY pm.join_date DESC`
+          )
+          .all(id, user.userId)
+      : db
+          .prepare(
+            `SELECT pm.*, p.project_code, p.name as project_name, p.customer_business, p.project_category,
+                    p.current_stage, p.plan_d3_date, p.actual_accept_date, p.accept_score, p.status as project_status
+             FROM project_members pm
+             JOIN projects p ON p.id = pm.project_id
+             WHERE pm.engineer_id = ?
+             ORDER BY pm.join_date DESC`
+          )
+          .all(id)
+  );
+  const settlements =
+    user.role === 'dispatcher'
+      ? []
+      : user.role === 'pm'
+      ? db
+          .prepare(
+            `SELECT s.* FROM monthly_settlements s
+             WHERE s.engineer_id = ?
+               AND EXISTS (
+                 SELECT 1 FROM project_members pm
+                 JOIN projects p ON p.id = pm.project_id
+                 WHERE pm.engineer_id = s.engineer_id
+                   AND p.pm_user_id = ?
+                   AND (TRIM(COALESCE(pm.join_date, '')) = '' OR substr(TRIM(pm.join_date), 1, 7) <= s.month_code)
+                   AND (
+                     pm.member_status = '在组'
+                     OR (pm.member_status = '已退出' AND TRIM(COALESCE(pm.exit_date, '')) != '' AND substr(TRIM(pm.exit_date), 1, 7) >= s.month_code)
+                   )
+               )
+             ORDER BY s.month_code DESC`
+          )
+          .all(id, user.userId)
+      : db
+          .prepare(`SELECT * FROM monthly_settlements WHERE engineer_id = ? ORDER BY month_code DESC`)
+          .all(id);
+  const qualityRecords = (
+    user.role === 'pm'
+      ? db
+          .prepare(
+            `SELECT q.*, p.name as project_name
+             FROM quality_records q
+             JOIN projects p ON p.id = q.project_id
+             WHERE q.engineer_id = ? AND p.pm_user_id = ?
+             ORDER BY q.occur_date DESC`
+          )
+          .all(id, user.userId)
+      : db
+          .prepare(
+            `SELECT q.*, p.name as project_name
+             FROM quality_records q
+             JOIN projects p ON p.id = q.project_id
+             WHERE q.engineer_id = ?
+             ORDER BY q.occur_date DESC`
+          )
+          .all(id)
+  );
+  const maintenanceRecords = (
+    user.role === 'pm'
+      ? db
+          .prepare(
+            `SELECT m.*, p.name as project_name
+             FROM maintenance_orders m
+             JOIN projects p ON p.id = m.project_id
+             WHERE m.engineer_id = ? AND p.pm_user_id = ?
+             ORDER BY m.start_date DESC`
+          )
+          .all(id, user.userId)
+      : db
+          .prepare(
+            `SELECT m.*, p.name as project_name
+             FROM maintenance_orders m
+             JOIN projects p ON p.id = m.project_id
+             WHERE m.engineer_id = ?
+             ORDER BY m.start_date DESC`
+          )
+          .all(id)
+  );
 
   res.json({
-    engineer: list[0],
+    engineer: engineerOut,
     projects,
     settlements,
     qualityRecords,
@@ -1232,6 +1396,11 @@ authAndMasterRouter.post(
       res.status(400).json({ error: '姓名、岗位、等级、资源类型为必填项' });
       return;
     }
+    const cleanJobRole = String(jobRole).trim();
+    if (!JOB_ROLES.includes(cleanJobRole as any)) {
+      res.status(400).json({ error: `无效岗位「${jobRole}」，仅允许：${JOB_ROLES.join(' / ')}` });
+      return;
+    }
     const normExpLevel = normalizeExpLevel(expLevel);
     if (!normExpLevel) {
       res.status(400).json({ error: '经验等级必须为：助理工程师 / 工程师 / 高级工程师 / 资深工程师' });
@@ -1251,13 +1420,18 @@ authAndMasterRouter.post(
       res.status(400).json({ error: `无效入职日期：${hireDate}` });
       return;
     }
+    const cleanEngStatus = String(status || '在岗').trim();
+    if (!['在岗', '出差', '待派中', '项目占用中', '休假'].includes(cleanEngStatus)) {
+      res.status(400).json({ error: `无效工程师状态：${status}` });
+      return;
+    }
 
     const code =
       String(engineerCode || '').trim() ||
       nextCode('ENG', 'engineers', 'engineer_code');
     const benchmark = getLevelBenchmark(normExpLevel);
     const rate =
-      standardRate !== undefined && standardRate !== ''
+      standardRate !== undefined && standardRate !== null && String(standardRate).trim() !== ''
         ? Number(standardRate)
         : benchmark.benchmarkRate;
     if (!Number.isFinite(rate) || rate <= 0) {
@@ -1293,6 +1467,12 @@ authAndMasterRouter.post(
 
     db.exec('BEGIN');
     try {
+      const cleanHomeBusiness = resourceType === 'CORE' ? String(homeBusiness).trim() : '';
+      if (resourceType === 'CORE' && cleanHomeBusiness) {
+        db.prepare(
+          `INSERT OR IGNORE INTO business_lines (name, description, is_active, sort_order) VALUES (?, '建档自动补充', 1, 99)`
+        ).run(cleanHomeBusiness);
+      }
       const r = db
         .prepare(
           `INSERT INTO engineers
@@ -1303,14 +1483,14 @@ authAndMasterRouter.post(
         .run(
           code,
           String(name).trim(),
-          jobRole,
+          cleanJobRole,
           normExpLevel,
           resourceType,
-          resourceType === 'CORE' ? String(homeBusiness).trim() : '',
+          cleanHomeBusiness,
           warnThr,
           JSON.stringify(Array.isArray(skillTags) ? skillTags : []),
           rate,
-          status || '在岗',
+          cleanEngStatus,
           hireDate || getLocalDateStr(),
           contact || '',
           notes || ''
@@ -1411,6 +1591,16 @@ authAndMasterRouter.put(
       res.status(400).json({ error: `无效入职日期：${hireDate}` });
       return;
     }
+    const cleanPutStatus = status !== undefined ? String(status).trim() : undefined;
+    if (cleanPutStatus !== undefined && !['在岗', '出差', '待派中', '项目占用中', '休假'].includes(cleanPutStatus)) {
+      res.status(400).json({ error: `无效工程师状态：${status}` });
+      return;
+    }
+    const nextJobRole = jobRole !== undefined ? String(jobRole).trim() : existing.job_role;
+    if (!JOB_ROLES.includes(nextJobRole as any)) {
+      res.status(400).json({ error: `无效岗位「${jobRole}」，仅允许：${JOB_ROLES.join(' / ')}` });
+      return;
+    }
     const nextExpLevel =
       expLevel !== undefined ? normalizeExpLevel(expLevel) : existing.exp_level;
     if (!nextExpLevel) {
@@ -1418,27 +1608,48 @@ authAndMasterRouter.put(
       return;
     }
 
-    db.prepare(
-      `UPDATE engineers
-       SET name = ?, job_role = ?, exp_level = ?, resource_type = ?, home_business = ?,
-           core_warning_threshold = ?, skill_tags = ?, standard_rate = ?, status = ?,
-           hire_date = ?, contact = ?, notes = ?
-       WHERE id = ?`
-    ).run(
-      name ?? existing.name,
-      jobRole ?? existing.job_role,
-      nextExpLevel,
-      nextType,
-      nextType === 'CORE' ? String(nextHome).trim() : '',
-      coreWarningThreshold ?? existing.core_warning_threshold,
-      skillTags ? JSON.stringify(skillTags) : existing.skill_tags,
-      standardRate !== undefined ? Number(standardRate) : existing.standard_rate,
-      status ?? existing.status,
-      hireDate ?? existing.hire_date,
-      contact ?? existing.contact,
-      notes ?? existing.notes,
-      id
-    );
+    const nextEngName = name !== undefined ? String(name).trim() || existing.name : existing.name;
+    const cleanNextHome = nextType === 'CORE' ? String(nextHome).trim() : '';
+    db.exec('BEGIN');
+    try {
+      if (nextType === 'CORE' && cleanNextHome) {
+        db.prepare(
+          `INSERT OR IGNORE INTO business_lines (name, description, is_active, sort_order) VALUES (?, '档案自动补充', 1, 99)`
+        ).run(cleanNextHome);
+      }
+      db.prepare(
+        `UPDATE engineers
+         SET name = ?, job_role = ?, exp_level = ?, resource_type = ?, home_business = ?,
+             core_warning_threshold = ?, skill_tags = ?, standard_rate = ?, status = ?,
+             hire_date = ?, contact = ?, notes = ?
+         WHERE id = ?`
+      ).run(
+        nextEngName,
+        nextJobRole,
+        nextExpLevel,
+        nextType,
+        cleanNextHome,
+        coreWarningThreshold ?? existing.core_warning_threshold,
+        skillTags ? JSON.stringify(skillTags) : existing.skill_tags,
+        standardRate !== undefined ? Number(standardRate) : existing.standard_rate,
+        cleanPutStatus ?? existing.status,
+        hireDate ?? existing.hire_date,
+        contact ?? existing.contact,
+        notes ?? existing.notes,
+        id
+      );
+      if (nextEngName !== existing.name) {
+        db.prepare(`UPDATE users SET display_name = ? WHERE engineer_id = ?`).run(nextEngName, id);
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
 
     writeAuditLog({
       module: '工程师档案',
@@ -1463,43 +1674,25 @@ authAndMasterRouter.get(
     try {
       db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
       db.exec(`VACUUM INTO '${tmpFile.replace(/'/g, "''")}'`);
-      const buf = fs.readFileSync(tmpFile);
+      const stat = fs.statSync(tmpFile);
       writeAuditLog({
         module: '系统运维',
         action: '备份数据库',
         targetCode: `ers_backup_${stamp}.sqlite`,
-        detail: `管理员 ${req.user!.displayName} 下载了 SQLite 一致性热备份（${buf.length} bytes）`,
+        detail: `管理员 ${req.user!.displayName} 下载了 SQLite 一致性热备份（${stat.size} bytes）`,
         operatorName: req.user!.displayName,
         operatorRole: req.user!.role,
       });
-      res.setHeader('Content-Type', 'application/octet-stream');
-      res.setHeader(
-        'Content-Disposition',
-        `attachment; filename="ers_backup_${stamp}.sqlite"`
-      );
-      res.send(buf);
+      res.download(tmpFile, `ers_backup_${stamp}.sqlite`, () => {
+        if (fs.existsSync(tmpFile)) {
+          try {
+            fs.unlinkSync(tmpFile);
+          } catch {
+            // ignore
+          }
+        }
+      });
     } catch (err: any) {
-      const cp = db.prepare('PRAGMA wal_checkpoint(TRUNCATE);').get() as { busy?: number } | undefined;
-      if (Number(cp?.busy ?? 1) !== 0) {
-        res.status(500).json({ error: `数据库当前繁忙且热备导出失败：${err?.message || '请稍后重试'}` });
-        return;
-      }
-      const buf = fs.readFileSync(DB_PATH);
-      writeAuditLog({
-        module: '系统运维',
-        action: '备份数据库',
-        targetCode: `ers_backup_${stamp}.sqlite`,
-        detail: `管理员 ${req.user!.displayName} 通过 WAL 截断回退下载了 SQLite 备份（${buf.length} bytes）`,
-        operatorName: req.user!.displayName,
-        operatorRole: req.user!.role,
-      });
-      res.setHeader('Content-Type', 'application/octet-stream');
-      res.setHeader(
-        'Content-Disposition',
-        `attachment; filename="ers_backup_${stamp}.sqlite"`
-      );
-      res.send(buf);
-    } finally {
       if (fs.existsSync(tmpFile)) {
         try {
           fs.unlinkSync(tmpFile);
@@ -1507,6 +1700,22 @@ authAndMasterRouter.get(
           // ignore
         }
       }
+      const cp = db.prepare('PRAGMA wal_checkpoint(TRUNCATE);').get() as { busy?: number } | undefined;
+      if (Number(cp?.busy ?? 1) !== 0) {
+        console.error('[Backup DB Error]', err);
+        res.status(500).json({ error: '数据库当前繁忙且热备导出失败，请稍后重试' });
+        return;
+      }
+      const stat = fs.statSync(DB_PATH);
+      writeAuditLog({
+        module: '系统运维',
+        action: '备份数据库',
+        targetCode: `ers_backup_${stamp}.sqlite`,
+        detail: `管理员 ${req.user!.displayName} 通过 WAL 截断回退下载了 SQLite 备份（${stat.size} bytes）`,
+        operatorName: req.user!.displayName,
+        operatorRole: req.user!.role,
+      });
+      res.download(DB_PATH, `ers_backup_${stamp}.sqlite`);
     }
   }
 );
@@ -1550,25 +1759,23 @@ authAndMasterRouter.get(
       res.status(404).json({ error: '指定的备份文件不存在或已被清理' });
       return;
     }
-    const buf = fs.readFileSync(filePath);
+    const stat = fs.statSync(filePath);
     writeAuditLog({
       module: '系统运维',
       action: '下载历史备份',
       targetCode: filename,
-      detail: `管理员 ${req.user!.displayName} 下载了历史备份 ${filename}（${buf.length} bytes）`,
+      detail: `管理员 ${req.user!.displayName} 下载了历史备份 ${filename}（${stat.size} bytes）`,
       operatorName: req.user!.displayName,
       operatorRole: req.user!.role,
     });
-    res.setHeader('Content-Type', 'application/octet-stream');
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-    res.send(buf);
+    res.download(filePath, filename);
   }
 );
 
 authAndMasterRouter.get(
   '/audit-logs',
   requireAuth,
-  requireRoles('admin', 'dispatcher', 'pm', 'hr'),
+  requireRoles('admin'),
   (req, res) => {
     const limit = Math.min(500, Math.max(1, Number(req.query.limit || 100)));
     const offset = Math.max(0, Number(req.query.offset || 0));
@@ -1720,15 +1927,15 @@ authAndMasterRouter.post(
       return;
     }
 
-    const validRoles = new Set(['项目工程师', '系统工程师', '机械', '电气', '软件']);
+    const validRoles = new Set<string>(JOB_ROLES);
     const validStatuses = new Set(['在岗', '出差', '待派中', '项目占用中', '休假']);
+    const seenCodes = new Set<string>();
 
     let inserted = 0;
     let updated = 0;
     let accountsCreated = 0;
     const errors: string[] = [];
 
-    const pwdHash = hashPassword('Erp@2026');
     const today = getLocalDateStr();
 
     db.exec('BEGIN');
@@ -1788,11 +1995,13 @@ authAndMasterRouter.post(
           errors.push(`第 ${i + 1} 行：入职日期「${hireDate}」格式无效`);
           continue;
         }
-
-        if (resourceType === 'CORE' && homeBusiness) {
-          db.prepare(
-            `INSERT OR IGNORE INTO business_lines (name, description, is_active, sort_order) VALUES (?, '导入自动补充', 1, 99)`
-          ).run(homeBusiness);
+        if (rawCode) {
+          const codeKey = rawCode.trim().toLowerCase();
+          if (seenCodes.has(codeKey)) {
+            errors.push(`第 ${i + 1} 行：工程师编号「${rawCode}」在 CSV 中重复`);
+            continue;
+          }
+          seenCodes.add(codeKey);
         }
 
         const bench = getLevelBenchmark(expLevel);
@@ -1812,6 +2021,11 @@ authAndMasterRouter.post(
           if (req.user!.role === 'pm') {
             errors.push(`第 ${i + 1} 行：编号「${existing.engineer_code}」已存在，项目经理仅可新增工程师档案，无权覆盖修改已有档案`);
             continue;
+          }
+          if (resourceType === 'CORE' && homeBusiness) {
+            db.prepare(
+              `INSERT OR IGNORE INTO business_lines (name, description, is_active, sort_order) VALUES (?, '导入自动补充', 1, 99)`
+            ).run(homeBusiness);
           }
           db.prepare(
             `UPDATE engineers
@@ -1834,10 +2048,16 @@ authAndMasterRouter.post(
             notes,
             existing.id
           );
+          db.prepare(`UPDATE users SET display_name = ? WHERE engineer_id = ?`).run(name, existing.id);
           targetEngId = existing.id;
           finalCode = existing.engineer_code;
           updated++;
         } else {
+          if (resourceType === 'CORE' && homeBusiness) {
+            db.prepare(
+              `INSERT OR IGNORE INTO business_lines (name, description, is_active, sort_order) VALUES (?, '导入自动补充', 1, 99)`
+            ).run(homeBusiness);
+          }
           finalCode = rawCode || nextCode('ENG', 'engineers', 'engineer_code');
           const ins = db
             .prepare(
@@ -1874,7 +2094,7 @@ authAndMasterRouter.post(
             if (!uname) uname = `eng_${targetEngId}`;
             let suffix = 1;
             let candidate = uname;
-            while (db.prepare(`SELECT id FROM users WHERE username = ?`).get(candidate)) {
+            while (db.prepare(`SELECT id FROM users WHERE LOWER(username) = LOWER(?)`).get(candidate)) {
               candidate = `${uname}_${suffix++}`;
             }
             db.prepare(
@@ -1882,7 +2102,7 @@ authAndMasterRouter.post(
                VALUES (?, ?, ?, 'engineer', ?, ?, 1)`
             ).run(
               candidate,
-              pwdHash,
+              hashPassword('Erp@2026'),
               name,
               targetEngId,
               resourceType === 'CORE' ? homeBusiness : '弹性资源池'

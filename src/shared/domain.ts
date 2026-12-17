@@ -49,8 +49,60 @@ export const TEMPLATE_SUMMARY: Record<
   'C类-复制类': { headcount: 7, hours: 128, desc: '成熟机型复制交付与现场调试标准包' },
 };
 
-export const JOB_ROLES = ['项目工程师', '系统工程师', '机械', '电气', '软件'] as const;
+export const JOB_ROLES = ['项目工程师', '系统工程师', '机械', '电气', '维保调试', '软件'] as const;
 export type JobRole = (typeof JOB_ROLES)[number];
+
+export const ROLE_SERIES = ['机械系列', '电气系列', '软件系列', '其他系列'] as const;
+export type RoleSeries = (typeof ROLE_SERIES)[number];
+
+export const KEY_ROLE_TYPES = ['机械高工', '电气高工', '软件高工', '系统工程师', '项目管理'] as const;
+export type KeyRoleType = (typeof KEY_ROLE_TYPES)[number];
+
+export const PROJECT_CYCLE_TAGS = ['长周期', '标准', '紧急'] as const;
+export type ProjectCycleTag = (typeof PROJECT_CYCLE_TAGS)[number];
+
+export const PROJECT_IMPORTANCE_TAGS = ['标准', '重要'] as const;
+export type ProjectImportanceTag = (typeof PROJECT_IMPORTANCE_TAGS)[number];
+
+export const STAGE_DISTRIBUTION_CURVES = ['均布', '前紧', '后紧'] as const;
+export type StageDistributionCurve = (typeof STAGE_DISTRIBUTION_CURVES)[number];
+
+export const FUTURE_SUPPLY_CHANGE_TYPES = ['请假', '调出', '新入职', '增员', '减员'] as const;
+export type FutureSupplyChangeType = (typeof FUTURE_SUPPLY_CHANGE_TYPES)[number];
+
+export function getRoleSeries(jobRole: string): RoleSeries {
+  const role = String(jobRole || '').trim();
+  if (role === '机械') return '机械系列';
+  if (role === '电气' || role === '维保调试') return '电气系列';
+  if (role === '软件') return '软件系列';
+  return '其他系列';
+}
+
+export function isDefaultKeyRole(jobRole: string, expLevel: string): boolean {
+  const role = String(jobRole || '').trim();
+  const normLvl = normalizeExpLevel(expLevel) || String(expLevel || '').trim();
+  const isSenior = normLvl === '高级工程师' || normLvl === '资深工程师';
+  if (role === '系统工程师' || role === '项目工程师') return true;
+  if ((role === '机械' || role === '电气' || role === '软件') && isSenior) return true;
+  return false;
+}
+
+export function getKeyRoleLabel(
+  jobRole: string,
+  expLevel: string,
+  isKeyRole?: boolean
+): KeyRoleType | '' {
+  if (isKeyRole === false) return '';
+  const role = String(jobRole || '').trim();
+  const normLvl = normalizeExpLevel(expLevel) || String(expLevel || '').trim();
+  const isSenior = normLvl === '高级工程师' || normLvl === '资深工程师';
+  if (role === '系统工程师') return '系统工程师';
+  if (role === '项目工程师') return '项目管理';
+  if (role === '机械' && (isSenior || isKeyRole)) return '机械高工';
+  if (role === '电气' && (isSenior || isKeyRole)) return '电气高工';
+  if (role === '软件' && (isSenior || isKeyRole)) return '软件高工';
+  return '';
+}
 
 export const EXP_LEVELS = ['助理工程师', '工程师', '高级工程师', '资深工程师'] as const;
 export type ExpLevel = (typeof EXP_LEVELS)[number];
@@ -252,9 +304,12 @@ export const DEFAULT_STAGE_RATIOS: Record<string, number> = {
 };
 
 export interface StageAllocationItem {
+  stageId?: number;
   stageName: string;
   hoursRatio: number;
   costRatio: number;
+  plannedHours?: number;
+  plannedCost?: number;
 }
 
 export function buildDefaultStageAllocations(stageNames: string[]): StageAllocationItem[] {
