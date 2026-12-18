@@ -12,6 +12,7 @@ import {
   escapeCsvCell,
   getEngineerWeeklyQuotaSummary,
   syncEngineerWeekOverDispatchStatus,
+  computeEngineerStageNodeMetrics,
 } from '../helpers.js';
 import {
   WORK_CATEGORIES,
@@ -182,6 +183,15 @@ timesheetsAndSettlementRouter.get('/timesheets', requireAuth, (req, res) => {
     return;
   }
   const status = req.query.status ? String(req.query.status) : '';
+  const monthCode = req.query.monthCode ? String(req.query.monthCode).trim() : '';
+  if (monthCode && !isValidMonthCode(monthCode)) {
+    res.status(400).json({ error: `无效月份格式：${monthCode}（应为 YYYY-MM）` });
+    return;
+  }
+  const rawLimit = req.query.limit !== undefined ? Number(req.query.limit) : 0;
+  const rawOffset = req.query.offset !== undefined ? Number(req.query.offset) : 0;
+  const limitVal = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(1000, Math.floor(rawLimit)) : 0;
+  const offsetVal = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0;
 
   const conds: string[] = [];
   const params: any[] = [];
@@ -201,11 +211,19 @@ timesheetsAndSettlementRouter.get('/timesheets', requireAuth, (req, res) => {
     conds.push(`UPPER(TRIM(t.week_code)) = ?`);
     params.push(weekCode);
   }
+  if (monthCode) {
+    conds.push(`substr(TRIM(t.work_date), 1, 7) = ?`);
+    params.push(monthCode);
+  }
   if (status) {
     conds.push(`t.status = ?`);
     params.push(status);
   }
   const whereSql = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
+  const limitSql = limitVal > 0 ? `LIMIT ? OFFSET ?` : '';
+  if (limitVal > 0) {
+    params.push(limitVal, offsetVal);
+  }
   const rateCol = user.role === 'engineer' ? '' : 'e.standard_rate,';
 
   const rows = db
@@ -219,7 +237,8 @@ timesheetsAndSettlementRouter.get('/timesheets', requireAuth, (req, res) => {
        LEFT JOIN projects p ON p.id = t.project_id
        LEFT JOIN dispatches d ON d.id = t.dispatch_id
        ${whereSql}
-       ORDER BY t.id DESC`
+       ORDER BY t.id DESC
+       ${limitSql}`
     )
     .all(...params) as Record<string, any>[];
 
@@ -1552,7 +1571,7 @@ timesheetsAndSettlementRouter.get(
   requireRoles('admin', 'hr', 'dispatcher'),
   (_req, res) => {
     const engineers = db
-      .prepare(`SELECT engineer_code, name FROM engineers ORDER BY id ASC`)
+      .prepare(`SELECT engineer_code, name FROM engineers WHERE COALESCE(is_active, 1) = 1 ORDER BY id ASC`)
       .all() as { engineer_code: string; name: string }[];
     const lines = ['工程师编号,姓名,考勤月份,应出勤工时,实际出勤工时,请假工时,导入来源'];
     const curMonth = getCurrentMonthCode();
@@ -1975,6 +1994,12 @@ timesheetsAndSettlementRouter.post(
       );
     }
 
+    db.prepare(
+      `UPDATE monthly_settlements
+       SET is_confirmed = 0, updated_at = datetime('now', 'localtime')
+       WHERE engineer_id = ? AND month_code = ? AND is_confirmed = 1`
+    ).run(cur.engineer_id, cur.month_code);
+
     writeAuditLog({
       module: '考勤快照',
       action: mode === 'new_version' ? '生成更正版快照' : '管理员解锁重刷',
@@ -2036,6 +2061,7 @@ export function calculateMonthlySettlements(monthCode: string, operatorName: str
   const engineers = db
     .prepare(`SELECT * FROM engineers ORDER BY id ASC`)
     .all() as Record<string, any>[];
+  const stageNodeMap = computeEngineerStageNodeMetrics(monthCode);
 
   let count = 0;
   db.exec('BEGIN');
@@ -2163,11 +2189,16 @@ export function calculateMonthlySettlements(monthCode: string, operatorName: str
         coreHomeRatio = Number((Number(homeAgg.home_h || 0) / effHours).toFixed(4));
       }
 
-      // 决策 9：自动算分生成建议等级 A / B / C / D（兼顾利用率、盈亏、D3、质量投诉扣分）
+      const stNode = stageNodeMap.get(Number(eng.id));
+      const stageNodeOnTime = stNode?.onTimeNodes || 0;
+      const stageNodeOverdue = stNode?.overdueNodes || 0;
+
+      // 决策 9：自动算分生成建议等级 A / B / C / D（兼顾利用率、盈亏、D3、全节点阶段考核、质量投诉扣分）
       let score = utilization * 100;
       if (monthlyProfit >= 0) score += 10;
       else if (monthlyProfit < -10000) score -= 8;
       score += (d3OnTimeAgg.d3_cnt || 0) * 5;
+      score += stageNodeOnTime * 2 - stageNodeOverdue * 3;
       score -= (qualAgg.penalty_sum || 0) * 4 + (qualAgg.complaint_cnt || 0) * 6 + reworkCount * 3;
       if (coreHomeRatio !== null && coreHomeRatio < 0.7) score -= 5;
 
@@ -2187,6 +2218,7 @@ export function calculateMonthlySettlements(monthCode: string, operatorName: str
                internal_training_hours = ?, idle_hours = ?, utilization_rate = ?,
                standard_rate = ?, output_value = ?, weighted_output_value = ?,
                labor_cost = ?, monthly_profit = ?, project_count = ?, d3_on_time_count = ?,
+               stage_node_on_time_count = ?, stage_node_overdue_count = ?,
                complaint_count = ?, quality_issue_count = ?, avg_delivery_deviation_days = ?, rework_count = ?, core_home_ratio = ?,
                grade = CASE WHEN is_confirmed = 1 THEN grade ELSE ? END,
                updated_at = datetime('now', 'localtime')
@@ -2205,6 +2237,8 @@ export function calculateMonthlySettlements(monthCode: string, operatorName: str
           monthlyProfit,
           tsAgg.proj_cnt || 0,
           d3OnTimeAgg.d3_cnt || 0,
+          stageNodeOnTime,
+          stageNodeOverdue,
           qualAgg.complaint_cnt || 0,
           qualAgg.total_issue_cnt || 0,
           avgDevDays,
@@ -2220,9 +2254,10 @@ export function calculateMonthlySettlements(monthCode: string, operatorName: str
             (settlement_code, engineer_id, month_code, snapshot_id, attendance_available_hours,
              effective_project_hours, internal_training_hours, idle_hours, utilization_rate,
              standard_rate, output_value, weighted_output_value, labor_cost, monthly_profit,
-             project_count, d3_on_time_count, complaint_count, quality_issue_count, avg_delivery_deviation_days, rework_count, core_home_ratio,
+             project_count, d3_on_time_count, stage_node_on_time_count, stage_node_overdue_count,
+             complaint_count, quality_issue_count, avg_delivery_deviation_days, rework_count, core_home_ratio,
              grade, confirmer_name, is_confirmed)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
         ).run(
           code,
           eng.id,
@@ -2240,6 +2275,8 @@ export function calculateMonthlySettlements(monthCode: string, operatorName: str
           monthlyProfit,
           tsAgg.proj_cnt || 0,
           d3OnTimeAgg.d3_cnt || 0,
+          stageNodeOnTime,
+          stageNodeOverdue,
           qualAgg.complaint_cnt || 0,
           qualAgg.total_issue_cnt || 0,
           avgDevDays,
@@ -2340,6 +2377,18 @@ timesheetsAndSettlementRouter.patch(
       res.status(400).json({ error: '综合绩效等级必须为 A / B / C / D' });
       return;
     }
+    const pendingTsAgg = db
+      .prepare(
+        `SELECT COUNT(*) as c FROM timesheets
+         WHERE engineer_id = ? AND substr(TRIM(work_date), 1, 7) = ? AND status = '待审'`
+      )
+      .get(existing.engineer_id, existing.month_code) as { c: number };
+    if (Number(pendingTsAgg?.c || 0) > 0) {
+      res.status(400).json({
+        error: `该工程师在 ${existing.month_code} 尚有 ${pendingTsAgg.c} 条待审报工，请先完成审批或驳回后再确认月度结算`,
+      });
+      return;
+    }
     db.prepare(
       `UPDATE monthly_settlements
        SET grade = ?, review_comment = ?, confirmer_name = ?, is_confirmed = 1, updated_at = datetime('now', 'localtime')
@@ -2355,6 +2404,41 @@ timesheetsAndSettlementRouter.patch(
       action: '确认绩效评级',
       targetCode: existing.settlement_code,
       detail: `确认结算单 ${existing.settlement_code} 等级为 ${grade || existing.grade}`,
+      operatorName: req.user!.displayName,
+      operatorRole: req.user!.role,
+    });
+    res.json({ ok: true });
+  }
+);
+
+timesheetsAndSettlementRouter.patch(
+  '/settlements/:id/unconfirm',
+  requireAuth,
+  requireRoles('admin'),
+  (req, res) => {
+    const id = Number(req.params.id);
+    const reason = String(req.body?.reason || '').trim();
+    if (!reason) {
+      res.status(400).json({ error: '撤销月度结算确认必须填写原因' });
+      return;
+    }
+    const existing = db
+      .prepare(`SELECT * FROM monthly_settlements WHERE id = ?`)
+      .get(id) as Record<string, any> | undefined;
+    if (!existing) {
+      res.status(404).json({ error: '结算单不存在' });
+      return;
+    }
+    db.prepare(
+      `UPDATE monthly_settlements
+       SET is_confirmed = 0, updated_at = datetime('now', 'localtime')
+       WHERE id = ?`
+    ).run(id);
+    writeAuditLog({
+      module: '月度结算',
+      action: '管理员撤销结算确认',
+      targetCode: existing.settlement_code,
+      detail: `撤销结算单 ${existing.settlement_code}（${existing.month_code}）确认锁定，原因：${reason}`,
       operatorName: req.user!.displayName,
       operatorRole: req.user!.role,
     });
@@ -2419,8 +2503,8 @@ timesheetsAndSettlementRouter.get('/dashboard/overview', requireAuth, (req, res)
     return;
   }
 
-  const engCount = (db.prepare(`SELECT COUNT(*) as cnt FROM engineers`).get() as { cnt: number }).cnt;
-  const coreCount = (db.prepare(`SELECT COUNT(*) as cnt FROM engineers WHERE resource_type = 'CORE'`).get() as { cnt: number }).cnt;
+  const engCount = (db.prepare(`SELECT COUNT(*) as cnt FROM engineers WHERE COALESCE(is_active, 1) = 1`).get() as { cnt: number }).cnt;
+  const coreCount = (db.prepare(`SELECT COUNT(*) as cnt FROM engineers WHERE resource_type = 'CORE' AND COALESCE(is_active, 1) = 1`).get() as { cnt: number }).cnt;
   const isPm = user.role === 'pm';
   const activeProjCount = (
     isPm
@@ -2807,7 +2891,7 @@ function buildAnomaliesData(weekCode: string, monthCode: string, user: AuthPaylo
         `SELECT COALESCE(SUM(hours), 0) as total_reported
          FROM timesheets
          WHERE engineer_id = ? AND substr(TRIM(work_date), 1, 7) = ? AND status = '通过'
-           AND work_category IN ('项目有效工时', '内部支持', '培训')`
+           AND work_category IN ('项目有效工时', '内部支持', '培训', '待派闲置')`
       )
       .get(a.engineer_id, monthCode) as { total_reported: number };
     const totalRep = Number((tsAgg?.total_reported || 0).toFixed(2));
@@ -2835,11 +2919,47 @@ function buildAnomaliesData(weekCode: string, monthCode: string, user: AuthPaylo
     }
   }
 
+  const overdueStages = (
+    user.role === 'pm'
+      ? db
+          .prepare(
+            `SELECT p.project_code, p.name as project_name, ps.stage_order, ps.stage_name, ps.stage_status,
+                    substr(TRIM(ps.plan_end_date), 1, 10) as plan_end_date,
+                    CAST(julianday(?) - julianday(substr(TRIM(ps.plan_end_date), 1, 10)) AS INTEGER) as overdue_days
+             FROM project_stages ps
+             JOIN projects p ON p.id = ps.project_id
+             WHERE p.pm_user_id = ?
+               AND p.status = '进行中'
+               AND COALESCE(p.is_presales, 0) = 0
+               AND ps.stage_status != '已完成'
+               AND TRIM(COALESCE(ps.plan_end_date, '')) != ''
+               AND substr(TRIM(ps.plan_end_date), 1, 10) < ?
+             ORDER BY overdue_days DESC, p.id ASC, ps.stage_order ASC`
+          )
+          .all(today, user.userId, today)
+      : db
+          .prepare(
+            `SELECT p.project_code, p.name as project_name, ps.stage_order, ps.stage_name, ps.stage_status,
+                    substr(TRIM(ps.plan_end_date), 1, 10) as plan_end_date,
+                    CAST(julianday(?) - julianday(substr(TRIM(ps.plan_end_date), 1, 10)) AS INTEGER) as overdue_days
+             FROM project_stages ps
+             JOIN projects p ON p.id = ps.project_id
+             WHERE p.status = '进行中'
+               AND COALESCE(p.is_presales, 0) = 0
+               AND ps.stage_status != '已完成'
+               AND TRIM(COALESCE(ps.plan_end_date, '')) != ''
+               AND substr(TRIM(ps.plan_end_date), 1, 10) < ?
+             ORDER BY overdue_days DESC, p.id ASC, ps.stage_order ASC`
+          )
+          .all(today, today)
+  ) as Record<string, any>[];
+
   return {
     weekCode,
     monthCode,
     overDispatched,
     overdueDispatches,
+    overdueStages,
     highIdleEngineers,
     pendingBorrows,
     overReportedEngineers,
@@ -2916,6 +3036,8 @@ timesheetsAndSettlementRouter.get(
         '人力成本',
         '当月盈亏',
         'D3准时数',
+        '阶段节点准时数',
+        '阶段节点逾期数',
         '投诉次数',
         '平均交付偏差(天)',
         '返工次数',
@@ -2962,6 +3084,8 @@ timesheetsAndSettlementRouter.get(
         r.labor_cost,
         r.monthly_profit,
         r.d3_on_time_count,
+        r.stage_node_on_time_count ?? 0,
+        r.stage_node_overdue_count ?? 0,
         r.complaint_count,
         r.avg_delivery_deviation_days ?? '-',
         r.rework_count ?? 0,
@@ -3168,6 +3292,13 @@ timesheetsAndSettlementRouter.get(
           x.engineer_name,
           x.project_name,
           `截止 ${x.due_date} · ${x.dispatch_hours}h`,
+        ]),
+        ...(anom.overdueStages || []).map((x) => [
+          '阶段节点逾期',
+          x.project_code,
+          '-',
+          `${x.project_name} · ${x.stage_name}`,
+          `计划截止 ${x.plan_end_date} · 已逾期 ${x.overdue_days} 天`,
         ]),
         ...anom.overReportedEngineers.map((x) => [
           '考勤超报预警',

@@ -22,7 +22,13 @@ export function createApp() {
   }
 
   const app = express();
-  app.set('trust proxy', 1);
+  const trustProxyEnv = (process.env.ERS_TRUST_PROXY || '').trim();
+  app.set(
+    'trust proxy',
+    trustProxyEnv
+      ? trustProxyEnv.split(',').map((s) => s.trim()).filter(Boolean)
+      : ['loopback', '172.17.0.0/16', '172.18.0.0/16', '172.19.0.0/16', '172.20.0.0/16', '172.28.0.0/24']
+  );
   app.disable('x-powered-by');
   const corsOrigins = (process.env.ERS_CORS_ORIGIN || '')
     .split(',')

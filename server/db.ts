@@ -93,7 +93,7 @@ export function initSchema(targetDb: DatabaseSync = db): void {
       project_code TEXT NOT NULL UNIQUE,
       name TEXT NOT NULL UNIQUE,
       customer_business TEXT NOT NULL,
-      project_category TEXT NOT NULL CHECK (project_category IN ('技术研发类', '产品设计类')),
+      project_category TEXT NOT NULL,
       project_type TEXT NOT NULL,
       template_category TEXT NOT NULL,
       current_stage TEXT NOT NULL,
@@ -404,6 +404,8 @@ export function initSchema(targetDb: DatabaseSync = db): void {
       monthly_profit REAL NOT NULL DEFAULT 0,
       project_count INTEGER NOT NULL DEFAULT 0,
       d3_on_time_count INTEGER NOT NULL DEFAULT 0,
+      stage_node_on_time_count INTEGER NOT NULL DEFAULT 0,
+      stage_node_overdue_count INTEGER NOT NULL DEFAULT 0,
       complaint_count INTEGER NOT NULL DEFAULT 0,
       quality_issue_count INTEGER NOT NULL DEFAULT 0,
       avg_delivery_deviation_days REAL DEFAULT NULL,
@@ -442,7 +444,7 @@ export function initSchema(targetDb: DatabaseSync = db): void {
     -- 21. 全局默认阶段模板表
     CREATE TABLE IF NOT EXISTS stage_templates (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      project_category TEXT NOT NULL CHECK (project_category IN ('技术研发类', '产品设计类')),
+      project_category TEXT NOT NULL,
       stage_order INTEGER NOT NULL,
       stage_name TEXT NOT NULL,
       notes TEXT DEFAULT '',
@@ -577,6 +579,9 @@ export function initSchema(targetDb: DatabaseSync = db): void {
   }
   if (!userCols.some((c) => c.name === 'wecom_bound_at')) {
     targetDb.exec(`ALTER TABLE users ADD COLUMN wecom_bound_at TEXT DEFAULT '';`);
+  }
+  if (!userCols.some((c) => c.name === 'wecom_dept_ids')) {
+    targetDb.exec(`ALTER TABLE users ADD COLUMN wecom_dept_ids TEXT DEFAULT '[]';`);
   }
 
   // 1.3b 为旧库 projects 补充 is_presales、promoted_at、cycle_tag 与 importance_tag 列
@@ -977,6 +982,14 @@ export function initSchema(targetDb: DatabaseSync = db): void {
 
     CREATE INDEX IF NOT EXISTS idx_wecom_notify_dedup
     ON wecom_notify_logs(event_type, biz_key, receiver_user_id);
+
+    CREATE TABLE IF NOT EXISTS wecom_departments (
+      id INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      parent_id INTEGER NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
   `);
   targetDb.prepare(`INSERT OR IGNORE INTO wecom_config (id) VALUES (1)`).run();
   targetDb
@@ -1060,6 +1073,15 @@ export function initSchema(targetDb: DatabaseSync = db): void {
   }
   if (!pmCols.some((c) => c.name === 'estimated_hours')) {
     targetDb.exec(`ALTER TABLE project_members ADD COLUMN estimated_hours REAL DEFAULT NULL;`);
+  }
+
+  // 1.7c 为旧库 monthly_settlements 补充阶段节点准时/逾期考核列
+  const msCols = targetDb.prepare(`PRAGMA table_info(monthly_settlements)`).all() as { name: string }[];
+  if (!msCols.some((c) => c.name === 'stage_node_on_time_count')) {
+    targetDb.exec(`ALTER TABLE monthly_settlements ADD COLUMN stage_node_on_time_count INTEGER NOT NULL DEFAULT 0;`);
+  }
+  if (!msCols.some((c) => c.name === 'stage_node_overdue_count')) {
+    targetDb.exec(`ALTER TABLE monthly_settlements ADD COLUMN stage_node_overdue_count INTEGER NOT NULL DEFAULT 0;`);
   }
 
   // 1.7b 平滑升级经验等级（职级）字典：初级->助理工程师、中级->工程师、高级->高级工程师、专家->资深工程师
@@ -1340,6 +1362,55 @@ export function initSchema(targetDb: DatabaseSync = db): void {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_attendance_one_latest
     ON attendance_snapshots(engineer_id, month_code) WHERE is_latest = 1;
   `);
+
+  // 移除旧库 stage_templates / projects 上硬编码的 project_category CHECK 约束，支持自定义阶段模板分类
+  const dropProjectCategoryCheck = (tableName: 'stage_templates' | 'projects') => {
+    const row = targetDb
+      .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?`)
+      .get(tableName) as { sql?: string } | undefined;
+    const origSql = row?.sql || '';
+    const checkRe = /CHECK\s*\(\s*project_category\s+IN\s*\([^)]*\)\s*\)/i;
+    if (!origSql || !checkRe.test(origSql)) return;
+
+    const tmpName = `${tableName}_rebuild_tmp`;
+    const createTmpSql = origSql
+      .replace(checkRe, '')
+      .replace(
+        new RegExp(`CREATE\\s+TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?["'\`]?${tableName}["'\`]?`, 'i'),
+        `CREATE TABLE ${tmpName}`
+      );
+    const cols = targetDb.prepare(`PRAGMA table_info(${tableName})`).all() as { name: string }[];
+    const colList = cols.map((c) => `"${c.name}"`).join(', ');
+
+    targetDb.exec('PRAGMA foreign_keys = OFF;');
+    try {
+      targetDb.exec('BEGIN');
+      try {
+        targetDb.exec(`DROP TABLE IF EXISTS ${tmpName};`);
+        targetDb.exec(createTmpSql);
+        targetDb.exec(`INSERT INTO ${tmpName} (${colList}) SELECT ${colList} FROM ${tableName};`);
+        targetDb.exec(`DROP TABLE ${tableName};`);
+        targetDb.exec(`ALTER TABLE ${tmpName} RENAME TO ${tableName};`);
+        targetDb.exec('COMMIT');
+      } catch (err) {
+        try {
+          targetDb.exec('ROLLBACK');
+        } catch {
+          // ignore
+        }
+        throw err;
+      }
+    } finally {
+      targetDb.exec('PRAGMA foreign_keys = ON;');
+    }
+
+    const fkErrors = targetDb.prepare(`PRAGMA foreign_key_check(${tableName})`).all();
+    if (fkErrors.length > 0) {
+      throw new Error(`重建表 ${tableName} 后外键完整性校验失败: ${JSON.stringify(fkErrors)}`);
+    }
+  };
+  dropProjectCategoryCheck('stage_templates');
+  dropProjectCategoryCheck('projects');
 
   // 高频查询辅助索引
   targetDb.exec(`

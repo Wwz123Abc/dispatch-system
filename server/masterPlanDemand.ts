@@ -566,17 +566,53 @@ export function buildDemandSupplyPlan(params: DemandSupplyPlanParams) {
         .map((st) => String(st.stage_name))
     );
     const stageExplicitHoursMap = new Map<string, number>();
+    const stageNonIndepExplicitHoursMap = new Map<string, number>();
     const explicitDemands: Record<string, any>[] = [];
     for (const d of demands) {
       const boundStage = d.stage_name && d.stage_name !== '全周期' ? windowByStageName.get(String(d.stage_name)) : undefined;
       if (boundStage && !completedStageNames.has(boundStage.stageName)) {
         explicitDemands.push(d);
+        const hVal = Math.max(0, Number(d.demand_hours || 0));
         stageExplicitHoursMap.set(
           boundStage.stageName,
-          (stageExplicitHoursMap.get(boundStage.stageName) || 0) + Math.max(0, Number(d.demand_hours || 0))
+          (stageExplicitHoursMap.get(boundStage.stageName) || 0) + hVal
         );
+        const hasIndepDates =
+          isValidIsoDate(String(d.plan_start_date || '')) &&
+          isValidIsoDate(String(d.plan_end_date || '')) &&
+          String(d.plan_end_date) >= String(d.plan_start_date) &&
+          !(String(d.plan_start_date) === boundStage.startDate && String(d.plan_end_date) === boundStage.endDate);
+        if (!hasIndepDates) {
+          stageNonIndepExplicitHoursMap.set(
+            boundStage.stageName,
+            (stageNonIndepExplicitHoursMap.get(boundStage.stageName) || 0) + hVal
+          );
+        }
       }
     }
+
+    const totalStagePlanned = stages.reduce((s, st) => s + Math.max(0, Number(st.planned_hours || 0)), 0);
+    const stageRemainHoursMap = new Map<string, number>();
+    for (let sIdx = 0; sIdx < stages.length; sIdx++) {
+      const st = stages[sIdx];
+      if (st.stage_status === '已完成') continue;
+      const win = stageWindows[sIdx];
+      let stH = Math.max(0, Number(st.planned_hours || 0));
+      if (totalStagePlanned <= 0 && sIdx === 0 && Number(proj.budget_hours || 0) > 0) {
+        stH = Number(proj.budget_hours || 0);
+      }
+      const expH = stageExplicitHoursMap.get(win.stageName) || 0;
+      stageRemainHoursMap.set(win.stageName, Math.max(0, Math.round((stH - expH) * 10) / 10));
+    }
+    const scaleStageOverrides = (overrides: Record<string, number>, ratio: number): Record<string, number> => {
+      if (ratio <= 0 || Object.keys(overrides).length === 0) return {};
+      if (Math.abs(ratio - 1) < 1e-6) return overrides;
+      const out: Record<string, number> = {};
+      for (const [wc, v] of Object.entries(overrides)) {
+        out[wc] = Math.round(Number(v || 0) * ratio * 10) / 10;
+      }
+      return out;
+    };
 
     // 3a. Allocate explicit-window or stage-bound demands directly
     for (const d of explicitDemands) {
@@ -612,7 +648,20 @@ export function buildDemandSupplyPlan(params: DemandSupplyPlanParams) {
       const keyLabel = getKeyRoleLabel(jobRole, expLevel, isKey);
       const { standardRate } = getRateAndUtil(expLevel);
 
-      const pts = allocateHoursAcrossWeeks(hrs, wStart, wEnd, curve, {});
+      const followsStageWindow = Boolean(
+        boundStage &&
+          (shouldFollowVirtualStage ||
+            !hasExplicitDates ||
+            (String(d.plan_start_date) === boundStage.startDate && String(d.plan_end_date) === boundStage.endDate))
+      );
+      const totalSharedInStage = boundStage
+        ? (stageNonIndepExplicitHoursMap.get(boundStage.stageName) || 0) + (stageRemainHoursMap.get(boundStage.stageName) || 0)
+        : 0;
+      const demManualOverrides =
+        followsStageWindow && boundStage && totalSharedInStage > 0
+          ? scaleStageOverrides(boundStage.manualOverrides, hrs / totalSharedInStage)
+          : {};
+      const pts = allocateHoursAcrossWeeks(hrs, wStart, wEnd, curve, demManualOverrides);
       for (const pt of pts) {
         if (!coverWeekSet.has(pt.weekCode) || pt.hours <= 0) continue;
         weekDemandContribs.get(pt.weekCode)!.push({
@@ -643,25 +692,25 @@ export function buildDemandSupplyPlan(params: DemandSupplyPlanParams) {
     }
 
     // 3b. Allocate remaining planned_hours of each project stage via role share distribution
-    const totalStagePlanned = stages.reduce((s, st) => s + Math.max(0, Number(st.planned_hours || 0)), 0);
     for (let sIdx = 0; sIdx < stages.length; sIdx++) {
       const st = stages[sIdx];
       if (st.stage_status === '已完成') continue;
       const win = stageWindows[sIdx];
-      let stageHours = Math.max(0, Number(st.planned_hours || 0));
-      if (totalStagePlanned <= 0 && sIdx === 0 && Number(proj.budget_hours || 0) > 0) {
-        stageHours = Number(proj.budget_hours || 0);
-      }
-      const explicitCovered = stageExplicitHoursMap.get(win.stageName) || 0;
-      const remainStageHours = Math.max(0, Math.round((stageHours - explicitCovered) * 10) / 10);
+      const remainStageHours = stageRemainHoursMap.get(win.stageName) || 0;
       if (remainStageHours <= 0) continue;
 
+      const totalSharedInStage =
+        (stageNonIndepExplicitHoursMap.get(win.stageName) || 0) + remainStageHours;
+      const remainOverrides =
+        totalSharedInStage > 0
+          ? scaleStageOverrides(win.manualOverrides, remainStageHours / totalSharedInStage)
+          : win.manualOverrides;
       const pts = allocateHoursAcrossWeeks(
         remainStageHours,
         win.startDate,
         win.endDate,
         win.curve,
-        win.manualOverrides
+        remainOverrides
       );
 
       for (const pt of pts) {
@@ -875,12 +924,16 @@ export function buildDemandSupplyPlan(params: DemandSupplyPlanParams) {
       Math.round(supplyUnits.reduce((s, u) => s + u.sunBaseHours * u.targetUtilization, 0) * 10) / 10
     );
 
-    const avgUtil =
-      rawBaseSum > 0
-        ? normalSupply / rawBaseSum
-        : supplyUnits.length > 0
-        ? supplyUnits.reduce((s, u) => s + u.targetUtilization, 0) / supplyUnits.length
+    const posUnits = supplyUnits.filter((u) => u.baseWeekdayHours > 0);
+    const posBaseSum = posUnits.reduce((s, u) => s + u.baseWeekdayHours, 0);
+    const posStdSum = posUnits.reduce((s, u) => s + u.baseWeekdayHours * u.targetUtilization, 0);
+    const rawAvgUtil =
+      posBaseSum > 0
+        ? posStdSum / posBaseSum
+        : posUnits.length > 0
+        ? posUnits.reduce((s, u) => s + u.targetUtilization, 0) / posUnits.length
         : fallbackUtil;
+    const avgUtil = Math.min(1.0, Math.max(0.4, rawAvgUtil));
 
     // 单人周标准工时（按 FTE 满勤 40h × 加权利用率口径，避免跨月折算或多人占位导致人头失真）
     const avgPersonWeekStdHours =

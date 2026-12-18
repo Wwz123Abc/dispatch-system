@@ -216,6 +216,12 @@ export function validateStageAdjustments(
         );
         continue;
       }
+      if (curWin.startDate < today && nextStart !== curWin.startDate) {
+        errors.push(
+          `违反硬约束⑤：进行中阶段「${st.stage_name}」已于 ${curWin.startDate} 开工，历史起点不可改写（仅允许调整尚未结束的结束日期）`
+        );
+        continue;
+      }
       if (curWin.startDate < today && nextEnd < today) {
         errors.push(
           `违反硬约束⑤：进行中阶段「${st.stage_name}」结束日不可早于今天（${today}）`
@@ -308,6 +314,9 @@ export function validateStageAdjustments(
         }
       }
 
+      const afterMon = weekCodeToDateRange(dateToWeekCode(nextStart)).start;
+      const beforeMon = weekCodeToDateRange(dateToWeekCode(curWin.startDate)).start;
+      const computedDeltaWeeks = Math.round(diffDays(afterMon, beforeMon) / 7);
       effectiveMap.set(stageId, { startDate: nextStart, endDate: nextEnd });
       normalizedItems.push({
         projectId,
@@ -322,11 +331,12 @@ export function validateStageAdjustments(
         deltaWeeks:
           it.deltaWeeks !== undefined
             ? Number(it.deltaWeeks)
-            : Math.round(shiftStartDays / 7),
+            : computedDeltaWeeks,
       });
     }
 
-    // 硬约束②：校验全阶段前后依赖顺序不被破坏
+    // 硬约束②：校验全阶段前后依赖顺序与串联不重叠（只要相邻两阶段中任一被调整，严格禁止并行重叠）
+    const adjustedStageIds = new Set(projItems.map((it) => Number(it.stageId)));
     for (let i = 0; i < resolvedWindows.length - 1; i++) {
       const cur = resolvedWindows[i];
       const nxt = resolvedWindows[i + 1];
@@ -335,6 +345,13 @@ export function validateStageAdjustments(
       if (curEff.startDate > nxtEff.startDate || curEff.endDate > nxtEff.endDate) {
         errors.push(
           `违反硬约束②：项目「${proj.name}」阶段「${cur.stageName}」（${curEff.startDate}~${curEff.endDate}）不能晚于后续阶段「${nxt.stageName}」（${nxtEff.startDate}~${nxtEff.endDate}）`
+        );
+      } else if (
+        (adjustedStageIds.has(cur.stageId) || adjustedStageIds.has(nxt.stageId)) &&
+        curEff.endDate >= nxtEff.startDate
+      ) {
+        errors.push(
+          `违反硬约束②：项目「${proj.name}」阶段为串联执行，不可并行重叠（阶段「${cur.stageName}」结束日 ${curEff.endDate} 不得晚于或等于后续阶段「${nxt.stageName}」开始日 ${nxtEff.startDate}）`
         );
       }
     }
@@ -458,8 +475,10 @@ export function buildGanttProjects(
       stages: stages.map((st, idx) => {
         const bw = baseWins[idx];
         const sw = simWins[idx];
-        const isPastStage = bw.endDate < getLocalDateStr();
-        const isLocked = st.stage_status === '已完成' || isPastStage || simStatus !== '进行中';
+        const todayStr = getLocalDateStr();
+        const isPastStage = bw.endDate < todayStr;
+        const isStartedStage = bw.startDate < todayStr;
+        const isLocked = st.stage_status === '已完成' || isPastStage || isStartedStage || simStatus !== '进行中';
         return {
           stageId: Number(st.id),
           stageOrder: Number(st.stage_order),
@@ -479,6 +498,8 @@ export function buildGanttProjects(
               ? '阶段已完成，不可移动'
               : isPastStage
               ? '历史阶段已结束，不可移动'
+              : isStartedStage
+              ? '进行中阶段已开工，历史起点不可整段平移'
               : '',
         };
       }),
@@ -659,7 +680,7 @@ export async function generateBalanceAdvice(params: DemandSupplyPlanParams) {
     const idleRanges = idleWeeks.map((wc) => weekCodeToDateRange(wc));
 
     let bestMove: {
-      item: StageAdjustmentInput;
+      items: StageAdjustmentInput[];
       newSumAbs: number;
       nextPlan: ReturnType<typeof buildDemandSupplyPlan>;
     } | null = null;
@@ -671,12 +692,14 @@ export async function generateBalanceAdvice(params: DemandSupplyPlanParams) {
       const pid = Number(p.id);
       const stages = projectStagesMap.get(pid) || [];
       const baseWins = projectBaseWinMap.get(pid) || [];
+      const todayStr = getLocalDateStr();
 
       for (let i = 0; i < stages.length; i++) {
         if (evalCount >= 40) break;
         const st = stages[i];
         const bw = baseWins[i];
         if (st.stage_status === '已完成' || Number(st.planned_hours || 0) <= 0) continue;
+        if (bw.startDate < todayStr) continue; // 已开工阶段历史起点锁定，不参与整段平移建议
         if (chosenAdjustments.has(bw.stageId)) continue;
 
         const overlapsTight = tightRanges.some((r) => bw.startDate <= r.end && bw.endDate >= r.start);
@@ -693,21 +716,91 @@ export async function generateBalanceAdvice(params: DemandSupplyPlanParams) {
           evalCount += 1;
           const newStartDate = addDaysIso(bw.startDate, deltaW * 7);
           const newEndDate = addDaysIso(bw.endDate, deltaW * 7);
-          const candidateItem: StageAdjustmentInput = {
-            projectId: pid,
-            stageId: bw.stageId,
-            newStartDate,
-            newEndDate,
-            deltaWeeks: deltaW,
-          };
-          const trialItems = [...Array.from(chosenAdjustments.values()), candidateItem];
+          const candidateItems: StageAdjustmentInput[] = [
+            {
+              projectId: pid,
+              stageId: bw.stageId,
+              newStartDate,
+              newEndDate,
+              deltaWeeks: deltaW,
+            },
+          ];
+
+          // 串联顺推/前拉：若当前阶段移动后与相邻阶段重叠，连带顺推后续或前拉前序阶段
+          let cascadeValid = true;
+          if (deltaW > 0) {
+            let prevEnd = newEndDate;
+            for (let j = i + 1; j < stages.length; j++) {
+              const nSt = stages[j];
+              const nBw = baseWins[j];
+              const curN = currentOverrides[nBw.stageId] || {
+                planStartDate: nBw.startDate,
+                planEndDate: nBw.endDate,
+              };
+              if (curN.planStartDate > prevEnd) break;
+              if (nSt.stage_status === '已完成' || nBw.startDate < todayStr || chosenAdjustments.has(nBw.stageId)) {
+                cascadeValid = false;
+                break;
+              }
+              const overlapDays = diffDays(prevEnd, curN.planStartDate) + 1;
+              const pushWeeks = Math.ceil(overlapDays / 7);
+              if (pushWeeks > 2) {
+                cascadeValid = false;
+                break;
+              }
+              const nStart = addDaysIso(curN.planStartDate, pushWeeks * 7);
+              const nEnd = addDaysIso(curN.planEndDate, pushWeeks * 7);
+              candidateItems.push({
+                projectId: pid,
+                stageId: nBw.stageId,
+                newStartDate: nStart,
+                newEndDate: nEnd,
+                deltaWeeks: pushWeeks,
+              });
+              prevEnd = nEnd;
+            }
+          } else if (deltaW < 0) {
+            let nextStart = newStartDate;
+            for (let j = i - 1; j >= 0; j--) {
+              const pSt = stages[j];
+              const pBw = baseWins[j];
+              const curP = currentOverrides[pBw.stageId] || {
+                planStartDate: pBw.startDate,
+                planEndDate: pBw.endDate,
+              };
+              if (curP.planEndDate < nextStart) break;
+              if (pSt.stage_status === '已完成' || pBw.startDate < todayStr || chosenAdjustments.has(pBw.stageId)) {
+                cascadeValid = false;
+                break;
+              }
+              const overlapDays = diffDays(curP.planEndDate, nextStart) + 1;
+              const pullWeeks = Math.ceil(overlapDays / 7);
+              if (pullWeeks > 2) {
+                cascadeValid = false;
+                break;
+              }
+              const pStart = addDaysIso(curP.planStartDate, -pullWeeks * 7);
+              const pEnd = addDaysIso(curP.planEndDate, -pullWeeks * 7);
+              candidateItems.push({
+                projectId: pid,
+                stageId: pBw.stageId,
+                newStartDate: pStart,
+                newEndDate: pEnd,
+                deltaWeeks: -pullWeeks,
+              });
+              nextStart = pStart;
+            }
+          }
+          if (!cascadeValid) continue;
+
+          const trialItems = [...Array.from(chosenAdjustments.values()), ...candidateItems];
           const val = validateStageAdjustments(trialItems, { enforceTwoWeekLimit: true });
           if (!val.valid) continue;
 
-          const trialOverrides = {
-            ...currentOverrides,
-            [bw.stageId]: { planStartDate: newStartDate, planEndDate: newEndDate },
-          };
+          const trialOverrides = { ...currentOverrides };
+          for (const ci of candidateItems) {
+            trialOverrides[ci.stageId] = { planStartDate: ci.newStartDate, planEndDate: ci.newEndDate };
+          }
           const trialPlan = buildDemandSupplyPlan({
             ...weekParams,
             virtualStageOverrides: trialOverrides,
@@ -715,7 +808,7 @@ export async function generateBalanceAdvice(params: DemandSupplyPlanParams) {
           const trialSumAbs = computePlanMetrics(trialPlan).sumAbsGapRate;
           if (trialSumAbs < currentSumAbs - 0.0001) {
             if (!bestMove || trialSumAbs < bestMove.newSumAbs) {
-              bestMove = { item: candidateItem, newSumAbs: trialSumAbs, nextPlan: trialPlan };
+              bestMove = { items: candidateItems, newSumAbs: trialSumAbs, nextPlan: trialPlan };
             }
           }
         }
@@ -723,11 +816,13 @@ export async function generateBalanceAdvice(params: DemandSupplyPlanParams) {
     }
 
     if (!bestMove) break;
-    chosenAdjustments.set(bestMove.item.stageId, bestMove.item);
-    currentOverrides[bestMove.item.stageId] = {
-      planStartDate: bestMove.item.newStartDate,
-      planEndDate: bestMove.item.newEndDate,
-    };
+    for (const mi of bestMove.items) {
+      chosenAdjustments.set(mi.stageId, mi);
+      currentOverrides[mi.stageId] = {
+        planStartDate: mi.newStartDate,
+        planEndDate: mi.newEndDate,
+      };
+    }
     currentPlan = bestMove.nextPlan;
     currentSumAbs = bestMove.newSumAbs;
   }

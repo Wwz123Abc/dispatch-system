@@ -259,6 +259,20 @@ export const ReportsPage: React.FC = () => {
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
           <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
             <h3 className="font-semibold text-rose-700">
+              阶段节点逾期预警 ({(anomalies.overdueStages || []).length})
+            </h3>
+            {(anomalies.overdueStages || []).length === 0 ? (
+              <div className="text-slate-400">暂无已维护排期的阶段逾期</div>
+            ) : (
+              anomalies.overdueStages.map((x: any, idx: number) => (
+                <div key={`${x.project_code}-${x.stage_order}-${idx}`} className="p-2.5 bg-rose-50 rounded-lg border border-rose-200">
+                  <strong>{x.project_code}</strong> · {x.project_name} · {x.stage_name}（计划截止 {x.plan_end_date} · 已逾期 {x.overdue_days} 天）
+                </div>
+              ))
+            )}
+          </div>
+          <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2">
+            <h3 className="font-semibold text-rose-700">
               超派工待协调 ({anomalies.overDispatched.length})
             </h3>
             {anomalies.overDispatched.map((x: any) => (

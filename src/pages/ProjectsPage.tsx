@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Plus,
   Users,
@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import { apiFetch, fmtMoney, fmtPct, type CurrentUser } from '../api';
 import { ActionDialog, type ActionDialogConfig } from '../components/ActionDialog';
+import { EngineerTreePicker } from '../components/EngineerTreePicker';
+import type { WecomDeptItem } from '../components/WecomDeptTreePicker';
 import {
   DEFAULT_LEVEL_CONFIG,
   EXP_LEVEL_ORDER,
@@ -46,6 +48,12 @@ interface ProjectsPageProps {
 export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMode }) => {
   const [projects, setProjects] = useState<any[]>([]);
   const [engineers, setEngineers] = useState<any[]>([]);
+  const [orgTree, setOrgTree] = useState<{
+    departments: WecomDeptItem[];
+    engineerDeptMap: Record<number, number[]>;
+    source: string;
+  }>({ departments: [], engineerDeptMap: {}, source: 'empty' });
+  const [refreshingOrg, setRefreshingOrg] = useState(false);
   const [businessLines, setBusinessLines] = useState<any[]>([]);
   const [templateSets, setTemplateSets] = useState<any[]>([]);
   const [allTemplates, setAllTemplates] = useState<any[]>([]);
@@ -206,6 +214,19 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
   const [showEditStageAlloc, setShowEditStageAlloc] = useState(false);
   const [editStageAllocs, setEditStageAllocs] = useState<StageBudgetRow[]>([]);
 
+  const projectCategories = useMemo(() => {
+    const out: string[] = [...PROJECT_CATEGORIES];
+    for (const s of stageTemplates) {
+      const c = String(s.project_category || '').trim();
+      if (c && !out.includes(c)) out.push(c);
+    }
+    for (const p of projects) {
+      const c = String(p.project_category || '').trim();
+      if (c && !out.includes(c)) out.push(c);
+    }
+    return out;
+  }, [stageTemplates, projects]);
+
   const getStageNamesForCategory = (cat: ProjectCategory, stList: any[]): string[] => {
     const matched = (stList || [])
       .filter((s: any) => s.project_category === cat)
@@ -283,7 +304,8 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
   const load = async () => {
     setLoading(true);
     try {
-      const [pRes, eRes, blRes, stRes, tsRes, tplRes, bmRes, pmRes] = await Promise.all([
+      const canReadOrgTree = ['admin', 'dispatcher', 'pm', 'hr'].includes(user.role);
+      const [pRes, eRes, blRes, stRes, tsRes, tplRes, bmRes, pmRes, orgRes] = await Promise.all([
         apiFetch('/api/projects'),
         apiFetch('/api/engineers?scope=basic'),
         apiFetch('/api/business-lines?activeOnly=1'),
@@ -292,9 +314,21 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
         apiFetch('/api/templates'),
         canManage ? apiFetch('/api/benchmarks') : Promise.resolve({ benchmarks: [] }),
         canManage ? apiFetch('/api/users/pm-options').catch(() => ({ pms: [] })) : Promise.resolve({ pms: [] }),
+        canReadOrgTree
+          ? apiFetch('/api/wecom/org-tree').catch(() => ({
+              departments: [],
+              engineerDeptMap: {},
+              source: 'empty',
+            }))
+          : Promise.resolve({ departments: [], engineerDeptMap: {}, source: 'empty' }),
       ]);
       setProjects(pRes.projects || []);
       setEngineers(eRes.engineers || []);
+      setOrgTree({
+        departments: orgRes.departments || [],
+        engineerDeptMap: orgRes.engineerDeptMap || {},
+        source: orgRes.source || 'empty',
+      });
       const bls = blRes.businessLines || [];
       setBusinessLines(bls);
       const stList = stRes.stageTemplates || [];
@@ -370,6 +404,31 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
       });
     } finally {
       setLoading(false);
+    }
+  };
+
+  const refreshOrgTree = async () => {
+    setRefreshingOrg(true);
+    try {
+      const [orgRes, eRes] = await Promise.all([
+        apiFetch('/api/wecom/org-tree?refresh=1'),
+        apiFetch('/api/engineers?scope=basic'),
+      ]);
+      setOrgTree({
+        departments: orgRes.departments || [],
+        engineerDeptMap: orgRes.engineerDeptMap || {},
+        source: orgRes.source || 'empty',
+      });
+      setEngineers(eRes.engineers || []);
+      if (orgRes.warning) {
+        setToast({ type: 'err', text: orgRes.warning });
+      } else {
+        setToast({ type: 'ok', text: '企业微信组织架构已刷新' });
+      }
+    } catch (err: any) {
+      setToast({ type: 'err', text: err?.message || '刷新企微组织架构失败' });
+    } finally {
+      setRefreshingOrg(false);
     }
   };
 
@@ -594,13 +653,22 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
     const totalHours = payloadDemands.reduce((s, d) => s + d.demandHours, 0);
     const stageSumH = promoteStageAllocs.reduce((s, a) => s + Number(a.plannedHours || 0), 0);
     const stageSumC = promoteStageAllocs.reduce((s, a) => s + Number(a.plannedCost || 0), 0);
-    const payloadStageAllocations = promoteStageAllocs.map((a) => ({
-      stageName: a.stageName,
-      plannedHours: Math.round(Number(a.plannedHours || 0) * 10) / 10,
-      plannedCost: Math.round(Number(a.plannedCost || 0)),
-      hoursRatio: stageSumH > 0 ? Math.round((Number(a.plannedHours || 0) / stageSumH) * 1000) / 10 : 0,
-      costRatio: stageSumC > 0 ? Math.round((Number(a.plannedCost || 0) / stageSumC) * 1000) / 10 : 0,
-    }));
+    const payloadStageAllocations = promoteStageEdited
+      ? promoteStageAllocs.map((a) => ({
+          stageName: a.stageName,
+          plannedHours: Math.round(Number(a.plannedHours || 0) * 10) / 10,
+          plannedCost: Math.round(Number(a.plannedCost || 0)),
+          hoursRatio: stageSumH > 0 ? Math.round((Number(a.plannedHours || 0) / stageSumH) * 1000) / 10 : 0,
+          costRatio: stageSumC > 0 ? Math.round((Number(a.plannedCost || 0) / stageSumC) * 1000) / 10 : 0,
+        }))
+      : promoteStageAllocs.map((a, idx) => {
+          const fallbackHr = idx === 0 ? 100 : 0;
+          return {
+            stageName: a.stageName,
+            hoursRatio: stageSumH > 0 ? Math.round((Number(a.plannedHours || 0) / stageSumH) * 1000) / 10 : fallbackHr,
+            costRatio: stageSumC > 0 ? Math.round((Number(a.plannedCost || 0) / stageSumC) * 1000) / 10 : fallbackHr,
+          };
+        });
 
     setPromoteSubmitting(true);
     try {
@@ -610,7 +678,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
           projectCode: promoteForm.projectCode.trim(),
           templateCategory: promoteForm.templateCategory,
           planD3Date: promoteForm.planD3Date,
-          budgetHours: totalHours,
+          budgetHours: promoteStageEdited && stageSumH > 0 ? Math.round(stageSumH * 10) / 10 : totalHours,
           baselineQuote: Number(promoteForm.baselineQuote || 0),
           demands: payloadDemands,
           stageAllocations: payloadStageAllocations,
@@ -706,20 +774,29 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
     }
     const stageSumH = createStageAllocations.reduce((s, a) => s + Number(a.plannedHours || 0), 0);
     const stageSumC = createStageAllocations.reduce((s, a) => s + Number(a.plannedCost || 0), 0);
-    const payloadStageAllocations = createStageAllocations.map((a) => ({
-      stageName: a.stageName,
-      plannedHours: Math.round(Number(a.plannedHours || 0) * 10) / 10,
-      plannedCost: Math.round(Number(a.plannedCost || 0)),
-      hoursRatio: stageSumH > 0 ? Math.round((Number(a.plannedHours || 0) / stageSumH) * 1000) / 10 : 0,
-      costRatio: stageSumC > 0 ? Math.round((Number(a.plannedCost || 0) / stageSumC) * 1000) / 10 : 0,
-    }));
+    const payloadStageAllocations = stageAllocEdited
+      ? createStageAllocations.map((a) => ({
+          stageName: a.stageName,
+          plannedHours: Math.round(Number(a.plannedHours || 0) * 10) / 10,
+          plannedCost: Math.round(Number(a.plannedCost || 0)),
+          hoursRatio: stageSumH > 0 ? Math.round((Number(a.plannedHours || 0) / stageSumH) * 1000) / 10 : 0,
+          costRatio: stageSumC > 0 ? Math.round((Number(a.plannedCost || 0) / stageSumC) * 1000) / 10 : 0,
+        }))
+      : createStageAllocations.map((a, idx) => {
+          const fallbackHr = idx === 0 ? 100 : 0;
+          return {
+            stageName: a.stageName,
+            hoursRatio: stageSumH > 0 ? Math.round((Number(a.plannedHours || 0) / stageSumH) * 1000) / 10 : fallbackHr,
+            costRatio: stageSumC > 0 ? Math.round((Number(a.plannedCost || 0) / stageSumC) * 1000) / 10 : fallbackHr,
+          };
+        });
     setSubmitting(true);
     try {
       const res = await apiFetch('/api/projects', {
         method: 'POST',
         body: JSON.stringify({
           ...createForm,
-          budgetHours: totalHours,
+          budgetHours: stageAllocEdited && stageSumH > 0 ? Math.round(stageSumH * 10) / 10 : totalHours,
           overviewHeadcount: totalHeadcount,
           overviewRoles,
           demands: payloadDemands,
@@ -920,7 +997,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
   const handleClaimOpenProject = (projectId: number) => {
     setDialogConfig({
       title: '自主报名认领开放项目',
-      description: '提交认领申请后，由项目经理或调度岗审核通过即可自动加入该项目组。',
+      description: '提交认领申请后，由 PM 或调度岗审核通过即可自动加入该项目组。',
       confirmText: '提交认领申请',
       tone: 'emerald',
       fields: [
@@ -952,7 +1029,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
             }),
           });
           await load();
-          setToast({ type: 'ok', text: '已提交认领申请，等待项目经理/调度岗确认入组' });
+          setToast({ type: 'ok', text: '已提交认领申请，等待 PM / 调度岗确认入组' });
         } catch (err: any) {
           setToast({ type: 'err', text: err?.message || '报名认领失败' });
         }
@@ -1600,12 +1677,15 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
           )}
 
           {(boardFilter === 'ALL' || boardFilter === 'FORMAL') &&
-            (['技术研发类', '产品设计类'] as const).map((cat) => {
+            projectCategories.map((cat) => {
               const tplCols = stageTemplates
                 .filter((s) => s.project_category === cat)
                 .map((s) => s.stage_name);
-              const baseStages = tplCols.length > 0 ? tplCols : STAGE_CHAINS[cat];
+              const baseStages = tplCols.length > 0 ? tplCols : STAGE_CHAINS[cat] || [];
               const catProjects = formalProjects.filter((p) => p.project_category === cat);
+              if (catProjects.length === 0 && !stageTemplates.some((s) => s.project_category === cat) && !STAGE_CHAINS[cat]) {
+                return null;
+              }
             const extraStages = catProjects
               .map((p) => p.current_stage)
               .filter((st) => st && !baseStages.includes(st));
@@ -1704,7 +1784,9 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                         className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
                           p.project_category === '技术研发类'
                             ? 'bg-violet-50 text-violet-700 border border-violet-200'
-                            : 'bg-sky-50 text-sky-700 border border-sky-200'
+                            : p.project_category === '产品设计类'
+                              ? 'bg-sky-50 text-sky-700 border border-sky-200'
+                              : 'bg-teal-50 text-teal-700 border border-teal-200'
                         }`}
                       >
                         {p.project_category}
@@ -2145,24 +2227,27 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">主责工程师（同步担任组长） *</label>
-                  <select
+                  <EngineerTreePicker
+                    required
+                    engineers={engineers}
+                    departments={orgTree.departments}
+                    engineerDeptMap={orgTree.engineerDeptMap}
                     value={createForm.leadEngineerId}
-                    onChange={(e) =>
-                      setCreateForm({ ...createForm, leadEngineerId: e.target.value })
+                    onChange={(nextId) =>
+                      setCreateForm({ ...createForm, leadEngineerId: nextId })
                     }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                  >
-                    {engineers.map((eng) => (
-                      <option key={eng.id} value={eng.id}>
-                        {eng.name} ({eng.resource_type === 'CORE' ? `Core·${eng.home_business}` : '浮动'} / {eng.job_role})
-                      </option>
-                    ))}
-                  </select>
+                    placeholder="按企微部门树或姓名/工号选择主责工程师..."
+                    projectBusiness={createForm.customerBusiness}
+                    onRefreshOrgTree={refreshOrgTree}
+                    refreshingOrg={refreshingOrg}
+                    orgSource={orgTree.source}
+                    showRate={user.role !== 'engineer'}
+                  />
                 </div>
                 {pmOptions.length > 0 && (
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">
-                      负责项目经理（PM，拥有审批权） *
+                      负责 PM（拥有审批权） *
                     </label>
                     <select
                       value={createForm.pmUserId}
@@ -2201,7 +2286,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                     }}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg"
                   >
-                    {PROJECT_CATEGORIES.map((c) => (
+                    {projectCategories.map((c) => (
                       <option key={c} value={c}>{c}</option>
                     ))}
                   </select>
@@ -3301,12 +3386,14 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                     onSubmit={handleAddMember}
                     className="bg-slate-50 p-4 rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-6 gap-2.5 text-xs"
                   >
-                    <select
+                    <EngineerTreePicker
                       required
+                      className="sm:col-span-2"
+                      engineers={engineers}
+                      departments={orgTree.departments}
+                      engineerDeptMap={orgTree.engineerDeptMap}
                       value={memberForm.engineerId}
-                      onChange={(e) => {
-                        const nextId = e.target.value;
-                        const eng = engineers.find((x) => String(x.id) === nextId);
+                      onChange={(nextId, eng) => {
                         const autoSlot = findBestDemandSlotForEngineer(eng, detail.demands || []);
                         setMemberForm((prev) => ({
                           ...prev,
@@ -3315,16 +3402,20 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                           demandId: autoSlot,
                         }));
                       }}
-                      className="sm:col-span-2 px-2.5 py-2 border border-slate-300 rounded-lg bg-white"
-                    >
-                      <option value="">选择工程师入组...</option>
-                      {engineers.map((eng) => (
-                        <option key={eng.id} value={eng.id}>
-                          {eng.name} ({eng.resource_type === 'CORE' ? `Core·${eng.home_business}` : '浮动'} · {eng.job_role}/{eng.exp_level}
-                          {user.role !== 'engineer' && eng.standard_rate ? ` · ¥${eng.standard_rate}/h` : ''})
-                        </option>
-                      ))}
-                    </select>
+                      placeholder="按企微部门树或姓名/工号选人入组..."
+                      projectBusiness={detail.project.customer_business}
+                      existingMemberIds={(detail.members || [])
+                        .filter((m: any) => m.member_status === '在组')
+                        .map((m: any) => Number(m.engineer_id))}
+                      preferredJobRole={
+                        (detail.demands || []).find((d: any) => String(d.id) === String(memberForm.demandId))
+                          ?.job_role || ''
+                      }
+                      onRefreshOrgTree={refreshOrgTree}
+                      refreshingOrg={refreshingOrg}
+                      orgSource={orgTree.source}
+                      showRate={user.role !== 'engineer'}
+                    />
                     <select
                       value={memberForm.demandId}
                       onChange={(e) =>
@@ -4462,7 +4553,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                   {pmOptions.length > 0 && (
                     <div>
                       <label className="block font-medium text-slate-700 mb-1">
-                        负责项目经理（PM · 支持移交）
+                        负责 PM（支持移交）
                       </label>
                       <select
                         value={projEditForm.pmUserId}

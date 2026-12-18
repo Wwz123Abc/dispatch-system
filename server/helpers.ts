@@ -267,13 +267,23 @@ export function getEngineerWeeklyQuotaSummary(
 
   const dispAgg = db
     .prepare(
-      `SELECT COALESCE(SUM(d.dispatch_hours), 0) as total_disp
+      `SELECT COALESCE(SUM(
+         CASE
+           WHEN p.status IN ('已终止', '归档') THEN COALESCE(ts_ok.approved_h, 0)
+           ELSE d.dispatch_hours
+         END
+       ), 0) as total_disp
        FROM dispatches d
        JOIN projects p ON p.id = d.project_id
+       LEFT JOIN (
+         SELECT dispatch_id, SUM(hours) as approved_h
+         FROM timesheets
+         WHERE work_category = '项目有效工时' AND status = '通过'
+         GROUP BY dispatch_id
+       ) ts_ok ON ts_ok.dispatch_id = d.id
        WHERE d.engineer_id = ?
          AND UPPER(TRIM(d.week_code)) = ?
-         AND d.dispatch_status != '已撤销'
-         AND p.status NOT IN ('已终止', '归档')`
+         AND d.dispatch_status != '已撤销'`
     )
     .get(engineerId, cleanWeek) as { total_disp: number };
 
@@ -404,4 +414,114 @@ export function syncEngineerWeekOverDispatchStatus(
     ).run(engineerId, cleanWeek);
   }
   return getEngineerWeeklyQuotaSummary(engineerId, cleanWeek);
+}
+
+export interface EngineerStageNodeMetrics {
+  totalNodes: number;
+  onTimeNodes: number;
+  overdueNodes: number;
+  avgNodeDevDays: number | null;
+  nodeOnTimeRate: number | null;
+}
+
+/**
+ * 方案 A：全节点阶段考核指标统计
+ * 仅考核已维护计划结束日 (plan_end_date) 且已完成的正式非终止项目阶段；
+ * 归属责任人优先取该阶段有「已通过项目有效工时」或「有效派工」的工程师，若无则回退至完成时在组/未退出成员。
+ */
+export function computeEngineerStageNodeMetrics(
+  monthCode?: string
+): Map<number, EngineerStageNodeMetrics> {
+  const monthFilter = monthCode ? `AND substr(TRIM(ps.completed_at), 1, 7) = ?` : '';
+  const stages = (
+    monthCode
+      ? db
+          .prepare(
+            `SELECT ps.project_id, ps.stage_name, ps.plan_end_date, ps.completed_at
+             FROM project_stages ps
+             JOIN projects p ON p.id = ps.project_id
+             WHERE COALESCE(p.is_presales, 0) = 0
+               AND p.status != '已终止'
+               AND ps.stage_status = '已完成'
+               AND TRIM(COALESCE(ps.plan_end_date, '')) != ''
+               AND TRIM(COALESCE(ps.completed_at, '')) != ''
+               ${monthFilter}`
+          )
+          .all(monthCode)
+      : db
+          .prepare(
+            `SELECT ps.project_id, ps.stage_name, ps.plan_end_date, ps.completed_at
+             FROM project_stages ps
+             JOIN projects p ON p.id = ps.project_id
+             WHERE COALESCE(p.is_presales, 0) = 0
+               AND p.status != '已终止'
+               AND ps.stage_status = '已完成'
+               AND TRIM(COALESCE(ps.plan_end_date, '')) != ''
+               AND TRIM(COALESCE(ps.completed_at, '')) != ''`
+          )
+          .all()
+  ) as { project_id: number; stage_name: string; plan_end_date: string; completed_at: string }[];
+
+  const tsParticipantsStmt = db.prepare(
+    `SELECT DISTINCT engineer_id FROM timesheets
+     WHERE project_id = ? AND stage_name = ? AND work_category = '项目有效工时' AND status = '通过'`
+  );
+  const dispParticipantsStmt = db.prepare(
+    `SELECT DISTINCT engineer_id FROM dispatches
+     WHERE project_id = ? AND stage_name = ? AND dispatch_status IN ('已派工', '已完成', '超派工待协调')`
+  );
+  const fallbackMembersStmt = db.prepare(
+    `SELECT DISTINCT engineer_id FROM project_members
+     WHERE project_id = ?
+       AND (member_status = '在组' OR (TRIM(COALESCE(exit_date, '')) != '' AND substr(TRIM(exit_date), 1, 7) >= ?))`
+  );
+
+  const acc = new Map<number, { total: number; onTime: number; overdue: number; devSum: number }>();
+
+  for (const st of stages) {
+    const planEnd = String(st.plan_end_date).trim().slice(0, 10);
+    const compDate = String(st.completed_at).trim().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(planEnd) || !/^\d{4}-\d{2}-\d{2}$/.test(compDate)) {
+      continue;
+    }
+    const compMonth = compDate.slice(0, 7);
+    const isOnTime = compDate <= planEnd;
+    const devDays = Math.round(
+      (Date.parse(`${compDate}T00:00:00Z`) - Date.parse(`${planEnd}T00:00:00Z`)) / 86400000
+    );
+
+    const engIds = new Set<number>();
+    for (const r of tsParticipantsStmt.all(st.project_id, st.stage_name) as { engineer_id: number }[]) {
+      engIds.add(Number(r.engineer_id));
+    }
+    for (const r of dispParticipantsStmt.all(st.project_id, st.stage_name) as { engineer_id: number }[]) {
+      engIds.add(Number(r.engineer_id));
+    }
+    if (engIds.size === 0) {
+      for (const r of fallbackMembersStmt.all(st.project_id, compMonth) as { engineer_id: number }[]) {
+        engIds.add(Number(r.engineer_id));
+      }
+    }
+
+    for (const eid of engIds) {
+      const cur = acc.get(eid) || { total: 0, onTime: 0, overdue: 0, devSum: 0 };
+      cur.total += 1;
+      if (isOnTime) cur.onTime += 1;
+      else cur.overdue += 1;
+      cur.devSum += devDays;
+      acc.set(eid, cur);
+    }
+  }
+
+  const result = new Map<number, EngineerStageNodeMetrics>();
+  for (const [eid, v] of acc.entries()) {
+    result.set(eid, {
+      totalNodes: v.total,
+      onTimeNodes: v.onTime,
+      overdueNodes: v.overdue,
+      avgNodeDevDays: v.total > 0 ? Number((v.devSum / v.total).toFixed(1)) : null,
+      nodeOnTimeRate: v.total > 0 ? Number((v.onTime / v.total).toFixed(4)) : null,
+    });
+  }
+  return result;
 }

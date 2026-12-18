@@ -4,15 +4,21 @@ import { db, writeAuditLog } from '../db.js';
 import { hashPassword, requireAuth, requireRoles, signToken } from '../auth.js';
 import { getLevelBenchmark, nextCode } from '../helpers.js';
 import {
+  buildDeptPath,
   getWecomAccessToken,
   getWecomConfig,
   getWecomUserIdByCode,
   isWecomReady,
   listWecomDepartments,
   listWecomDepartmentUsers,
+  loadCachedWecomDepartments,
+  saveWecomDepartmentsCache,
   sendWecomTextCard,
+  syncWecomOrgTreeCache,
+  type WecomDepartment,
 } from '../wecom.js';
 import {
+  DEFAULT_INITIAL_PASSWORD,
   getLocalDateStr,
   getLocalDateTimeStr,
   JOB_ROLES,
@@ -406,12 +412,28 @@ wecomRouter.get('/wecom/notify-logs', requireAuth, requireRoles('admin'), (req, 
 
 // 7. 部门列表与限定部门通讯录同步向导（严格限管理员）
 wecomRouter.get(
+  '/wecom/org-tree',
+  requireAuth,
+  requireRoles('admin', 'dispatcher', 'pm', 'hr'),
+  async (req, res) => {
+    try {
+      const forceRefresh = String(req.query.refresh || '') === '1';
+      const result = await syncWecomOrgTreeCache(forceRefresh, { allowAutoBind: false });
+      res.json(result);
+    } catch (err: any) {
+      res.status(400).json({ error: err?.message || '加载企业微信组织架构树失败' });
+    }
+  }
+);
+
+wecomRouter.get(
   '/wecom/departments',
   requireAuth,
   requireRoles('admin'),
   async (_req, res) => {
     try {
       const departments = await listWecomDepartments();
+      saveWecomDepartmentsCache(departments);
       res.json({ departments });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || '拉取企微部门列表失败' });
@@ -434,6 +456,18 @@ wecomRouter.post(
 
     try {
       const wxUsers = await listWecomDepartmentUsers(deptIds);
+      let depts = loadCachedWecomDepartments().departments;
+      if (depts.length === 0) {
+        try {
+          depts = await listWecomDepartments();
+          if (depts.length > 0) saveWecomDepartmentsCache(depts);
+        } catch {
+          depts = [];
+        }
+      }
+      const deptMap = new Map<number, WecomDepartment>();
+      for (const d of depts) deptMap.set(d.id, d);
+
       const sysUsers = db
         .prepare(
           `SELECT u.id, u.username, u.display_name, u.role, u.is_active, u.wecom_userid,
@@ -455,7 +489,9 @@ wecomRouter.post(
       const autoCandidates: {
         userid: string;
         wxName: string;
+        empNo: string;
         department: number[];
+        deptPath: string;
         matched: Record<string, any>;
         matchBy: string;
       }[] = [];
@@ -465,32 +501,53 @@ wecomRouter.post(
 
       for (const wx of wxUsers) {
         const lowId = wx.userid.toLowerCase();
+        const empNoClean = String(wx.empNo || '').trim();
+        const lowEmp = empNoClean.toLowerCase();
+        const deptPath = buildDeptPath(wx.department || [], deptMap);
         if (boundByWecom.has(lowId)) {
           alreadyBoundCount += 1;
+          db.prepare(
+            `UPDATE users
+             SET wecom_dept_ids = ?,
+                 department = CASE WHEN TRIM(?) != '' THEN ? ELSE department END
+             WHERE LOWER(wecom_userid) = LOWER(?)`
+          ).run(JSON.stringify(wx.department || []), deptPath, deptPath, wx.userid);
           continue;
         }
-        const byCodeOrUser = unBound.find(
-          (u) =>
-            String(u.username || '').toLowerCase() === lowId ||
-            String(u.engineer_code || '').toLowerCase() === lowId
-        );
+        const byEmpNo = lowEmp
+          ? unBound.find(
+              (u) =>
+                String(u.username || '').toLowerCase() === lowEmp ||
+                String(u.engineer_code || '').toLowerCase() === lowEmp
+            )
+          : undefined;
+        const byCodeOrUser = !byEmpNo
+          ? unBound.find(
+              (u) =>
+                String(u.username || '').toLowerCase() === lowId ||
+                String(u.engineer_code || '').toLowerCase() === lowId
+            )
+          : undefined;
         const byExactName =
           wx.name && wx.name !== wx.userid
             ? unBound.filter((u) => u.display_name === wx.name || u.engineer_name === wx.name)
             : [];
-        const matched = byCodeOrUser || (byExactName.length === 1 ? byExactName[0] : null);
+        const matched = byEmpNo || byCodeOrUser || (byExactName.length === 1 ? byExactName[0] : null);
         if (matched) {
           const mid = Number(matched.id);
           matchCountByUserId.set(mid, (matchCountByUserId.get(mid) || 0) + 1);
           autoCandidates.push({
             userid: wx.userid,
             wxName: wx.name,
+            empNo: empNoClean,
             department: wx.department,
+            deptPath,
             matched,
-            matchBy: byCodeOrUser ? '工号/账号匹配' : '姓名精确匹配',
+            matchBy: byEmpNo ? '企微工号匹配' : byCodeOrUser ? '账号匹配' : '姓名精确匹配',
           });
         } else {
-          const existingSameUser = byUsernameLower.get(lowId);
+          const resolvedUsername = (empNoClean || wx.userid).toLowerCase();
+          const existingSameUser = byUsernameLower.get(resolvedUsername) || byUsernameLower.get(lowId);
           let conflictHint = '';
           if (existingSameUser) {
             conflictHint =
@@ -501,7 +558,9 @@ wecomRouter.post(
           pendingImport.push({
             userid: wx.userid,
             wxName: wx.name,
+            empNo: empNoClean,
             department: wx.department,
+            deptPath,
             conflictHint,
           });
         }
@@ -514,13 +573,18 @@ wecomRouter.post(
           pendingImport.push({
             userid: c.userid,
             wxName: c.wxName,
+            empNo: c.empNo,
             department: c.department,
+            deptPath: c.deptPath,
             conflictHint: `多位企微成员同名匹配系统账号「${c.matched.display_name} (${c.matched.username})」，请人工核对`,
           });
         } else {
           autoBindable.push({
             userid: c.userid,
             wxName: c.wxName,
+            empNo: c.empNo,
+            deptIds: c.department,
+            deptPath: c.deptPath,
             userId: c.matched.id,
             username: c.matched.username,
             displayName: c.matched.display_name,
@@ -607,9 +671,27 @@ wecomRouter.post(
         if (conflict) {
           throw new Error(`绑定失败：企微账号 ${uid} 已被其他系统账号绑定`);
         }
-        const upd = db
-          .prepare(`UPDATE users SET wecom_userid = ?, wecom_bound_at = ? WHERE id = ?`)
-          .run(uid, nowStr, userId);
+        const deptIdsJson = Array.isArray(b.deptIds)
+          ? JSON.stringify(b.deptIds.map((x: any) => Number(x)).filter((n: number) => Number.isFinite(n) && n > 0))
+          : null;
+        const bDeptPath = String(b.department || b.deptPath || '').trim();
+        const upd = deptIdsJson
+          ? db
+              .prepare(
+                `UPDATE users
+                 SET wecom_userid = ?, wecom_bound_at = ?, wecom_dept_ids = ?,
+                     department = CASE WHEN TRIM(?) != '' THEN ? ELSE department END
+                 WHERE id = ?`
+              )
+              .run(uid, nowStr, deptIdsJson, bDeptPath, bDeptPath, userId)
+          : db
+              .prepare(
+                `UPDATE users
+                 SET wecom_userid = ?, wecom_bound_at = ?,
+                     department = CASE WHEN TRIM(?) != '' THEN ? ELSE department END
+                 WHERE id = ?`
+              )
+              .run(uid, nowStr, bDeptPath, bDeptPath, userId);
         if (upd.changes > 0) boundCount += 1;
       }
 
@@ -648,12 +730,15 @@ wecomRouter.post(
           }
         }
 
+        const cleanEmpNo = String(imp.empNo || '').trim();
+        const loginUsername = (cleanEmpNo || uid).toLowerCase();
+
         const dupUser = db
           .prepare(
             `SELECT id, username, is_active, wecom_userid FROM users
              WHERE LOWER(username) = LOWER(?) OR LOWER(wecom_userid) = LOWER(?)`
           )
-          .get(uid, uid) as
+          .get(loginUsername, uid) as
           | { id: number; username: string; is_active: number; wecom_userid: string | null }
           | undefined;
         if (dupUser) {
@@ -667,15 +752,19 @@ wecomRouter.post(
 
         const finalExpLevel = expLevel || '工程师';
         const bench = getLevelBenchmark(finalExpLevel);
-        const rate =
-          imp.standardRate !== undefined &&
-          imp.standardRate !== null &&
-          String(imp.standardRate).trim() !== ''
-            ? Number(imp.standardRate)
-            : bench.benchmarkRate;
+        const rate = bench.benchmarkRate;
         let engineerId: number | null = null;
         if (willCreateEngineer) {
-          const engCode = nextCode('ENG', 'engineers', 'engineer_code');
+          if (cleanEmpNo) {
+            const dupEng = db
+              .prepare(`SELECT id FROM engineers WHERE LOWER(engineer_code) = LOWER(?)`)
+              .get(cleanEmpNo);
+            if (dupEng) {
+              skipped.push({ userid: uid, name, reason: `工程师工号 ${cleanEmpNo} 已存在` });
+              continue;
+            }
+          }
+          const engCode = cleanEmpNo || nextCode('ENG', 'engineers', 'engineer_code');
           const er = db
             .prepare(
               `INSERT INTO engineers
@@ -691,22 +780,25 @@ wecomRouter.post(
           throw new Error(`成员「${name}」指定的初始密码长度不能少于 6 位`);
         }
         const rawPassword =
-          customInitPwd.length >= 6
-            ? customInitPwd
-            : crypto.randomBytes(16).toString('base64url');
+          customInitPwd.length >= 6 ? customInitPwd : DEFAULT_INITIAL_PASSWORD;
+
+        const impDeptIdsJson = Array.isArray(imp.deptIds)
+          ? JSON.stringify(imp.deptIds.map((x: any) => Number(x)).filter((n: number) => Number.isFinite(n) && n > 0))
+          : '[]';
 
         db.prepare(
-          `INSERT INTO users (username, password_hash, display_name, role, engineer_id, department, is_active, wecom_userid, wecom_bound_at)
-           VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`
+          `INSERT INTO users (username, password_hash, display_name, role, engineer_id, department, is_active, wecom_userid, wecom_bound_at, wecom_dept_ids)
+           VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
         ).run(
-          uid.toLowerCase(),
+          loginUsername,
           hashPassword(rawPassword),
           name,
           role,
           engineerId,
           String(imp.department || ''),
           uid,
-          nowStr
+          nowStr,
+          impDeptIdsJson
         );
         importedCount += 1;
       }

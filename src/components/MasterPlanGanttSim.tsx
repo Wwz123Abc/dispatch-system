@@ -132,6 +132,37 @@ export const MasterPlanGanttSim: React.FC<MasterPlanGanttSimProps> = ({
     return ((ms - timeline.startMs) / (timeline.endMs - timeline.startMs)) * 100;
   };
 
+  // 将串联阶段尽量排在 1 条紧凑时间轨上；仅当历史未调整阶段本身存在日期重叠时自动分行防遮挡
+  const assignSerialLanes = (stageItems: { st: any; simSpan: ReturnType<typeof dateSpanToPct> }[]) => {
+    const laneLastEnds: string[] = [];
+    const lanes: { st: any; simSpan: ReturnType<typeof dateSpanToPct> }[][] = [];
+    for (const item of stageItems) {
+      let placed = false;
+      for (let l = 0; l < laneLastEnds.length; l++) {
+        if (String(item.st.simStartDate) > laneLastEnds[l]) {
+          lanes[l].push(item);
+          laneLastEnds[l] = String(item.st.simEndDate);
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) {
+        lanes.push([item]);
+        laneLastEnds.push(String(item.st.simEndDate));
+      }
+    }
+    return lanes;
+  };
+
+  const STAGE_BAR_ACCENTS = [
+    'border-sky-300 bg-sky-50/90 text-sky-900 hover:border-sky-500',
+    'border-indigo-300 bg-indigo-50/90 text-indigo-900 hover:border-indigo-500',
+    'border-teal-300 bg-teal-50/90 text-teal-900 hover:border-teal-500',
+    'border-violet-300 bg-violet-50/90 text-violet-900 hover:border-violet-500',
+    'border-amber-300 bg-amber-50/90 text-amber-900 hover:border-amber-500',
+    'border-emerald-300 bg-emerald-50/90 text-emerald-900 hover:border-emerald-500',
+  ];
+
   useEffect(() => {
     if (!dragState) return;
     const handleMove = (ev: PointerEvent) => {
@@ -206,15 +237,15 @@ export const MasterPlanGanttSim: React.FC<MasterPlanGanttSimProps> = ({
   }
 
   return (
-    <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+    <div className="bg-white rounded-xl border border-slate-200 shadow-sm">
       {/* 甘特顶部工具栏 */}
-      <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
+      <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 rounded-t-xl flex flex-wrap items-center justify-between gap-2">
         <div>
           <h4 className="text-sm font-semibold text-slate-900">
-            交互式项目阶段甘特时间轴（直接左右拖动阶段条调峰）
+            交互式项目阶段甘特时间轴（各阶段串联排布，直接左右拖动调峰）
           </h4>
           <p className="text-[11px] text-slate-500 mt-0.5">
-            AI 建议默认单次 ≤2 周；人工拖拽/手改不限周数，并可在左侧直接模拟项目暂停、终止或恢复
+            各阶段按串联顺序排成一条时间轨（不可并行），拖动阶段将自动顺推相邻阶段；向下滚动时周次表头自动固定跟随
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -242,12 +273,12 @@ export const MasterPlanGanttSim: React.FC<MasterPlanGanttSimProps> = ({
         </div>
       </div>
 
-      {/* 横向滚动时间轴主体 */}
-      <div className="overflow-x-auto">
+      {/* 双向滚动时间轴主体（确保向下滚动时周次表头始终跟随固定） */}
+      <div className="overflow-auto max-h-[68vh] relative rounded-b-xl">
         <div className="min-w-[880px]">
           {/* 周次表头 */}
-          <div className="flex border-b border-slate-200 bg-slate-50/90 sticky top-0 z-10">
-            <div className="w-56 shrink-0 px-3.5 py-2.5 border-r border-slate-200 font-semibold text-slate-700 flex items-center justify-between">
+          <div className="flex border-b border-slate-200 bg-slate-50 sticky top-0 z-30 shadow-[0_2px_4px_-1px_rgba(15,23,42,0.08)]">
+            <div className="w-56 shrink-0 px-3.5 py-2.5 border-r border-slate-200 font-semibold text-slate-700 bg-slate-50 sticky left-0 z-40 flex items-center justify-between">
               <span>在研项目 / D3 上限</span>
               <span className="text-[10px] font-normal text-slate-400">{filteredProjects.length} 项</span>
             </div>
@@ -312,16 +343,17 @@ export const MasterPlanGanttSim: React.FC<MasterPlanGanttSimProps> = ({
             </div>
           ) : (
             <div className="divide-y divide-slate-200 pb-14">
-              {filteredProjects.map((gp: any) => {
+              {filteredProjects.map((gp: any, projIdx: number) => {
                 const isCollapsed = Boolean(collapsedIds[gp.projectId]);
                 const d3Pct = dateLinePct(gp.planD3Date);
                 const changedCount = (gp.stages || []).filter((s: any) => s.isChanged).length;
+                const isBottomRow = projIdx >= filteredProjects.length - 2;
 
                 return (
                   <div key={gp.projectId} className="group bg-white">
-                    {/* 项目摘要与未展开状态 */}
+                    {/* 项目摘要与串联阶段条 */}
                     <div className="flex items-stretch">
-                      <div className="w-56 shrink-0 px-3.5 py-2.5 border-r border-slate-200 bg-slate-50/40 flex flex-col justify-between gap-1">
+                      <div className="w-56 shrink-0 px-3.5 py-2 border-r border-slate-200 bg-slate-50/95 sticky left-0 z-20 flex flex-col justify-between gap-1">
                         <div className="flex items-start gap-1.5">
                           <button
                             type="button"
@@ -507,196 +539,228 @@ export const MasterPlanGanttSim: React.FC<MasterPlanGanttSimProps> = ({
                             已收起 {(gp.stages || []).length} 个阶段（点击左侧箭头展开）
                           </div>
                         ) : (
-                          <div className="relative z-10 space-y-1.5 py-0.5">
-                            {(gp.stages || []).map((st: any) => {
-                              const baseSpan = dateSpanToPct(st.baseStartDate, st.baseEndDate);
-                              const simSpan = dateSpanToPct(st.simStartDate, st.simEndDate);
-                              const isDraggingThis =
-                                dragState && Number(dragState.stage.stageId) === Number(st.stageId);
-                              const isPopoverOpen = activePopoverStageId === Number(st.stageId);
+                          (() => {
+                            const stageEntries = (gp.stages || []).map((st: any) => ({
+                              st,
+                              simSpan: dateSpanToPct(st.simStartDate, st.simEndDate),
+                            }));
+                            const inWindow = stageEntries.filter((x: any) => !x.simSpan.outOfRange);
+                            const outWindow = stageEntries.filter((x: any) => x.simSpan.outOfRange);
+                            const lanes = assignSerialLanes(inWindow);
 
-                              const previewStart = isDraggingThis
-                                ? addDaysIso(st.simStartDate, dragState.deltaWeeks * 7)
-                                : st.simStartDate;
-                              const previewEnd = isDraggingThis
-                                ? addDaysIso(st.simEndDate, dragState.deltaWeeks * 7)
-                                : st.simEndDate;
-                              const exceedsD3 =
-                                Boolean(gp.planD3Date) && previewEnd > gp.planD3Date;
-                              const dragTranslatePct =
-                                isDraggingThis && dragState.trackWidth > 0
-                                  ? (dragState.deltaWeeks / Math.max(1, timeline.weekCount)) * 100
-                                  : 0;
-
-                              return (
-                                <div
-                                  key={st.stageId}
-                                  className={`relative h-8 flex items-center ${isPopoverOpen ? 'z-30' : ''}`}
-                                >
-                                  {/* 调整前虚线幽灵条 */}
-                                  {st.isChanged && !baseSpan.outOfRange && (
+                            return (
+                              <div className="relative z-10 space-y-1.5 py-1 flex flex-col justify-center min-h-[56px]">
+                                {lanes.map((lane, laneIdx) => {
+                                  const laneHasPopover = lane.some(
+                                    (x: any) => activePopoverStageId === Number(x.st.stageId)
+                                  );
+                                  const laneHasDrag = lane.some(
+                                    (x: any) => dragState && Number(dragState.stage.stageId) === Number(x.st.stageId)
+                                  );
+                                  return (
                                     <div
-                                      className="absolute h-6 rounded-md border border-dashed border-slate-400/80 bg-slate-200/40 pointer-events-none"
-                                      style={{
-                                        left: `${baseSpan.leftPct}%`,
-                                        width: `${baseSpan.widthPct}%`,
-                                      }}
-                                      title={`原排期：${st.baseStartDate} ~ ${st.baseEndDate}`}
-                                    />
-                                  )}
-
-                                  {/* 窗口外阶段提示胶囊 */}
-                                  {simSpan.outOfRange ? (
-                                    <div
-                                      className={`mx-2 px-2 py-1 rounded border text-[10px] flex items-center gap-1.5 ${
-                                        st.isLocked
-                                          ? 'bg-slate-100 border-slate-200 text-slate-400'
-                                          : 'bg-slate-50 border-slate-300 text-slate-600'
+                                      key={laneIdx}
+                                      className={`relative h-8 flex items-center ${
+                                        laneHasPopover || laneHasDrag ? 'z-30' : ''
                                       }`}
                                     >
-                                      <span>
-                                        {simSpan.clippedLeft ? '← 窗口前' : '窗口后 →'} · {st.stageOrder}. {st.stageName} ({st.simStartDate.slice(5)}~{st.simEndDate.slice(5)})
-                                      </span>
-                                      {!st.isLocked && (
-                                        <div className="flex items-center gap-0.5">
-                                          {[-7, 7].map((d) => (
-                                            <button
-                                              key={d}
-                                              type="button"
-                                              disabled={simBusy}
-                                              onClick={() => onShiftStage(gp.projectId, st, d)}
-                                              className="px-1.5 py-0.2 rounded bg-white border border-slate-300 hover:bg-indigo-50 text-[10px] cursor-pointer"
+                                      {lane.map(({ st, simSpan }) => {
+                                        const baseSpan = dateSpanToPct(st.baseStartDate, st.baseEndDate);
+                                        const isDraggingThis =
+                                          dragState && Number(dragState.stage.stageId) === Number(st.stageId);
+                                        const isPopoverOpen = activePopoverStageId === Number(st.stageId);
+
+                                        const previewStart = isDraggingThis
+                                          ? addDaysIso(st.simStartDate, dragState.deltaWeeks * 7)
+                                          : st.simStartDate;
+                                        const previewEnd = isDraggingThis
+                                          ? addDaysIso(st.simEndDate, dragState.deltaWeeks * 7)
+                                          : st.simEndDate;
+                                        const exceedsD3 =
+                                          Boolean(gp.planD3Date) && previewEnd > gp.planD3Date;
+                                        const dragTranslatePct =
+                                          isDraggingThis && dragState.trackWidth > 0
+                                            ? (dragState.deltaWeeks / Math.max(1, timeline.weekCount)) * 100
+                                            : 0;
+                                        const accentCls =
+                                          STAGE_BAR_ACCENTS[(Number(st.stageOrder || 1) - 1) % STAGE_BAR_ACCENTS.length];
+
+                                        return (
+                                          <React.Fragment key={st.stageId}>
+                                            {/* 调整前虚线幽灵条 */}
+                                            {st.isChanged && !baseSpan.outOfRange && (
+                                              <div
+                                                className="absolute h-6 rounded-md border border-dashed border-slate-400/80 bg-slate-200/40 pointer-events-none"
+                                                style={{
+                                                  left: `${baseSpan.leftPct}%`,
+                                                  width: `${baseSpan.widthPct}%`,
+                                                }}
+                                                title={`原排期：${st.baseStartDate} ~ ${st.baseEndDate}`}
+                                              />
+                                            )}
+
+                                            {/* 可拖拽时间刻度阶段条（同一项目串联排布在一条轨上） */}
+                                            <div
+                                              onPointerDown={(e) => {
+                                                if (st.isLocked || simBusy) return;
+                                                if ((e.target as HTMLElement).closest('button')) return;
+                                                const trackEl = e.currentTarget.parentElement;
+                                                const trackWidth = trackEl ? trackEl.getBoundingClientRect().width : 600;
+                                                const nextDrag: DragState = {
+                                                  projectId: gp.projectId,
+                                                  stage: st,
+                                                  planD3Date: gp.planD3Date,
+                                                  startX: e.clientX,
+                                                  trackWidth,
+                                                  dx: 0,
+                                                  deltaWeeks: 0,
+                                                  hasMoved: false,
+                                                };
+                                                dragRef.current = nextDrag;
+                                                setDragState(nextDrag);
+                                              }}
+                                              style={{
+                                                left: `${Math.max(0, Math.min(96, simSpan.leftPct + dragTranslatePct))}%`,
+                                                width: `${simSpan.widthPct}%`,
+                                                touchAction: st.isLocked ? 'auto' : 'none',
+                                              }}
+                                              title={`${st.stageOrder}. ${st.stageName} (${st.simStartDate} ~ ${st.simEndDate}${st.plannedHours ? ` · ${st.plannedHours}h` : ''})`}
+                                              className={`absolute h-7 rounded-md px-1.5 flex items-center justify-between gap-1 text-[11px] select-none transition-shadow ${
+                                                isDraggingThis
+                                                  ? exceedsD3
+                                                    ? 'z-40 bg-rose-600 text-white shadow-lg ring-2 ring-rose-300 cursor-grabbing'
+                                                    : 'z-40 bg-indigo-700 text-white shadow-lg ring-2 ring-indigo-300 cursor-grabbing'
+                                                  : isPopoverOpen
+                                                  ? st.isChanged
+                                                    ? 'z-40 bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-sm ring-1 ring-indigo-400 cursor-grab hover:shadow-md'
+                                                    : 'z-40 bg-white border border-indigo-500 text-slate-900 shadow-sm cursor-grab'
+                                                  : st.isLocked
+                                                  ? 'bg-slate-200/85 border border-slate-300 text-slate-500 cursor-not-allowed'
+                                                  : st.isChanged
+                                                  ? 'z-20 bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-sm ring-1 ring-indigo-400 cursor-grab hover:shadow-md'
+                                                  : `z-10 border shadow-xs cursor-grab hover:shadow-sm ${accentCls}`
+                                              }`}
                                             >
-                                              {d > 0 ? '+1周' : '-1周'}
-                                            </button>
-                                          ))}
-                                        </div>
-                                      )}
+                                              <div className="flex items-center gap-1 min-w-0">
+                                                {st.isLocked ? (
+                                                  <Lock className="w-3 h-3 shrink-0 opacity-70" />
+                                                ) : (
+                                                  <GripHorizontal className="w-3 h-3 shrink-0 opacity-75" />
+                                                )}
+                                                <span className="font-medium truncate">
+                                                  {st.stageOrder}.{st.stageName}
+                                                </span>
+                                              </div>
+                                              <span
+                                                className={`text-[10px] font-mono shrink-0 ${
+                                                  st.isChanged || isDraggingThis ? 'text-indigo-100' : 'text-slate-500'
+                                                }`}
+                                              >
+                                                {st.plannedHours > 0 ? `${st.plannedHours}h` : ''}
+                                              </span>
+
+                                              {/* 拖拽实时预览气泡 */}
+                                              {isDraggingThis && dragState.hasMoved && (
+                                                <div
+                                                  className={`absolute -top-7 left-1/2 -translate-x-1/2 whitespace-nowrap px-2 py-0.5 rounded text-[10px] font-medium shadow-md z-50 ${
+                                                    exceedsD3
+                                                      ? 'bg-rose-700 text-white'
+                                                      : 'bg-slate-900 text-white'
+                                                  }`}
+                                                >
+                                                  {exceedsD3
+                                                    ? `超出 D3(${gp.planD3Date}) 将被拦截`
+                                                    : dragState.deltaWeeks === 0
+                                                    ? `保持原周 (${previewStart.slice(5)}~${previewEnd.slice(5)})`
+                                                    : `${dragState.deltaWeeks > 0 ? `后移 +${dragState.deltaWeeks}周` : `前移 ${dragState.deltaWeeks}周`} (${previewStart.slice(5)}~${previewEnd.slice(5)})`}
+                                                </div>
+                                              )}
+
+                                              {/* 点击弹出微调菜单 */}
+                                              {isPopoverOpen && !isDraggingThis && !st.isLocked && (
+                                                <div
+                                                  className={`absolute ${isBottomRow ? 'bottom-8' : 'top-8'} left-0 z-50 bg-white border border-slate-200 rounded-lg shadow-xl p-2 flex items-center gap-1 whitespace-nowrap text-slate-800`}
+                                                  onPointerDown={(e) => e.stopPropagation()}
+                                                  onClick={(e) => e.stopPropagation()}
+                                                >
+                                                  <span className="text-[10px] font-mono text-slate-500 mr-1">
+                                                    {st.simStartDate.slice(5)}~{st.simEndDate.slice(5)}
+                                                  </span>
+                                                  {[-28, -14, -7, 7, 14, 28].map((d) => (
+                                                    <button
+                                                      key={d}
+                                                      type="button"
+                                                      disabled={simBusy}
+                                                      onClick={() => {
+                                                        setActivePopoverStageId(null);
+                                                        onShiftStage(gp.projectId, st, d);
+                                                      }}
+                                                      className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-indigo-600 hover:text-white text-[10px] font-medium cursor-pointer"
+                                                    >
+                                                      {d > 0 ? `+${d / 7}周` : `${d / 7}周`}
+                                                    </button>
+                                                  ))}
+                                                  {st.isChanged && (
+                                                    <button
+                                                      type="button"
+                                                      disabled={simBusy}
+                                                      onClick={() => {
+                                                        setActivePopoverStageId(null);
+                                                        onResetStage(st.stageId);
+                                                      }}
+                                                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-rose-50 hover:bg-rose-600 hover:text-white text-rose-700 text-[10px] cursor-pointer"
+                                                      title="还原此阶段"
+                                                    >
+                                                      <RotateCcw className="w-2.5 h-2.5" /> 还原
+                                                    </button>
+                                                  )}
+                                                </div>
+                                              )}
+                                            </div>
+                                          </React.Fragment>
+                                        );
+                                      })}
                                     </div>
-                                  ) : (
-                                    /* 可拖拽时间刻度阶段条 */
-                                    <div
-                                      onPointerDown={(e) => {
-                                        if (st.isLocked || simBusy) return;
-                                        if ((e.target as HTMLElement).closest('button')) return;
-                                        const trackEl = e.currentTarget.parentElement;
-                                        const trackWidth = trackEl ? trackEl.getBoundingClientRect().width : 600;
-                                        const nextDrag: DragState = {
-                                          projectId: gp.projectId,
-                                          stage: st,
-                                          planD3Date: gp.planD3Date,
-                                          startX: e.clientX,
-                                          trackWidth,
-                                          dx: 0,
-                                          deltaWeeks: 0,
-                                          hasMoved: false,
-                                        };
-                                        dragRef.current = nextDrag;
-                                        setDragState(nextDrag);
-                                      }}
-                                      style={{
-                                        left: `${Math.max(0, Math.min(96, simSpan.leftPct + dragTranslatePct))}%`,
-                                        width: `${simSpan.widthPct}%`,
-                                        touchAction: st.isLocked ? 'auto' : 'none',
-                                      }}
-                                      title={`${st.stageOrder}. ${st.stageName} (${st.simStartDate} ~ ${st.simEndDate}${st.plannedHours ? ` · ${st.plannedHours}h` : ''})`}
-                                      className={`absolute h-6.5 rounded-md px-2 flex items-center justify-between gap-1 text-[11px] select-none transition-shadow ${
-                                        isDraggingThis
-                                          ? exceedsD3
-                                            ? 'z-30 bg-rose-600 text-white shadow-lg ring-2 ring-rose-300 cursor-grabbing'
-                                            : 'z-30 bg-indigo-700 text-white shadow-lg ring-2 ring-indigo-300 cursor-grabbing'
-                                          : isPopoverOpen
-                                          ? st.isChanged
-                                            ? 'z-40 bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-sm ring-1 ring-indigo-400 cursor-grab hover:shadow-md'
-                                            : 'z-40 bg-white border border-indigo-400 text-slate-800 shadow-sm cursor-grab'
-                                          : st.isLocked
-                                          ? 'bg-slate-200/80 border border-slate-300 text-slate-500 cursor-not-allowed'
-                                          : st.isChanged
-                                          ? 'z-20 bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-sm ring-1 ring-indigo-400 cursor-grab hover:shadow-md'
-                                          : 'z-10 bg-white border border-indigo-300 text-slate-800 shadow-xs cursor-grab hover:border-indigo-500 hover:shadow-sm'
-                                      }`}
-                                    >
-                                      <div className="flex items-center gap-1 min-w-0">
-                                        {st.isLocked ? (
-                                          <Lock className="w-3 h-3 shrink-0 opacity-70" />
-                                        ) : (
-                                          <GripHorizontal className="w-3 h-3 shrink-0 opacity-75" />
-                                        )}
-                                        <span className="font-medium truncate">
-                                          {st.stageOrder}.{st.stageName}
-                                        </span>
-                                      </div>
-                                      <span
-                                        className={`text-[10px] font-mono shrink-0 ${
-                                          st.isChanged || isDraggingThis ? 'text-indigo-100' : 'text-slate-400'
+                                  );
+                                })}
+
+                                {/* 窗口外阶段统一紧凑胶囊条 */}
+                                {outWindow.length > 0 && (
+                                  <div className="flex flex-wrap gap-1.5 px-2 pt-0.5">
+                                    {outWindow.map(({ st, simSpan }: { st: any; simSpan: ReturnType<typeof dateSpanToPct> }) => (
+                                      <div
+                                        key={st.stageId}
+                                        className={`px-2 py-0.5 rounded border text-[10px] flex items-center gap-1.5 ${
+                                          st.isLocked
+                                            ? 'bg-slate-100 border-slate-200 text-slate-400'
+                                            : 'bg-slate-50 border-slate-300 text-slate-600'
                                         }`}
                                       >
-                                        {st.plannedHours > 0 ? `${st.plannedHours}h` : ''}
-                                      </span>
-
-                                      {/* 拖拽实时预览气泡 */}
-                                      {isDraggingThis && dragState.hasMoved && (
-                                        <div
-                                          className={`absolute -top-7 left-1/2 -translate-x-1/2 whitespace-nowrap px-2 py-0.5 rounded text-[10px] font-medium shadow-md z-40 ${
-                                            exceedsD3
-                                              ? 'bg-rose-700 text-white'
-                                              : 'bg-slate-900 text-white'
-                                          }`}
-                                        >
-                                          {exceedsD3
-                                            ? `超出 D3(${gp.planD3Date}) 将被拦截`
-                                            : dragState.deltaWeeks === 0
-                                            ? `保持原周 (${previewStart.slice(5)}~${previewEnd.slice(5)})`
-                                            : `${dragState.deltaWeeks > 0 ? `后移 +${dragState.deltaWeeks}周` : `前移 ${dragState.deltaWeeks}周`} (${previewStart.slice(5)}~${previewEnd.slice(5)})`}
-                                        </div>
-                                      )}
-
-                                      {/* 点击弹出微调菜单 */}
-                                      {isPopoverOpen && !isDraggingThis && !st.isLocked && (
-                                        <div
-                                          className="absolute top-7 left-0 z-40 bg-white border border-slate-200 rounded-lg shadow-xl p-2 flex items-center gap-1 whitespace-nowrap text-slate-800"
-                                          onPointerDown={(e) => e.stopPropagation()}
-                                          onClick={(e) => e.stopPropagation()}
-                                        >
-                                          <span className="text-[10px] font-mono text-slate-500 mr-1">
-                                            {st.simStartDate.slice(5)}~{st.simEndDate.slice(5)}
-                                          </span>
-                                          {[-28, -14, -7, 7, 14, 28].map((d) => (
-                                            <button
-                                              key={d}
-                                              type="button"
-                                              disabled={simBusy}
-                                              onClick={() => {
-                                                setActivePopoverStageId(null);
-                                                onShiftStage(gp.projectId, st, d);
-                                              }}
-                                              className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-indigo-600 hover:text-white text-[10px] font-medium cursor-pointer"
-                                            >
-                                              {d > 0 ? `+${d / 7}周` : `${d / 7}周`}
-                                            </button>
-                                          ))}
-                                          {st.isChanged && (
-                                            <button
-                                              type="button"
-                                              disabled={simBusy}
-                                              onClick={() => {
-                                                setActivePopoverStageId(null);
-                                                onResetStage(st.stageId);
-                                              }}
-                                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-rose-50 hover:bg-rose-600 hover:text-white text-rose-700 text-[10px] cursor-pointer"
-                                              title="还原此阶段"
-                                            >
-                                              <RotateCcw className="w-2.5 h-2.5" /> 还原
-                                            </button>
-                                          )}
-                                        </div>
-                                      )}
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
+                                        <span>
+                                          {simSpan.clippedLeft ? '← 窗口前' : '窗口后 →'} · {st.stageOrder}. {st.stageName} ({st.simStartDate.slice(5)}~{st.simEndDate.slice(5)})
+                                        </span>
+                                        {!st.isLocked && (
+                                          <div className="flex items-center gap-0.5">
+                                            {[-7, 7].map((d) => (
+                                              <button
+                                                key={d}
+                                                type="button"
+                                                disabled={simBusy}
+                                                onClick={() => onShiftStage(gp.projectId, st, d)}
+                                                className="px-1.5 py-0.2 rounded bg-white border border-slate-300 hover:bg-indigo-50 text-[10px] cursor-pointer"
+                                              >
+                                                {d > 0 ? '+1周' : '-1周'}
+                                              </button>
+                                            ))}
+                                          </div>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()
                         )}
                       </div>
                     </div>

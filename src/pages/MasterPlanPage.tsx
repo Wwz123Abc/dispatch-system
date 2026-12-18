@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   CalendarRange,
   Download,
@@ -447,7 +447,19 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
   const [simStatusChanges, setSimStatusChanges] = useState<
     { projectId: number; targetStatus: '进行中' | '暂停' | '已终止' }[]
   >([]);
+  const [selectedSimStageIds, setSelectedSimStageIds] = useState<number[]>([]);
+  const [selectedSimStatusProjIds, setSelectedSimStatusProjIds] = useState<number[]>([]);
+  const prevKnownStageIdsRef = useRef<Set<number>>(new Set());
+  const prevKnownStatusProjIdsRef = useRef<Set<number>>(new Set());
   const [simSourceType, setSimSourceType] = useState<'AI建议' | '手工拖拽' | '混合模拟'>('手工拖拽');
+  const simProposalItems: any[] = simData?.items || simData?.proposedItems || [];
+  const simProposalStatus: any[] = simData?.projectStatusChanges || [];
+  const checkedStageSet = new Set(selectedSimStageIds.map(Number));
+  const checkedStatusSet = new Set(selectedSimStatusProjIds.map(Number));
+  const checkedStageItems = simProposalItems.filter((it: any) => checkedStageSet.has(Number(it.stageId)));
+  const checkedStatusItems = simProposalStatus.filter((sc: any) => checkedStatusSet.has(Number(sc.projectId)));
+  const totalPendingCount = simProposalItems.length + simProposalStatus.length;
+  const checkedTotalCount = checkedStageItems.length + checkedStatusItems.length;
   const [simBusy, setSimBusy] = useState(false);
   const [simError, setSimError] = useState('');
   const [simNotice, setSimNotice] = useState('');
@@ -512,18 +524,37 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
   const canApplyMasterPlan = ['admin', 'dispatcher'].includes(user.role);
   const canSaveScenario = ['admin', 'dispatcher', 'pm'].includes(user.role);
   const canEditStageSchedule = (projPmUserId?: number | null) =>
-    user.role === 'admin' || user.role === 'dispatcher' || (user.role === 'pm' && (!projPmUserId || Number(projPmUserId) === Number(user.id)));
+    user.role === 'admin' || user.role === 'dispatcher' || (user.role === 'pm' && Number(projPmUserId || 0) === Number(user.id));
 
-  const buildSimParams = () => ({
-    granularity: 'week' as const,
-    startWeek,
-    horizon: granularity === 'week' ? horizon : 8,
-    lifecycle,
-    series: seriesFilter || undefined,
-    keyRoleOnly: keyRoleFilter === 'ALL_KEY' ? true : undefined,
-    keyRoleType: keyRoleFilter && keyRoleFilter !== 'ALL_KEY' ? keyRoleFilter : undefined,
-    projectId: projectIdFilter ? Number(projectIdFilter) : undefined,
-  });
+  const pendingSimRef = useRef(false);
+
+  const buildSimParams = (overrides?: Partial<{
+    granularity: 'week' | 'month';
+    startWeek: string;
+    horizon: number;
+    lifecycle: 'all' | 'formal' | 'presales';
+    seriesFilter: string;
+    keyRoleFilter: string;
+    projectIdFilter: string;
+  }>) => {
+    const g = overrides?.granularity ?? granularity;
+    const sw = overrides?.startWeek ?? startWeek;
+    const h = overrides?.horizon ?? horizon;
+    const lc = overrides?.lifecycle ?? lifecycle;
+    const sf = overrides?.seriesFilter ?? seriesFilter;
+    const kf = overrides?.keyRoleFilter ?? keyRoleFilter;
+    const pf = overrides?.projectIdFilter ?? projectIdFilter;
+    return {
+      granularity: 'week' as const,
+      startWeek: sw,
+      horizon: g === 'week' ? h : 8,
+      lifecycle: lc,
+      series: sf || undefined,
+      keyRoleOnly: kf === 'ALL_KEY' ? true : undefined,
+      keyRoleType: kf && kf !== 'ALL_KEY' ? kf : undefined,
+      projectId: pf ? Number(pf) : undefined,
+    };
+  };
 
   const toSimInputItems = (items: any[]) =>
     (Array.isArray(items) ? items : []).map((it: any) => ({
@@ -537,7 +568,8 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
   const runSimulation = async (
     nextItems: any[],
     nextSource?: 'AI建议' | '手工拖拽' | '混合模拟',
-    nextStatusChanges?: { projectId: number; targetStatus: '进行中' | '暂停' | '已终止' }[]
+    nextStatusChanges?: { projectId: number; targetStatus: '进行中' | '暂停' | '已终止' }[],
+    paramOverrides?: Parameters<typeof buildSimParams>[0]
   ): Promise<boolean> => {
     setSimBusy(true);
     setSimError('');
@@ -547,15 +579,30 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
       const res = await apiFetch('/api/master-plan/simulate', {
         method: 'POST',
         body: JSON.stringify({
-          params: buildSimParams(),
+          params: buildSimParams(paramOverrides),
           items: normalizedPayloadItems,
           projectStatusChanges: effectiveStatusChanges,
         }),
       });
       setSimData(res);
-      setSimItems(toSimInputItems(res.items || normalizedPayloadItems));
+      const resultItems = toSimInputItems(res.items || normalizedPayloadItems);
+      setSimItems(resultItems);
       if (nextStatusChanges !== undefined) setSimStatusChanges(nextStatusChanges);
       if (nextSource) setSimSourceType(nextSource);
+      const nextStageIds = resultItems.map((x: any) => Number(x.stageId));
+      const nextStatusIds = effectiveStatusChanges.map((x) => Number(x.projectId));
+      const prevKnownStages = prevKnownStageIdsRef.current;
+      const prevKnownStatuses = prevKnownStatusProjIdsRef.current;
+      setSelectedSimStageIds((prev) => {
+        const prevSelected = new Set(prev);
+        return nextStageIds.filter((id) => !prevKnownStages.has(id) || prevSelected.has(id));
+      });
+      setSelectedSimStatusProjIds((prev) => {
+        const prevSelected = new Set(prev);
+        return nextStatusIds.filter((id) => !prevKnownStatuses.has(id) || prevSelected.has(id));
+      });
+      prevKnownStageIdsRef.current = new Set(nextStageIds);
+      prevKnownStatusProjIdsRef.current = new Set(nextStatusIds);
       return true;
     } catch (err: any) {
       setSimError(err?.message || '模拟违反主计划约束，已自动回退');
@@ -585,6 +632,11 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
       }));
       setSimItems(items);
       setSimStatusChanges([]);
+      const aiStageIds = items.map((x: any) => Number(x.stageId));
+      prevKnownStageIdsRef.current = new Set(aiStageIds);
+      prevKnownStatusProjIdsRef.current = new Set();
+      setSelectedSimStageIds(aiStageIds);
+      setSelectedSimStatusProjIds([]);
       setSimSourceType('AI建议');
       setActiveAdviceId(String(res.adviceId || ''));
       setSimExplanation(res.explanation || '');
@@ -606,27 +658,67 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
       d.setUTCDate(d.getUTCDate() + days);
       return d.toISOString().slice(0, 10);
     };
-    const nextStart = addDays(st.simStartDate, deltaDays);
-    const nextEnd = addDays(st.simEndDate, deltaDays);
-    const diffBaseDays = Math.round(
-      (new Date(`${nextStart}T00:00:00Z`).getTime() - new Date(`${st.baseStartDate}T00:00:00Z`).getTime()) /
-        86400000
-    );
-    const nextDeltaWeeks = Math.round(diffBaseDays / 7);
-    const others = simItems.filter((x) => Number(x.stageId) !== Number(st.stageId));
-    const nextItems =
-      nextStart === st.baseStartDate && nextEnd === st.baseEndDate
-        ? others
-        : [
-            ...others,
-            {
-              projectId,
-              stageId: st.stageId,
-              newStartDate: nextStart,
-              newEndDate: nextEnd,
-              deltaWeeks: nextDeltaWeeks,
-            },
-          ];
+    const diffDaysUtc = (a: string, b: string) =>
+      Math.round(
+        (new Date(`${a}T00:00:00Z`).getTime() - new Date(`${b}T00:00:00Z`).getTime()) / 86400000
+      );
+
+    const gp = (simData?.ganttProjects || []).find((p: any) => Number(p.projectId) === Number(projectId));
+    const orderedStages: any[] = gp?.stages || [st];
+    const targetIdx = orderedStages.findIndex((s: any) => Number(s.stageId) === Number(st.stageId));
+
+    const working = orderedStages.map((s: any) => ({
+      stageId: Number(s.stageId),
+      startDate: String(s.simStartDate),
+      endDate: String(s.simEndDate),
+      baseStartDate: String(s.baseStartDate),
+      baseEndDate: String(s.baseEndDate),
+      isLocked: Boolean(s.isLocked),
+    }));
+
+    if (targetIdx >= 0) {
+      working[targetIdx].startDate = addDays(working[targetIdx].startDate, deltaDays);
+      working[targetIdx].endDate = addDays(working[targetIdx].endDate, deltaDays);
+
+      // 串联阶段自动顺推 / 前拉相邻阶段（按整周平移保持有效工作日数不缩水）
+      if (deltaDays > 0) {
+        for (let j = targetIdx + 1; j < working.length; j++) {
+          const prev = working[j - 1];
+          const cur = working[j];
+          if (cur.startDate > prev.endDate) break;
+          if (cur.isLocked) break;
+          const overlapDays = diffDaysUtc(prev.endDate, cur.startDate) + 1;
+          const shiftW = Math.max(1, Math.ceil(overlapDays / 7));
+          cur.startDate = addDays(cur.startDate, shiftW * 7);
+          cur.endDate = addDays(cur.endDate, shiftW * 7);
+        }
+      } else if (deltaDays < 0) {
+        for (let j = targetIdx - 1; j >= 0; j--) {
+          const nxt = working[j + 1];
+          const cur = working[j];
+          if (cur.endDate < nxt.startDate) break;
+          if (cur.isLocked) break;
+          const overlapDays = diffDaysUtc(cur.endDate, nxt.startDate) + 1;
+          const shiftW = Math.max(1, Math.ceil(overlapDays / 7));
+          cur.startDate = addDays(cur.startDate, -shiftW * 7);
+          cur.endDate = addDays(cur.endDate, -shiftW * 7);
+        }
+      }
+    }
+
+    const workingStageIds = new Set(working.map((w) => w.stageId));
+    const others = simItems.filter((x) => !workingStageIds.has(Number(x.stageId)));
+    const changedItems = working
+      .filter((w) => w.startDate !== w.baseStartDate || w.endDate !== w.baseEndDate)
+      .map((w) => ({
+        projectId,
+        stageId: w.stageId,
+        newStartDate: w.startDate,
+        newEndDate: w.endDate,
+        deltaWeeks: Math.round(diffDaysUtc(w.startDate, w.baseStartDate) / 7),
+      }));
+
+    const nextItems = [...others, ...changedItems];
     const nextSrc = simSourceType === 'AI建议' || simSourceType === '混合模拟' ? '混合模拟' : '手工拖拽';
     const ok = await runSimulation(nextItems, nextSrc);
     if (ok) setActiveScenarioId(null);
@@ -740,10 +832,21 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
   }, [adjProjectFilter, adjSourceFilter, adjDecisionFilter]);
 
   useEffect(() => {
-    if (tab === 'simulate' && !simBusy && /^\d{4}-W\d{2}$/i.test(startWeek.trim())) {
+    if (tab !== 'simulate' || !/^\d{4}-W\d{2}$/i.test(startWeek.trim())) return;
+    if (simBusy) {
+      pendingSimRef.current = true;
+      return;
+    }
+    pendingSimRef.current = false;
+    void runSimulation(simItems);
+  }, [tab, startWeek, horizon, lifecycle, seriesFilter, keyRoleFilter, projectIdFilter]);
+
+  useEffect(() => {
+    if (!simBusy && pendingSimRef.current && tab === 'simulate' && /^\d{4}-W\d{2}$/i.test(startWeek.trim())) {
+      pendingSimRef.current = false;
       void runSimulation(simItems);
     }
-  }, [tab, startWeek, horizon, lifecycle, seriesFilter, keyRoleFilter, projectIdFilter]);
+  }, [simBusy]);
 
   useEffect(() => {
     loadTrend();
@@ -1279,48 +1382,6 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
           {/* 阶段一核心视图：需求趋势与缺口看板 */}
           {tab === 'demand' && demandData && (
             <div className="space-y-4">
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-                <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-                  <div className="text-slate-500">规划期需求标准工时</div>
-                  <div className="text-2xl font-bold text-indigo-700 mt-1 tabular-nums">
-                    {demandData.summary?.totalDemandHours ?? 0}h
-                  </div>
-                  <div className="text-slate-500 mt-1 tabular-nums">
-                    折算周均 {demandData.summary?.avgDemandHeadcount ?? 0} 人 · 核算估算 {fmtMoney(demandData.summary?.totalDemandCost ?? 0)}
-                  </div>
-                </div>
-                <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-                  <div className="text-slate-500">有效供给产能（含紧张周加班）</div>
-                  <div className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
-                    {demandData.summary?.totalEffectiveSupplyHours ?? 0}h
-                  </div>
-                  <div className="text-slate-500 mt-1 tabular-nums">
-                    正常 40h 基准：{demandData.summary?.totalNormalSupplyHours ?? 0}h（约 {demandData.summary?.avgSupplyHeadcount ?? 0} 人）
-                  </div>
-                </div>
-                <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-                  <div className="text-slate-500">资源紧张 / 闲置周期</div>
-                  <div className="text-2xl font-bold mt-1 tabular-nums">
-                    <span className="text-rose-600">{demandData.summary?.tightCount ?? 0}</span>
-                    <span className="text-slate-400 text-base mx-1">/</span>
-                    <span className="text-emerald-600">{demandData.summary?.idleCount ?? 0}</span>
-                  </div>
-                  <div className="text-slate-500 mt-1">紧张（&gt;+15%） / 闲置（&lt;-20%）</div>
-                </div>
-                <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-                  <div className="text-slate-500">加班后剩余硬缺口</div>
-                  <div
-                    className={`text-2xl font-bold mt-1 tabular-nums ${
-                      (demandData.summary?.totalHardGapHours ?? 0) > 0 ? 'text-rose-600' : 'text-emerald-600'
-                    }`}
-                  >
-                    {demandData.summary?.totalHardGapHours ?? 0}h
-                  </div>
-                  <div className="text-slate-500 mt-1">超出 56h/周 极限部分需错峰或外包</div>
-                </div>
-              </div>
-
               <DemandSupplyDualAxisChart
                 buckets={demandData.buckets || []}
                 selectedWeek={drillBucket?.weekCode || null}
@@ -2270,6 +2331,10 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                       setSimNotice('');
                       setActiveScenarioId(null);
                       setActiveAdviceId('');
+                      prevKnownStageIdsRef.current = new Set();
+                      prevKnownStatusProjIdsRef.current = new Set();
+                      setSelectedSimStageIds([]);
+                      setSelectedSimStatusProjIds([]);
                       void runSimulation([], '手工拖拽', []);
                     }}
                     className="inline-flex items-center gap-1 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg cursor-pointer"
@@ -2281,9 +2346,9 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                 {canApplyMasterPlan ? (
                   <button
                     type="button"
-                    disabled={(simItems.length === 0 && simStatusChanges.length === 0) || simBusy}
+                    disabled={checkedTotalCount === 0 || simBusy}
                     onClick={() => {
-                      const items = (simData?.items || simData?.proposedItems || []).map((it: any) => ({
+                      const items = checkedStageItems.map((it: any) => ({
                         projectId: it.projectId,
                         projectName: it.projectName,
                         stageId: it.stageId,
@@ -2296,7 +2361,7 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                         decision: '采纳' as const,
                         reason: simSourceType === 'AI建议' ? '采纳 AI 错峰平衡建议' : '采纳模拟拖拽调整',
                       }));
-                      const stItems = (simData?.projectStatusChanges || []).map((sc: any) => ({
+                      const stItems = checkedStatusItems.map((sc: any) => ({
                         projectId: sc.projectId,
                         projectName: sc.projectName,
                         beforeStatus: sc.beforeStatus,
@@ -2310,7 +2375,7 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                     }}
                     className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white font-medium rounded-lg cursor-pointer"
                   >
-                    <CheckCircle2 className="w-3.5 h-3.5" /> 确认并回写主计划 ({simItems.length + simStatusChanges.length} 项)
+                    <CheckCircle2 className="w-3.5 h-3.5" /> 确认并回写主计划 (已选 {checkedTotalCount}/{totalPendingCount} 项)
                   </button>
                 ) : (
                   <span className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1.5 rounded-lg">
@@ -2339,64 +2404,180 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                 </div>
               )}
 
-              {/* 待回写阶段与项目状态调整标签栏（支持单项快速撤销） */}
-              {(simItems.length > 0 || simStatusChanges.length > 0) && simData && (
-                <div className="bg-indigo-50/70 border border-indigo-200 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center gap-2">
-                  <span className="font-semibold text-indigo-950">
-                    当前待回写调整（{simItems.length + simStatusChanges.length} 项）：
-                  </span>
-                  {(simData.projectStatusChanges || []).map((sc: any) => (
-                    <span
-                      key={`chip-st-${sc.projectId}`}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border shadow-2xs ${
-                        sc.afterStatus === '已终止'
-                          ? 'bg-rose-50 border-rose-300 text-rose-900'
-                          : 'bg-amber-50 border-amber-300 text-amber-900'
-                      }`}
-                    >
-                      <span className="font-medium">{sc.projectName} · 整项目状态</span>
-                      <span className="font-mono text-[10px] font-semibold">
-                        {sc.beforeStatus} → {sc.afterStatus}
-                      </span>
+              {/* 待回写阶段与项目状态调整标签栏（支持勾选筛选、批量全选/反选与单项快速撤销） */}
+              {totalPendingCount > 0 && simData && (
+                <div className="bg-indigo-50/70 border border-indigo-200 rounded-xl px-3.5 py-2.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-indigo-950">
+                      当前待回写调整（已选 {checkedTotalCount} / 共 {totalPendingCount} 项）：
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <button
+                        type="button"
+                        disabled={simBusy || checkedTotalCount === totalPendingCount}
+                        onClick={() => {
+                          setSelectedSimStageIds(simProposalItems.map((it: any) => Number(it.stageId)));
+                          setSelectedSimStatusProjIds(simProposalStatus.map((sc: any) => Number(sc.projectId)));
+                        }}
+                        className="px-2 py-0.5 rounded border border-indigo-300 bg-white text-indigo-700 hover:bg-indigo-100 disabled:opacity-40 cursor-pointer"
+                      >
+                        全选
+                      </button>
                       <button
                         type="button"
                         disabled={simBusy}
-                        onClick={async () => {
-                          const nextSt = simStatusChanges.filter((x) => Number(x.projectId) !== Number(sc.projectId));
-                          const ok = await runSimulation(simItems, undefined, nextSt);
-                          if (ok) setActiveScenarioId(null);
+                        onClick={() => {
+                          setSelectedSimStageIds(
+                            simProposalItems
+                              .map((it: any) => Number(it.stageId))
+                              .filter((id) => !checkedStageSet.has(id))
+                          );
+                          setSelectedSimStatusProjIds(
+                            simProposalStatus
+                              .map((sc: any) => Number(sc.projectId))
+                              .filter((id) => !checkedStatusSet.has(id))
+                          );
                         }}
-                        className="text-slate-400 hover:text-rose-600 cursor-pointer"
-                        title="撤销此项目状态变更"
+                        className="px-2 py-0.5 rounded border border-indigo-300 bg-white text-indigo-700 hover:bg-indigo-100 disabled:opacity-40 cursor-pointer"
                       >
-                        <X className="w-3 h-3" />
+                        反选
                       </button>
-                    </span>
-                  ))}
-                  {(simData.items || simData.proposedItems || []).map((it: any) => (
-                    <span
-                      key={`chip-${it.stageId}`}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white border border-indigo-300 text-indigo-900 shadow-2xs"
-                    >
-                      <span className="font-medium">{it.projectName} · {it.stageName}</span>
-                      <span className="font-mono text-[10px] text-indigo-600">
-                        {it.deltaWeeks >= 0 ? `+${it.deltaWeeks}周` : `${it.deltaWeeks}周`} ({it.afterStartDate.slice(5)}~{it.afterEndDate.slice(5)})
-                      </span>
                       <button
                         type="button"
-                        disabled={simBusy}
-                        onClick={async () => {
-                          const next = simItems.filter((x) => Number(x.stageId) !== Number(it.stageId));
-                          const ok = await runSimulation(next);
-                          if (ok) setActiveScenarioId(null);
+                        disabled={simBusy || checkedTotalCount === 0}
+                        onClick={() => {
+                          setSelectedSimStageIds([]);
+                          setSelectedSimStatusProjIds([]);
                         }}
-                        className="text-slate-400 hover:text-rose-600 cursor-pointer"
-                        title="撤销此项调整"
+                        className="px-2 py-0.5 rounded border border-slate-300 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40 cursor-pointer"
                       >
-                        <X className="w-3 h-3" />
+                        取消全选
                       </button>
-                    </span>
-                  ))}
+                      {checkedTotalCount < totalPendingCount && (
+                        <button
+                          type="button"
+                          disabled={simBusy}
+                          onClick={async () => {
+                            const nextItems = toSimInputItems(checkedStageItems);
+                            const nextSt = checkedStatusItems.map((sc: any) => ({
+                              projectId: Number(sc.projectId),
+                              targetStatus: sc.afterStatus as '进行中' | '暂停' | '已终止',
+                            }));
+                            const ok = await runSimulation(nextItems, undefined, nextSt);
+                            if (ok) setActiveScenarioId(null);
+                          }}
+                          className="px-2 py-0.5 rounded border border-emerald-400 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 font-medium disabled:opacity-40 cursor-pointer"
+                          title="丢弃未勾选项，并仅按已勾选项重新测算周负荷与 KPI"
+                        >
+                          仅按勾选重算模拟
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {simProposalStatus.map((sc: any) => {
+                      const projId = Number(sc.projectId);
+                      const isChecked = checkedStatusSet.has(projId);
+                      return (
+                        <label
+                          key={`chip-st-${sc.projectId}`}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border shadow-2xs cursor-pointer select-none transition-colors ${
+                            !isChecked
+                              ? 'bg-slate-100/70 border-dashed border-slate-300 text-slate-400 opacity-75'
+                              : sc.afterStatus === '已终止'
+                                ? 'bg-rose-50 border-rose-300 text-rose-900'
+                                : 'bg-amber-50 border-amber-300 text-amber-900'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            disabled={simBusy}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setSelectedSimStatusProjIds((prev) =>
+                                checked ? Array.from(new Set([...prev, projId])) : prev.filter((id) => id !== projId)
+                              );
+                            }}
+                            className="w-3.5 h-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                          />
+                          <span className={`font-medium ${!isChecked ? 'line-through' : ''}`}>
+                            {sc.projectName} · 整项目状态
+                          </span>
+                          <span className={`font-mono text-[10px] font-semibold ${!isChecked ? 'line-through' : ''}`}>
+                            {sc.beforeStatus} → {sc.afterStatus}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={simBusy}
+                            onClick={async (e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              const nextSt = simStatusChanges.filter((x) => Number(x.projectId) !== projId);
+                              const ok = await runSimulation(simItems, undefined, nextSt);
+                              if (ok) setActiveScenarioId(null);
+                            }}
+                            className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                            title="撤销并移除此项目状态变更"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </label>
+                      );
+                    })}
+                    {simProposalItems.map((it: any) => {
+                      const stageId = Number(it.stageId);
+                      const isChecked = checkedStageSet.has(stageId);
+                      return (
+                        <label
+                          key={`chip-${it.stageId}`}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border shadow-2xs cursor-pointer select-none transition-colors ${
+                            isChecked
+                              ? 'bg-white border-indigo-300 text-indigo-900'
+                              : 'bg-slate-100/70 border-dashed border-slate-300 text-slate-400 opacity-75'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            disabled={simBusy}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setSelectedSimStageIds((prev) =>
+                                checked ? Array.from(new Set([...prev, stageId])) : prev.filter((id) => id !== stageId)
+                              );
+                            }}
+                            className="w-3.5 h-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+                          />
+                          <span className={`font-medium ${!isChecked ? 'line-through' : ''}`}>
+                            {it.projectName} · {it.stageName}
+                          </span>
+                          <span
+                            className={`font-mono text-[10px] ${
+                              isChecked ? 'text-indigo-600' : 'text-slate-400 line-through'
+                            }`}
+                          >
+                            {it.deltaWeeks >= 0 ? `+${it.deltaWeeks}周` : `${it.deltaWeeks}周`} ({it.afterStartDate.slice(5)}~{it.afterEndDate.slice(5)})
+                          </span>
+                          <button
+                            type="button"
+                            disabled={simBusy}
+                            onClick={async (e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              const next = simItems.filter((x) => Number(x.stageId) !== stageId);
+                              const ok = await runSimulation(next);
+                              if (ok) setActiveScenarioId(null);
+                            }}
+                            className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                            title="撤销并移除此项调整"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </label>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
 
@@ -2778,8 +2959,37 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                                       const loadedStatus = Array.isArray(sc.projectStatusChanges)
                                         ? sc.projectStatusChanges
                                         : [];
-                                      const ok = await runSimulation(loadedItems, sc.source_type, loadedStatus);
+                                      const sp = sc.params && typeof sc.params === 'object' ? sc.params : {};
+                                      const nextSw = sp.startWeek && /^\d{4}-W\d{2}$/i.test(String(sp.startWeek)) ? String(sp.startWeek) : startWeek;
+                                      const nextHor = Number.isFinite(Number(sp.horizon)) ? Number(sp.horizon) : horizon;
+                                      const nextLc: 'all' | 'formal' | 'presales' =
+                                        sp.lifecycle === 'formal' || sp.lifecycle === 'presales' ? sp.lifecycle : lifecycle;
+                                      const nextSf = sp.series !== undefined ? String(sp.series || '') : seriesFilter;
+                                      const nextKf = sp.keyRoleType ? String(sp.keyRoleType) : sp.keyRoleOnly ? 'ALL_KEY' : '';
+                                      const nextPf = sp.projectId ? String(sp.projectId) : '';
+                                      if (sp.startWeek) setStartWeek(nextSw);
+                                      if (sp.horizon) setHorizon(nextHor);
+                                      if (sp.lifecycle) setLifecycle(nextLc);
+                                      if (sp.series !== undefined) setSeriesFilter(nextSf);
+                                      if (sp.keyRoleOnly !== undefined || sp.keyRoleType !== undefined) setKeyRoleFilter(nextKf);
+                                      if (sp.projectId !== undefined) setProjectIdFilter(nextPf);
+                                      prevKnownStageIdsRef.current = new Set();
+                                      prevKnownStatusProjIdsRef.current = new Set();
+                                      const ok = await runSimulation(loadedItems, sc.source_type, loadedStatus, {
+                                        startWeek: nextSw,
+                                        horizon: nextHor,
+                                        lifecycle: nextLc,
+                                        seriesFilter: nextSf,
+                                        keyRoleFilter: nextKf,
+                                        projectIdFilter: nextPf,
+                                      });
                                       if (ok) {
+                                        const lStageIds = loadedItems.map((x: any) => Number(x.stageId));
+                                        const lStatusIds = loadedStatus.map((x: any) => Number(x.projectId));
+                                        prevKnownStageIdsRef.current = new Set(lStageIds);
+                                        prevKnownStatusProjIdsRef.current = new Set(lStatusIds);
+                                        setSelectedSimStageIds(lStageIds);
+                                        setSelectedSimStatusProjIds(lStatusIds);
                                         setActiveAdviceId('');
                                         setActiveScenarioId(sc.status === '草稿' ? sc.id : null);
                                         setSimExplanation(sc.explanation || '');
@@ -3041,20 +3251,64 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                 <span>{simError}</span>
               </div>
             )}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-slate-100 rounded-lg border border-slate-200">
+              <span className="text-[11px] font-medium text-slate-700">
+                已勾选采纳：
+                {applyStatusDecisions.filter((x) => x.decision === '采纳').length +
+                  applyDecisions.filter((x) => x.decision !== '驳回').length}
+                {' / '}
+                {applyStatusDecisions.length + applyDecisions.length} 项
+              </span>
+              <div className="flex items-center gap-1.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setApplyStatusDecisions((prev) => prev.map((x) => ({ ...x, decision: '采纳' })));
+                    setApplyDecisions((prev) => prev.map((x) => ({ ...x, decision: '采纳' })));
+                  }}
+                  className="px-2 py-0.5 rounded border border-emerald-300 bg-white text-emerald-700 hover:bg-emerald-50 cursor-pointer"
+                >
+                  全选采纳
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setApplyStatusDecisions((prev) => prev.map((x) => ({ ...x, decision: '驳回' })));
+                    setApplyDecisions((prev) => prev.map((x) => ({ ...x, decision: '驳回' })));
+                  }}
+                  className="px-2 py-0.5 rounded border border-slate-300 bg-white text-slate-600 hover:bg-slate-200 cursor-pointer"
+                >
+                  全不选（全部驳回）
+                </button>
+              </div>
+            </div>
             <div className="space-y-2.5">
               {applyStatusDecisions.map((sd, idx) => (
                 <div
                   key={`st-${sd.projectId}`}
                   className={`border rounded-xl p-3 space-y-2 ${
-                    sd.targetStatus === '已终止'
-                      ? 'border-rose-300 bg-rose-50/60'
-                      : 'border-amber-300 bg-amber-50/50'
+                    sd.decision === '驳回'
+                      ? 'border-slate-200 bg-slate-50/70 opacity-75'
+                      : sd.targetStatus === '已终止'
+                        ? 'border-rose-300 bg-rose-50/60'
+                        : 'border-amber-300 bg-amber-50/50'
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-900">
-                      [整项目状态] {sd.projectName}
-                    </span>
+                    <label className="inline-flex items-center gap-2 font-semibold text-slate-900 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={sd.decision === '采纳'}
+                        onChange={(e) => {
+                          const nextDec = e.target.checked ? '采纳' : '驳回';
+                          setApplyStatusDecisions((prev) =>
+                            prev.map((x, i) => (i === idx ? { ...x, decision: nextDec } : x))
+                          );
+                        }}
+                        className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                      />
+                      <span>[整项目状态] {sd.projectName}</span>
+                    </label>
                     <span className="font-mono font-semibold text-slate-700">
                       {sd.beforeStatus} → {sd.targetStatus}
                     </span>
@@ -3091,11 +3345,29 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                 </div>
               ))}
               {applyDecisions.map((d, idx) => (
-                <div key={d.stageId} className="border border-slate-200 rounded-xl p-3 space-y-2 bg-slate-50/50">
+                <div
+                  key={d.stageId}
+                  className={`border rounded-xl p-3 space-y-2 ${
+                    d.decision === '驳回'
+                      ? 'border-slate-200 bg-slate-100/60 opacity-75'
+                      : 'border-slate-200 bg-slate-50/50'
+                  }`}
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-900">
-                      {d.projectName} · {d.stageName}
-                    </span>
+                    <label className="inline-flex items-center gap-2 font-semibold text-slate-900 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={d.decision !== '驳回'}
+                        onChange={(e) => {
+                          const nextDec = e.target.checked ? '采纳' : '驳回';
+                          setApplyDecisions((prev) =>
+                            prev.map((x, i) => (i === idx ? { ...x, decision: nextDec } : x))
+                          );
+                        }}
+                        className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                      />
+                      <span>{d.projectName} · {d.stageName}</span>
+                    </label>
                     <span className="font-mono text-slate-500">
                       原：{d.beforeStartDate} ~ {d.beforeEndDate}
                     </span>
@@ -3187,6 +3459,10 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                     setShowApplyModal(false);
                     setSimItems([]);
                     setSimStatusChanges([]);
+                    prevKnownStageIdsRef.current = new Set();
+                    prevKnownStatusProjIdsRef.current = new Set();
+                    setSelectedSimStageIds([]);
+                    setSelectedSimStatusProjIds([]);
                     setSimData(null);
                     setActiveScenarioId(null);
                     setActiveAdviceId('');

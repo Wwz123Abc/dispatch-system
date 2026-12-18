@@ -1,5 +1,11 @@
-import { db } from './db.js';
-import { getCurrentMonthCode, getCurrentWeekCode, getLocalDateStr } from '../src/shared/domain.js';
+import { db, writeAuditLog } from './db.js';
+import {
+  getCurrentMonthCode,
+  getCurrentWeekCode,
+  getLocalDateStr,
+  getLocalDateTimeStr,
+} from '../src/shared/domain.js';
+import { getEngineerWeeklyQuotaSummary } from './helpers.js';
 
 export interface WecomConfigRow {
   id: number;
@@ -198,17 +204,17 @@ const DEMO_WECOM_DEPARTMENTS: WecomDepartment[] = [
 ];
 
 const DEMO_WECOM_USERS: WecomMemberBasic[] = [
-  { userid: 'linzhiyuan', name: '林致远', department: [101, 1011] },
-  { userid: 'suwanqing', name: '苏婉清', department: [103, 1032] },
-  { userid: 'zhouhaoran', name: '周浩然', department: [101, 1012] },
-  { userid: 'xusiqi', name: '许思琪', department: [104, 1041] },
-  { userid: 'pm_chen', name: '陈峰', department: [101] },
-  { userid: 'dispatcher', name: '王敏', department: [10] },
-  { userid: 'zhangminghao', name: '张明浩', department: [1013] },
-  { userid: 'liuyuting', name: '刘雨婷', department: [1042] },
-  { userid: 'chenzexi', name: '陈泽西', department: [1021] },
-  { userid: 'huangjiawei', name: '黄家伟', department: [2011] },
-  { userid: 'wuhongyu', name: '吴宏宇', department: [301] },
+  { userid: 'linzhiyuan', name: '林致远', empNo: '800101', department: [101, 1011] },
+  { userid: 'suwanqing', name: '苏婉清', empNo: '800102', department: [103, 1032] },
+  { userid: 'zhouhaoran', name: '周浩然', empNo: '800103', department: [101, 1012] },
+  { userid: 'xusiqi', name: '许思琪', empNo: '800104', department: [104, 1041] },
+  { userid: 'pm_chen', name: '陈峰', empNo: '800105', department: [101] },
+  { userid: 'dispatcher', name: '王敏', empNo: '800106', department: [10] },
+  { userid: 'zhangminghao', name: '张明浩', empNo: '800107', department: [1013] },
+  { userid: 'liuyuting', name: '刘雨婷', empNo: '800108', department: [1042] },
+  { userid: 'chenzexi', name: '陈泽西', empNo: '800109', department: [1021] },
+  { userid: 'huangjiawei', name: '黄家伟', empNo: '800110', department: [2011] },
+  { userid: 'wuhongyu', name: '吴宏宇', empNo: '800111', department: [301] },
 ];
 
 export async function listWecomDepartments(): Promise<WecomDepartment[]> {
@@ -266,7 +272,23 @@ export async function listWecomDepartments(): Promise<WecomDepartment[]> {
 export interface WecomMemberBasic {
   userid: string;
   name: string;
+  empNo?: string;
+  position?: string;
+  telephone?: string;
   department: number[];
+}
+
+export function extractEmpNoFromWecomUser(u: any): string {
+  const attrs = u?.extattr?.attrs;
+  if (!Array.isArray(attrs)) return '';
+  for (const attr of attrs) {
+    const label = String(attr?.name || '').trim();
+    if (/^(工号|员工工号|员工编号|emp_?no|employee_?id)$/i.test(label)) {
+      const val = String(attr?.text?.value ?? attr?.value ?? '').trim();
+      if (val) return val;
+    }
+  }
+  return '';
 }
 
 export async function listWecomDepartmentUsers(deptIds: number[]): Promise<WecomMemberBasic[]> {
@@ -288,34 +310,462 @@ export async function listWecomDepartmentUsers(deptIds: number[]): Promise<Wecom
   const targets = deptIds.length > 0 ? deptIds : [1];
 
   for (const deptId of targets) {
-    const { ok, status, data } = await fetchWecomJsonWithTokenRetry<{
-      errcode?: number;
-      errmsg?: string;
-      userlist?: { userid: string; name?: string; department?: number[] }[];
-    }>(
-      (token) =>
-        `https://qyapi.weixin.qq.com/cgi-bin/user/simplelist?access_token=${encodeURIComponent(
-          token
-        )}&department_id=${encodeURIComponent(String(deptId))}&fetch_child=1`
-    );
-    if (!ok || data.errcode !== 0) {
-      throw new Error(
-        `拉取部门 #${deptId} 成员失败 (${data.errcode ?? status}): ${data.errmsg || '请确认该部门在应用可见范围内'}`
+    let rawList: any[] | null = null;
+    try {
+      const detailRes = await fetchWecomJsonWithTokenRetry<{
+        errcode?: number;
+        errmsg?: string;
+        userlist?: any[];
+      }>(
+        (token) =>
+          `https://qyapi.weixin.qq.com/cgi-bin/user/list?access_token=${encodeURIComponent(
+            token
+          )}&department_id=${encodeURIComponent(String(deptId))}&fetch_child=1`
       );
+      if (detailRes.ok && detailRes.data.errcode === 0 && Array.isArray(detailRes.data.userlist)) {
+        rawList = detailRes.data.userlist;
+      }
+    } catch {
+      rawList = null;
     }
-    for (const u of data.userlist || []) {
+
+    if (!rawList) {
+      const { ok, status, data } = await fetchWecomJsonWithTokenRetry<{
+        errcode?: number;
+        errmsg?: string;
+        userlist?: { userid: string; name?: string; department?: number[] }[];
+      }>(
+        (token) =>
+          `https://qyapi.weixin.qq.com/cgi-bin/user/simplelist?access_token=${encodeURIComponent(
+            token
+          )}&department_id=${encodeURIComponent(String(deptId))}&fetch_child=1`
+      );
+      if (!ok || data.errcode !== 0) {
+        throw new Error(
+          `拉取部门 #${deptId} 成员失败 (${data.errcode ?? status}): ${data.errmsg || '请确认该部门在应用可见范围内'}`
+        );
+      }
+      rawList = data.userlist || [];
+    }
+
+    for (const u of rawList) {
       const uid = String(u.userid || '').trim();
       if (!uid) continue;
       if (!seen.has(uid)) {
         seen.set(uid, {
           userid: uid,
           name: String(u.name || uid).trim(),
+          empNo: extractEmpNoFromWecomUser(u) || undefined,
+          position: u.position ? String(u.position).trim() : undefined,
+          telephone: u.telephone ? String(u.telephone).trim() : undefined,
           department: Array.isArray(u.department) ? u.department : [deptId],
         });
       }
     }
   }
   return Array.from(seen.values());
+}
+
+export interface WecomDirectoryIndex {
+  ready: boolean;
+  departments: WecomDepartment[];
+  deptMap: Map<number, WecomDepartment>;
+  members: WecomMemberBasic[];
+  byUserId: Map<string, WecomMemberBasic>;
+  byEmpNo: Map<string, WecomMemberBasic>;
+  byExactName: Map<string, WecomMemberBasic[]>;
+}
+
+let dirCache: { key: string; expiresAt: number; index: WecomDirectoryIndex } | null = null;
+
+export async function getWecomDirectoryIndex(forceRefresh = false): Promise<WecomDirectoryIndex> {
+  const cfg = getWecomConfig();
+  const hasCreds = Boolean(cfg.corp_id.trim() && cfg.app_secret.trim());
+  const demoFallback = isDemoWecomFallback();
+  if (!hasCreds && !demoFallback) {
+    return {
+      ready: false,
+      departments: [],
+      deptMap: new Map(),
+      members: [],
+      byUserId: new Map(),
+      byEmpNo: new Map(),
+      byExactName: new Map(),
+    };
+  }
+
+  const cacheKey = demoFallback ? '__demo__' : cfg.corp_id.trim();
+  if (!forceRefresh && dirCache && dirCache.key === cacheKey && Date.now() < dirCache.expiresAt) {
+    return dirCache.index;
+  }
+
+  const cached = loadCachedWecomDepartments();
+  let departments = cached.departments;
+  if (forceRefresh || departments.length === 0) {
+    const fresh = await listWecomDepartments();
+    if (fresh.length > 0) {
+      saveWecomDepartmentsCache(fresh);
+      departments = fresh;
+    }
+  }
+  const deptMap = new Map<number, WecomDepartment>();
+  for (const d of departments) deptMap.set(d.id, d);
+
+  let targetRoots: number[] = [];
+  try {
+    const parsedSync = JSON.parse(cfg.sync_dept_ids || '[]');
+    if (Array.isArray(parsedSync)) {
+      targetRoots = parsedSync.map((x: any) => Number(x)).filter((n: number) => Number.isFinite(n) && n > 0);
+    }
+  } catch {
+    targetRoots = [];
+  }
+  if (targetRoots.length === 0) {
+    targetRoots = departments
+      .filter((d) => d.parentid === 0 || !deptMap.has(d.parentid))
+      .map((d) => d.id);
+  }
+
+  const members = targetRoots.length > 0 ? await listWecomDepartmentUsers(targetRoots) : [];
+  const byUserId = new Map<string, WecomMemberBasic>();
+  const byEmpNo = new Map<string, WecomMemberBasic>();
+  const byExactName = new Map<string, WecomMemberBasic[]>();
+
+  for (const m of members) {
+    byUserId.set(m.userid.toLowerCase(), m);
+    if (m.empNo) byEmpNo.set(m.empNo.toLowerCase(), m);
+    if (m.name) {
+      const arr = byExactName.get(m.name) || [];
+      arr.push(m);
+      byExactName.set(m.name, arr);
+    }
+  }
+
+  const index: WecomDirectoryIndex = {
+    ready: true,
+    departments,
+    deptMap,
+    members,
+    byUserId,
+    byEmpNo,
+    byExactName,
+  };
+  dirCache = { key: cacheKey, expiresAt: Date.now() + 5 * 60 * 1000, index };
+  return index;
+}
+
+export function matchWecomMember(
+  dir: WecomDirectoryIndex | null | undefined,
+  query: { empNo?: string; wecomUserid?: string; name?: string }
+): {
+  member: WecomMemberBasic;
+  matchBy: 'wecomUserid' | 'empNo' | 'name';
+  deptIds: number[];
+  deptPath: string;
+} | null {
+  if (!dir || !dir.ready) return null;
+  let member: WecomMemberBasic | undefined;
+  let matchBy: 'wecomUserid' | 'empNo' | 'name' = 'empNo';
+
+  const cleanUid = String(query.wecomUserid || '').trim().toLowerCase();
+  const cleanEmpNo = String(query.empNo || '').trim().toLowerCase();
+  const cleanName = String(query.name || '').trim();
+
+  if (cleanUid && dir.byUserId.has(cleanUid)) {
+    member = dir.byUserId.get(cleanUid);
+    matchBy = 'wecomUserid';
+  } else if (cleanEmpNo && dir.byEmpNo.has(cleanEmpNo)) {
+    member = dir.byEmpNo.get(cleanEmpNo);
+    matchBy = 'empNo';
+  } else if (cleanName) {
+    const matches = dir.byExactName.get(cleanName) || [];
+    if (matches.length === 1) {
+      member = matches[0];
+      matchBy = 'name';
+    }
+  }
+
+  if (!member) return null;
+  const deptIds = Array.isArray(member.department) ? member.department : [];
+  const deptPath = buildDeptPath(deptIds, dir.deptMap);
+  return { member, matchBy, deptIds, deptPath };
+}
+
+export function saveWecomDepartmentsCache(departments: WecomDepartment[]): void {
+  if (!Array.isArray(departments) || departments.length === 0) return;
+  const nowStr = getLocalDateTimeStr();
+  db.exec('BEGIN');
+  try {
+    db.prepare(`DELETE FROM wecom_departments`).run();
+    const stmt = db.prepare(
+      `INSERT INTO wecom_departments (id, name, parent_id, sort_order, updated_at)
+       VALUES (?, ?, ?, ?, ?)`
+    );
+    for (const d of departments) {
+      stmt.run(Number(d.id), String(d.name || ''), Number(d.parentid || 0), Number(d.order || 0), nowStr);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+}
+
+export function loadCachedWecomDepartments(): {
+  departments: WecomDepartment[];
+  updatedAt: string;
+} {
+  const rows = db
+    .prepare(
+      `SELECT id, name, parent_id as parentid, sort_order as "order", updated_at
+       FROM wecom_departments
+       ORDER BY sort_order DESC, id ASC`
+    )
+    .all() as unknown as (WecomDepartment & { updated_at?: string })[];
+  let updatedAt = '';
+  for (const r of rows) {
+    if (r.updated_at && r.updated_at > updatedAt) updatedAt = r.updated_at;
+  }
+  return {
+    departments: rows.map(({ id, name, parentid, order }) => ({
+      id: Number(id),
+      name: String(name || ''),
+      parentid: Number(parentid || 0),
+      order: Number(order || 0),
+    })),
+    updatedAt,
+  };
+}
+
+export function buildDeptPath(deptIds: number[], deptMap: Map<number, WecomDepartment>): string {
+  if (!Array.isArray(deptIds) || deptIds.length === 0) return '';
+  let bestPath: string[] = [];
+  for (const did of deptIds) {
+    const path: string[] = [];
+    const seen = new Set<number>();
+    let cur = deptMap.get(Number(did));
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      path.unshift(cur.name);
+      cur = cur.parentid ? deptMap.get(cur.parentid) : undefined;
+    }
+    if (path.length >= bestPath.length && path.length > 0) {
+      bestPath = path;
+    }
+  }
+  return bestPath.join(' / ');
+}
+
+function parseDeptIdArray(raw: unknown): number[] {
+  if (Array.isArray(raw)) {
+    return raw.map((x) => Number(x)).filter((n) => Number.isFinite(n) && n > 0);
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.map((x) => Number(x)).filter((n) => Number.isFinite(n) && n > 0);
+      }
+    } catch {
+      // ignore invalid JSON
+    }
+  }
+  return [];
+}
+
+export async function syncWecomOrgTreeCache(
+  forceRefresh = false,
+  options?: { allowAutoBind?: boolean }
+): Promise<{
+  departments: WecomDepartment[];
+  engineerDeptMap: Record<number, number[]>;
+  source: 'wecom' | 'demo' | 'cache' | 'empty';
+  syncedAt: string;
+  warning?: string;
+}> {
+  const cfg = getWecomConfig();
+  const hasCreds = Boolean(cfg.corp_id.trim() && cfg.app_secret.trim());
+  const demoFallback = isDemoWecomFallback();
+  const cached = loadCachedWecomDepartments();
+
+  const cacheStale =
+    !cached.updatedAt ||
+    Date.now() - new Date(cached.updatedAt.replace(' ', 'T')).getTime() > 15 * 60 * 1000;
+
+  let departments = cached.departments;
+  let syncedAt = cached.updatedAt;
+  let source: 'wecom' | 'demo' | 'cache' | 'empty' =
+    departments.length > 0 ? 'cache' : 'empty';
+  let warning: string | undefined;
+
+  if ((forceRefresh || departments.length === 0 || cacheStale) && (hasCreds || demoFallback)) {
+    try {
+      const freshDepts = await listWecomDepartments();
+      if (freshDepts.length > 0) {
+        saveWecomDepartmentsCache(freshDepts);
+        departments = freshDepts;
+        syncedAt = getLocalDateTimeStr();
+        source = demoFallback ? 'demo' : 'wecom';
+
+        const deptMap = new Map<number, WecomDepartment>();
+        for (const d of departments) deptMap.set(d.id, d);
+
+        let targetRoots: number[] = [];
+        try {
+          const parsedSync = JSON.parse(cfg.sync_dept_ids || '[]');
+          if (Array.isArray(parsedSync)) {
+            targetRoots = parsedSync.map((x: any) => Number(x)).filter((n: number) => Number.isFinite(n) && n > 0);
+          }
+        } catch {
+          targetRoots = [];
+        }
+        if (targetRoots.length === 0) {
+          targetRoots = departments
+            .filter((d) => d.parentid === 0 || !deptMap.has(d.parentid))
+            .map((d) => d.id);
+        }
+
+        if (targetRoots.length > 0) {
+          try {
+            const wxUsers = await listWecomDepartmentUsers(targetRoots);
+            const updByWecom = db.prepare(
+              `UPDATE users
+               SET wecom_dept_ids = ?,
+                   department = CASE WHEN TRIM(COALESCE(department, '')) = '' THEN ? ELSE department END
+               WHERE LOWER(wecom_userid) = LOWER(?) AND is_active = 1`
+            );
+            const allowAutoBind = Boolean(options?.allowAutoBind);
+            const findByEmpNo = allowAutoBind
+              ? db.prepare(
+                  `SELECT u.id, u.username
+                   FROM users u
+                   LEFT JOIN engineers e ON e.id = u.engineer_id
+                   WHERE u.is_active = 1
+                     AND u.role != 'admin'
+                     AND (u.wecom_userid IS NULL OR TRIM(u.wecom_userid) = '')
+                     AND (LOWER(u.username) = LOWER(?) OR LOWER(COALESCE(e.engineer_code, '')) = LOWER(?))
+                   LIMIT 1`
+                )
+              : null;
+            const checkWecomTaken = allowAutoBind
+              ? db.prepare(`SELECT id FROM users WHERE LOWER(wecom_userid) = LOWER(?) LIMIT 1`)
+              : null;
+            const bindByUserId = allowAutoBind
+              ? db.prepare(
+                  `UPDATE users
+                   SET wecom_userid = ?,
+                       wecom_bound_at = CASE WHEN TRIM(COALESCE(wecom_bound_at, '')) = '' THEN ? ELSE wecom_bound_at END,
+                       wecom_dept_ids = ?,
+                       department = CASE WHEN TRIM(COALESCE(department, '')) = '' THEN ? ELSE department END
+                   WHERE id = ?`
+                )
+              : null;
+            const updDemoByName = demoFallback
+              ? db.prepare(
+                  `UPDATE users
+                   SET wecom_dept_ids = ?,
+                       department = CASE WHEN TRIM(COALESCE(department, '')) = '' THEN ? ELSE department END
+                   WHERE display_name = ? AND (wecom_dept_ids IS NULL OR wecom_dept_ids = '' OR wecom_dept_ids = '[]') AND is_active = 1`
+                )
+              : null;
+
+            const nowStr = getLocalDateTimeStr();
+            const autoBoundList: string[] = [];
+            db.exec('BEGIN');
+            try {
+              for (const wu of wxUsers) {
+                const deptJson = JSON.stringify(wu.department || []);
+                const deptPath = buildDeptPath(wu.department || [], deptMap);
+                const r = updByWecom.run(deptJson, deptPath, wu.userid);
+                if (r.changes === 0 && allowAutoBind && findByEmpNo && checkWecomTaken && bindByUserId && wu.empNo) {
+                  const matchedByEmp = findByEmpNo.get(wu.empNo, wu.empNo) as
+                    | { id: number; username: string }
+                    | undefined;
+                  if (matchedByEmp && !checkWecomTaken.get(wu.userid)) {
+                    bindByUserId.run(wu.userid, nowStr, deptJson, deptPath, matchedByEmp.id);
+                    autoBoundList.push(`${matchedByEmp.username}->${wu.userid}`);
+                    continue;
+                  }
+                }
+                if (r.changes === 0 && updDemoByName && wu.name) {
+                  updDemoByName.run(deptJson, deptPath, wu.name);
+                }
+              }
+              db.exec('COMMIT');
+              if (autoBoundList.length > 0) {
+                writeAuditLog({
+                  module: '企业微信集成',
+                  action: '企微组织树自动补绑',
+                  targetCode: 'WECOM_AUTO_BIND',
+                  detail: `通过工号自动补绑 ${autoBoundList.length} 名非管理员账号：${autoBoundList.slice(0, 20).join('、')}`,
+                  operatorName: '系统企微同步',
+                  operatorRole: 'system',
+                });
+              }
+            } catch (err) {
+              try {
+                db.exec('ROLLBACK');
+              } catch {
+                // ignore
+              }
+              throw err;
+            }
+          } catch (userErr: any) {
+            warning = userErr?.message || '同步企微部门成员归属失败，已保留部门结构';
+          }
+        }
+      }
+    } catch (deptErr: any) {
+      warning = deptErr?.message || '拉取企微部门失败，已使用本地缓存';
+    }
+  }
+
+  const deptByNameLower = new Map<string, number>();
+  for (const d of departments) {
+    if (d.name) deptByNameLower.set(d.name.trim().toLowerCase(), d.id);
+  }
+
+  const userRows = db
+    .prepare(
+      `SELECT engineer_id, department, wecom_dept_ids
+       FROM users
+       WHERE engineer_id IS NOT NULL AND is_active = 1`
+    )
+    .all() as { engineer_id: number; department: string | null; wecom_dept_ids: string | null }[];
+
+  const engineerDeptMap: Record<number, number[]> = {};
+  for (const ur of userRows) {
+    const eid = Number(ur.engineer_id);
+    if (!eid) continue;
+    let ids = parseDeptIdArray(ur.wecom_dept_ids);
+    if (ids.length === 0 && ur.department) {
+      const segs = String(ur.department)
+        .split(/[/|>、,，-]+/)
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
+      const matchedIds: number[] = [];
+      for (const seg of segs) {
+        const hit = deptByNameLower.get(seg);
+        if (hit && !matchedIds.includes(hit)) matchedIds.push(hit);
+      }
+      ids = matchedIds;
+    }
+    if (ids.length > 0) {
+      engineerDeptMap[eid] = ids;
+    }
+  }
+
+  return {
+    departments,
+    engineerDeptMap,
+    source,
+    syncedAt,
+    ...(warning ? { warning } : {}),
+  };
 }
 
 export interface WecomRecipient {
@@ -686,7 +1136,7 @@ async function runWecomRemindersTick(): Promise<void> {
       ? Number(cfg.remind_monthend_hour ?? 10)
       : 10;
 
-    // 1. 周五下午提醒未补全本周工时的工程师（本周累计 < 32h）
+    // 1. 周五下午提醒未补全本周工时的工程师（按当周可用额度动态判断）
     if (cfg.remind_friday_enabled === 1 && dayOfWeek === 5 && hour >= fridayHour) {
       const weekCode = getCurrentWeekCode();
       const bizKey = `friday_${weekCode}`;
@@ -700,6 +1150,7 @@ async function runWecomRemindersTick(): Promise<void> {
            FROM users u
            JOIN engineers e ON e.id = u.engineer_id
            WHERE u.role = 'engineer' AND u.is_active = 1
+             AND COALESCE(e.is_active, 1) = 1
              AND u.wecom_userid IS NOT NULL AND u.wecom_userid != ''
              AND e.status != '休假'`
         )
@@ -712,12 +1163,15 @@ async function runWecomRemindersTick(): Promise<void> {
       }[];
 
       for (const eu of engUsers) {
-        if (Number(eu.week_hours || 0) >= 32) continue;
+        const qSummary = getEngineerWeeklyQuotaSummary(eu.engineer_id, weekCode);
+        const minTarget = Number(qSummary?.recommendedQuota ?? 0);
+        if (Number(qSummary?.effectiveWeekdayHours ?? 0) <= 0 || minTarget <= 0) continue;
+        if (Number(eu.week_hours || 0) >= minTarget) continue;
         if (shouldSkipReminderSend('friday_remind', bizKey, eu.user_id)) continue;
         await sendWecomTextCard({
           toUsers: [{ userId: eu.user_id, displayName: eu.display_name, wecomUserid: eu.wecom_userid }],
           title: `周五报工提醒（${weekCode}）`,
-          description: `您本周已填报工时 ${Number(eu.week_hours || 0)}h，请在下班前及时补全本周工时记录。`,
+          description: `您本周已填报工时 ${Number(eu.week_hours || 0)}h（本周应报基准 ${minTarget}h），请在下班前及时补全本周工时记录。`,
           tab: 'timesheets',
           eventType: 'friday_remind',
           bizKey,

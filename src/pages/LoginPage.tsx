@@ -27,7 +27,7 @@ const SAVED_USER_KEY = 'ers_saved_username';
 const DEMO_ACCOUNTS = [
   { username: 'admin', role: '系统管理员', desc: '全局配置、账号RBAC、解锁重刷考勤快照、审计日志' },
   { username: 'dispatcher', role: '资源调度岗', desc: '全员负荷、Core借用审批、跨项目超派工协调' },
-  { username: 'pm_chen', role: '项目经理 / 主管', desc: '立项建组、模板套用、派工登记、报工一审与批量代报' },
+  { username: 'pm_chen', role: 'PM', desc: '立项建组、模板套用、派工登记、报工一审与批量代报' },
   { username: 'hr', role: 'HR', desc: '考勤CSV导入、钉钉核对、锁定快照、月度盈亏与绩效确认' },
   { username: 'eng_lin', role: 'Core 工程师（林致远）', desc: '资深工程师、绑定新能源锂电，仅看本人项目与报工' },
   { username: 'eng_zhou', role: '浮动工程师（周浩然）', desc: '工程师（机械），含跨项目超派工待协调示例，仅看本人数据' },

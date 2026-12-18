@@ -22,6 +22,8 @@ import {
   type ExpLevel,
 } from '../shared/domain';
 import { ActionDialog, type ActionDialogConfig } from '../components/ActionDialog';
+import { EngineerTreePicker } from '../components/EngineerTreePicker';
+import type { WecomDeptItem } from '../components/WecomDeptTreePicker';
 
 function getIsoWeekDays(wc: string): { date: string; label: string; isWeekend: boolean }[] {
   const m = /^(\d{4})-W(\d{1,2})$/i.exec(wc.trim());
@@ -64,6 +66,12 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
   const [projects, setProjects] = useState<any[]>([]);
   const [projectMembers, setProjectMembers] = useState<any[]>([]);
   const [projectStages, setProjectStages] = useState<any[]>([]);
+  const [orgTree, setOrgTree] = useState<{
+    departments: WecomDeptItem[];
+    engineerDeptMap: Record<number, number[]>;
+    source: string;
+  }>({ departments: [], engineerDeptMap: {}, source: 'empty' });
+  const [refreshingOrg, setRefreshingOrg] = useState(false);
   const [showAllStageCompare, setShowAllStageCompare] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [coordTarget, setCoordTarget] = useState<any>(null);
@@ -97,6 +105,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
   const [submitting, setSubmitting] = useState(false);
 
   const [coreEngineers, setCoreEngineers] = useState<any[]>([]);
+  const [levelUtilMap, setLevelUtilMap] = useState<Record<string, number>>({});
   const [showBorrowModal, setShowBorrowModal] = useState(false);
   const [borrowForm, setBorrowForm] = useState({
     engineerId: '',
@@ -137,25 +146,70 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
 
   const loadAll = async () => {
     try {
-      const [dRes, qRes, bRes, cRes, pRes, eRes] = await Promise.all([
+      const [dRes, qRes, bRes, cRes, pRes, eRes, bmRes, orgRes] = await Promise.all([
         apiFetch(`/api/dispatches?weekCode=${weekCode}`),
         apiFetch(`/api/weekly-quotas?weekCode=${weekCode}`),
         apiFetch('/api/borrow-requests'),
         apiFetch('/api/claims'),
         apiFetch('/api/projects'),
         apiFetch('/api/engineers?scope=basic'),
+        apiFetch('/api/benchmarks'),
+        apiFetch('/api/wecom/org-tree').catch(() => ({
+          departments: [],
+          engineerDeptMap: {},
+          source: 'empty',
+        })),
       ]);
+      setOrgTree({
+        departments: orgRes.departments || [],
+        engineerDeptMap: orgRes.engineerDeptMap || {},
+        source: orgRes.source || 'empty',
+      });
       setDispatches(dRes.dispatches || []);
       setQuotas(qRes.quotas || []);
       setBorrows(bRes.requests || []);
       setClaims(cRes.claims || []);
       setProjects(pRes.projects || []);
+      const uMap: Record<string, number> = {};
+      for (const b of bmRes.benchmarks || []) {
+        uMap[String(b.exp_level)] = Number(b.target_utilization || 0.8);
+      }
+      setLevelUtilMap(uMap);
       const cores = (eRes.engineers || []).filter(
         (e: any) => e.resource_type === 'CORE' && Number(e.is_active ?? 1) !== 0
       );
       setCoreEngineers(cores);
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '加载派工协调数据失败' });
+    }
+  };
+
+  const refreshOrgTree = async () => {
+    setRefreshingOrg(true);
+    try {
+      const [orgRes, eRes] = await Promise.all([
+        apiFetch('/api/wecom/org-tree?refresh=1'),
+        apiFetch('/api/engineers?scope=basic'),
+      ]);
+      setOrgTree({
+        departments: orgRes.departments || [],
+        engineerDeptMap: orgRes.engineerDeptMap || {},
+        source: orgRes.source || 'empty',
+      });
+      setCoreEngineers(
+        (eRes.engineers || []).filter(
+          (e: any) => e.resource_type === 'CORE' && Number(e.is_active ?? 1) !== 0
+        )
+      );
+      if (orgRes.warning) {
+        setToast({ type: 'err', text: orgRes.warning });
+      } else {
+        setToast({ type: 'ok', text: '企业微信组织架构已刷新' });
+      }
+    } catch (err: any) {
+      setToast({ type: 'err', text: err?.message || '刷新企微组织架构失败' });
+    } finally {
+      setRefreshingOrg(false);
     }
   };
 
@@ -736,6 +790,8 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                     <td className="px-3 py-3 text-right space-x-1 whitespace-nowrap">
                       {d.dispatch_status === '已完成' || d.dispatch_status === '已撤销' ? (
                         <span className="text-[11px] text-slate-400">已终态锁定</span>
+                      ) : user.role === 'pm' && Number(d.pm_user_id || 0) !== Number(user.id) ? (
+                        <span className="text-[11px] text-slate-400">仅所属 PM 可操作</span>
                       ) : (
                         <>
                           <button
@@ -1330,7 +1386,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                               );
                               const rawRate = Number(m?.standard_rate || 350);
                               const lvl = (m?.engineer_exp_level || r.expLevel || '工程师') as ExpLevel;
-                              const util = DEFAULT_LEVEL_CONFIG[lvl]?.targetUtilization ?? 0.8;
+                              const util = levelUtilMap[lvl] ?? DEFAULT_LEVEL_CONFIG[lvl]?.targetUtilization ?? 0.8;
                               const stdRate = calcStandardRate(rawRate, util);
                               const hasWk = (r.dispatchDates || []).some((dt: string) => {
                                 const dow = new Date(`${dt}T00:00:00Z`).getUTCDay();
@@ -1996,18 +2052,24 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
             <form onSubmit={handleCreateBorrow} className="space-y-3 text-xs">
               <div>
                 <label className="block font-medium text-slate-700 mb-1">被借 Core 工程师 *</label>
-                <select
+                <EngineerTreePicker
                   required
+                  onlyResourceType="CORE"
+                  engineers={coreEngineers}
+                  departments={orgTree.departments}
+                  engineerDeptMap={orgTree.engineerDeptMap}
                   value={borrowForm.engineerId}
-                  onChange={(e) => setBorrowForm({ ...borrowForm, engineerId: e.target.value })}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                >
-                  {coreEngineers.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}（归属：{c.home_business}）
-                    </option>
-                  ))}
-                </select>
+                  onChange={(nextId) => setBorrowForm({ ...borrowForm, engineerId: nextId })}
+                  placeholder="按企微部门树或姓名/工号选择 Core 工程师..."
+                  projectBusiness={
+                    projects.find((p) => String(p.id) === String(borrowForm.toProjectId))
+                      ?.customer_business || ''
+                  }
+                  onRefreshOrgTree={refreshOrgTree}
+                  refreshingOrg={refreshingOrg}
+                  orgSource={orgTree.source}
+                  showRate={user.role !== 'engineer'}
+                />
               </div>
               <div>
                 <label className="block font-medium text-slate-700 mb-1">借入目标项目 *</label>

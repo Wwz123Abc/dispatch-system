@@ -1,12 +1,16 @@
-import React, { useEffect, useState } from 'react';
-import { Plus, Search, UserCheck, AlertTriangle, X, FileText, Download, Upload } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Plus, Search, UserCheck, AlertTriangle, X, FileText, Download, Upload, Building2, Trash2 } from 'lucide-react';
 import { apiFetch, downloadCsv, fmtMoney, fmtPct, readCsvFileWithEncoding, type CurrentUser } from '../api';
+import { EngineerDeptTreeSidebar, resolveEngineerDeptInfo } from '../components/EngineerDeptTreeSidebar';
+import type { WecomDeptItem } from '../components/WecomDeptTreePicker';
 import {
   JOB_ROLES,
   EXP_LEVELS,
   ENGINEER_STATUSES,
+  ENGINEER_ATTENDANCE_STATUSES,
   SKILL_TAG_OPTIONS,
   DEFAULT_LEVEL_CONFIG,
+  calcStandardRate,
   getLocalDateStr,
   type ExpLevel,
 } from '../shared/domain';
@@ -22,6 +26,13 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
   const [typeFilter, setTypeFilter] = useState<'ALL' | 'CORE' | 'FLOAT'>('ALL');
   const [roleFilter, setRoleFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
+  const [selectedDept, setSelectedDept] = useState<'ALL' | 'UNBOUND' | number>('ALL');
+  const [showDeptTree, setShowDeptTree] = useState(true);
+  const [orgDepts, setOrgDepts] = useState<WecomDeptItem[]>([]);
+  const [orgEngineerDeptMap, setOrgEngineerDeptMap] = useState<Record<number, number[]>>({});
+  const [orgSource, setOrgSource] = useState('');
+  const [orgUpdatedAt, setOrgUpdatedAt] = useState('');
+  const [refreshingOrg, setRefreshingOrg] = useState(false);
   const [engPage, setEngPage] = useState(0);
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState<any>(null);
@@ -29,7 +40,6 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
   const [errMsg, setErrMsg] = useState('');
   const [businessLines, setBusinessLines] = useState<any[]>([]);
   const [showImportModal, setShowImportModal] = useState(false);
-  const [autoCreateAccount, setAutoCreateAccount] = useState(user.role !== 'engineer');
   const [importCsvText, setImportCsvText] = useState('');
   const [importFileName, setImportFileName] = useState('');
   const [importResult, setImportResult] = useState<any>(null);
@@ -48,13 +58,15 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
     hireDate: getLocalDateStr(),
     contact: '',
     notes: '',
-    createAccount: true,
-    accountUsername: '',
-    accountPassword: '',
   });
 
   const [submitting, setSubmitting] = useState(false);
   const [pageErr, setPageErr] = useState('');
+  const [pageNotice, setPageNotice] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<any>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteErr, setDeleteErr] = useState('');
+  const [deleteBlockers, setDeleteBlockers] = useState<{ label: string; count: number }[]>([]);
 
   const canCreate = user.role !== 'engineer';
   const canEdit = user.role === 'admin' || user.role === 'dispatcher' || user.role === 'hr';
@@ -64,17 +76,32 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
     高级工程师: DEFAULT_LEVEL_CONFIG.高级工程师.benchmarkRate,
     资深工程师: DEFAULT_LEVEL_CONFIG.资深工程师.benchmarkRate,
   });
+  const [standardRateMap, setStandardRateMap] = useState<Record<string, number>>({
+    助理工程师: calcStandardRate(DEFAULT_LEVEL_CONFIG.助理工程师.benchmarkRate, DEFAULT_LEVEL_CONFIG.助理工程师.targetUtilization),
+    工程师: calcStandardRate(DEFAULT_LEVEL_CONFIG.工程师.benchmarkRate, DEFAULT_LEVEL_CONFIG.工程师.targetUtilization),
+    高级工程师: calcStandardRate(DEFAULT_LEVEL_CONFIG.高级工程师.benchmarkRate, DEFAULT_LEVEL_CONFIG.高级工程师.targetUtilization),
+    资深工程师: calcStandardRate(DEFAULT_LEVEL_CONFIG.资深工程师.benchmarkRate, DEFAULT_LEVEL_CONFIG.资深工程师.targetUtilization),
+  });
 
   const load = async () => {
     setLoading(true);
     try {
-      const [res, blRes, bmRes] = await Promise.all([
+      const [res, blRes, bmRes, orgRes] = await Promise.all([
         apiFetch('/api/engineers'),
         apiFetch('/api/business-lines?activeOnly=1'),
         canCreate ? apiFetch('/api/benchmarks').catch(() => ({ benchmarks: [] })) : Promise.resolve({ benchmarks: [] }),
+        canCreate
+          ? apiFetch('/api/wecom/org-tree').catch(() => ({ departments: [], engineerDeptMap: {}, source: 'empty', updatedAt: '' }))
+          : Promise.resolve({ departments: [], engineerDeptMap: {}, source: '', updatedAt: '' }),
       ]);
       setEngineers(res.engineers || []);
       setBusinessLines(blRes.businessLines || []);
+      if (canCreate) {
+        setOrgDepts(orgRes.departments || []);
+        setOrgEngineerDeptMap(orgRes.engineerDeptMap || {});
+        setOrgSource(orgRes.source || '');
+        setOrgUpdatedAt(orgRes.updatedAt || '');
+      }
       const bms = bmRes.benchmarks || [];
       if (bms.length > 0) {
         const nextBm: Record<string, number> = {
@@ -83,10 +110,18 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
           高级工程师: DEFAULT_LEVEL_CONFIG.高级工程师.benchmarkRate,
           资深工程师: DEFAULT_LEVEL_CONFIG.资深工程师.benchmarkRate,
         };
+        const nextStd: Record<string, number> = {
+          助理工程师: calcStandardRate(DEFAULT_LEVEL_CONFIG.助理工程师.benchmarkRate, DEFAULT_LEVEL_CONFIG.助理工程师.targetUtilization),
+          工程师: calcStandardRate(DEFAULT_LEVEL_CONFIG.工程师.benchmarkRate, DEFAULT_LEVEL_CONFIG.工程师.targetUtilization),
+          高级工程师: calcStandardRate(DEFAULT_LEVEL_CONFIG.高级工程师.benchmarkRate, DEFAULT_LEVEL_CONFIG.高级工程师.targetUtilization),
+          资深工程师: calcStandardRate(DEFAULT_LEVEL_CONFIG.资深工程师.benchmarkRate, DEFAULT_LEVEL_CONFIG.资深工程师.targetUtilization),
+        };
         for (const b of bms) {
           if (Number(b.benchmark_rate) > 0) nextBm[b.exp_level] = Number(b.benchmark_rate);
+          if (Number(b.standard_rate) > 0) nextStd[b.exp_level] = Number(b.standard_rate);
         }
         setBenchmarkMap(nextBm);
+        setStandardRateMap(nextStd);
       }
       if (user.role === 'engineer' && user.engineerId) {
         const dRes = await apiFetch(`/api/engineers/${user.engineerId}/dossier`);
@@ -120,9 +155,6 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
       hireDate: getLocalDateStr(),
       contact: '',
       notes: '',
-      createAccount: true,
-      accountUsername: '',
-      accountPassword: '',
     });
     setShowModal(true);
   };
@@ -140,13 +172,10 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
       coreWarningThreshold: eng.core_warning_threshold ?? 0.3,
       skillTags: eng.skill_tags || [],
       standardRate: eng.standard_rate,
-      status: eng.status,
+      status: eng.status === '出差' || eng.status === '休假' ? eng.status : '在岗',
       hireDate: eng.hire_date,
       contact: eng.contact || '',
       notes: eng.notes || '',
-      createAccount: false,
-      accountUsername: '',
-      accountPassword: '',
     });
     setShowModal(true);
   };
@@ -165,7 +194,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
       } else {
         await apiFetch('/api/engineers', {
           method: 'POST',
-          body: JSON.stringify(form),
+          body: JSON.stringify({ ...form, createAccount: true }),
         });
       }
       setShowModal(false);
@@ -187,21 +216,97 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
     }
   };
 
-  const filtered = engineers.filter((e) => {
+  const resolveEngineerLiveStatus = (e: any) => {
+    const isActive = Number(e.is_active ?? 1) !== 0;
+    const attendance =
+      e.attendanceStatus ||
+      (!isActive ? '已停用' : e.status === '休假' ? '休假' : e.status === '出差' ? '出差' : '在岗');
+    const hasOccupancy =
+      (Array.isArray(e.activeProjects) && e.activeProjects.length > 0) ||
+      Number(e.currentWeekDispatchHours || 0) > 0;
+    const occupancy =
+      e.occupancyStatus ||
+      (!isActive ? '已停用' : attendance === '休假' ? '休假' : hasOccupancy ? '项目占用中' : '待派中');
+    return { isActive, attendance, occupancy };
+  };
+
+  const matchesStatusFilter = (e: any, sf: string) => {
+    if (!sf) return true;
+    const { attendance, occupancy } = resolveEngineerLiveStatus(e);
+    if (sf === '在岗') return attendance === '在岗';
+    if (sf === '出差') return attendance === '出差';
+    if (sf === '休假') return attendance === '休假';
+    if (sf === '待派中') return attendance === '在岗' && occupancy === '待派中';
+    if (sf === '项目占用中') {
+      return attendance !== '休假' && attendance !== '已停用' && occupancy === '项目占用中';
+    }
+    return e.status === sf;
+  };
+
+  const handleRefreshOrgTree = async () => {
+    setRefreshingOrg(true);
+    try {
+      const [orgRes, engRes] = await Promise.all([
+        apiFetch('/api/wecom/org-tree?refresh=1'),
+        apiFetch('/api/engineers'),
+      ]);
+      setOrgDepts(orgRes.departments || []);
+      setOrgEngineerDeptMap(orgRes.engineerDeptMap || {});
+      setOrgSource(orgRes.source || '');
+      setOrgUpdatedAt(orgRes.updatedAt || '');
+      setEngineers(engRes.engineers || []);
+    } catch (err: any) {
+      setPageErr(err?.message || '同步企微组织架构失败');
+    } finally {
+      setRefreshingOrg(false);
+    }
+  };
+
+  const deptInfo = useMemo(
+    () => resolveEngineerDeptInfo(engineers, orgDepts, orgEngineerDeptMap),
+    [engineers, orgDepts, orgEngineerDeptMap]
+  );
+
+  const matchesSearchAndAttrs = (e: any) => {
     if (typeFilter !== 'ALL' && e.resource_type !== typeFilter) return false;
     if (roleFilter && e.job_role !== roleFilter) return false;
-    if (statusFilter && e.status !== statusFilter) return false;
     if (search.trim()) {
       const q = search.trim().toLowerCase();
+      const dPath = deptInfo.engDeptPathMap.get(Number(e.id)) || '';
       return (
         e.name.toLowerCase().includes(q) ||
         e.engineer_code.toLowerCase().includes(q) ||
+        (e.wecom_userid || '').toLowerCase().includes(q) ||
         (e.home_business || '').toLowerCase().includes(q) ||
+        (e.department || '').toLowerCase().includes(q) ||
+        dPath.toLowerCase().includes(q) ||
         e.job_role.toLowerCase().includes(q)
       );
     }
     return true;
-  });
+  };
+
+  const matchesDeptFilter = (e: any) => {
+    if (selectedDept === 'ALL') return true;
+    const ids = deptInfo.engDeptIdsMap.get(Number(e.id)) || [];
+    if (selectedDept === 'UNBOUND') return ids.length === 0;
+    const node = deptInfo.nodeMap.get(selectedDept);
+    if (!node) return true;
+    return ids.some((did) => node.subtreeIds.has(did));
+  };
+
+  const sidebarEngineers = engineers.filter(
+    (e) => matchesSearchAndAttrs(e) && matchesStatusFilter(e, statusFilter)
+  );
+
+  const baseFiltered = engineers.filter((e) => matchesSearchAndAttrs(e) && matchesDeptFilter(e));
+
+  const statusCounts = ENGINEER_STATUSES.reduce<Record<string, number>>((acc, st) => {
+    acc[st] = baseFiltered.filter((e) => matchesStatusFilter(e, st)).length;
+    return acc;
+  }, {});
+
+  const filtered = baseFiltered.filter((e) => matchesStatusFilter(e, statusFilter));
   const ENG_PAGE_SIZE = 15;
   const engMaxPage = Math.max(0, Math.ceil(filtered.length / ENG_PAGE_SIZE) - 1);
   const engSafePage = Math.min(engPage, engMaxPage);
@@ -265,6 +370,14 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
           </button>
         </div>
       )}
+      {pageNotice && (
+        <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">
+          <span>{pageNotice}</span>
+          <button type="button" onClick={() => setPageNotice('')} className="underline cursor-pointer shrink-0">
+            关闭
+          </button>
+        </div>
+      )}
 
       {user.role === 'engineer' ? (
         loading || !dossier ? (
@@ -285,7 +398,12 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                     单价 {fmtMoney(dossier.engineer.standard_rate)}/h ·{' '}
                     {dossier.engineer.resource_type === 'CORE'
                       ? `Core 核心（${dossier.engineer.home_business}）`
-                      : '浮动弹性资源'} · {dossier.engineer.status}
+                      : '浮动弹性资源'} · {dossier.engineer.attendanceStatus || dossier.engineer.status}
+                    {dossier.engineer.occupancyStatus &&
+                    dossier.engineer.occupancyStatus !== '休假' &&
+                    dossier.engineer.occupancyStatus !== '已停用'
+                      ? ` · ${dossier.engineer.occupancyStatus}`
+                      : ''}
                   </p>
                   <p className="text-xs text-slate-400 mt-1">
                     入职日期：{dossier.engineer.hire_date} · 联系信息：{dossier.engineer.contact || '-'}
@@ -304,11 +422,22 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-center">
                 <div className="bg-slate-50 p-3 rounded-lg border border-slate-200">
                   <div className="text-[11px] text-slate-500">累计有效工时</div>
                   <div className="text-base font-bold text-slate-900 mt-0.5 tabular-nums">
                     {dossier.engineer.effectiveHoursTotal} h
+                  </div>
+                </div>
+                <div className="bg-slate-50 p-3 rounded-lg border border-slate-200">
+                  <div className="text-[11px] text-slate-500">阶段节点准时率</div>
+                  <div className="text-base font-bold text-teal-600 mt-0.5 tabular-nums">
+                    {dossier.engineer.stageNodeOnTimeRate === null || dossier.engineer.stageNodeOnTimeRate === undefined
+                      ? '-'
+                      : fmtPct(dossier.engineer.stageNodeOnTimeRate)}
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    准时 {dossier.engineer.stageNodeOnTimeCount ?? 0} · 逾期 {dossier.engineer.stageNodeOverdueCount ?? 0}
                   </div>
                 </div>
                 <div className="bg-slate-50 p-3 rounded-lg border border-slate-200">
@@ -437,7 +566,24 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
           </div>
         )
       ) : (
-      <>
+      <div className={showDeptTree ? 'grid grid-cols-1 lg:grid-cols-[276px_minmax(0,1fr)] gap-4 items-start' : 'space-y-4'}>
+        {showDeptTree && (
+          <EngineerDeptTreeSidebar
+            engineers={sidebarEngineers}
+            departments={orgDepts}
+            engineerDeptMap={orgEngineerDeptMap}
+            selectedDept={selectedDept}
+            onSelectDept={(val) => {
+              setSelectedDept(val);
+              setEngPage(0);
+            }}
+            onRefreshOrgTree={handleRefreshOrgTree}
+            refreshingOrg={refreshingOrg}
+            orgSource={orgSource}
+            orgUpdatedAt={orgUpdatedAt}
+          />
+        )}
+        <div className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-center gap-3 bg-white p-3.5 rounded-xl border border-slate-200">
           <div className="relative flex-1 min-w-[200px]">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -448,7 +594,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                 setSearch(e.target.value);
                 setEngPage(0);
               }}
-              placeholder="搜索姓名、编号、岗位或归属业务..."
+              placeholder="搜索姓名、编号、部门、岗位或归属业务..."
               className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg"
             />
           </div>
@@ -473,9 +619,11 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
             }}
             className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
           >
-            <option value="">全部状态</option>
+            <option value="">全部状态 ({baseFiltered.length})</option>
             {ENGINEER_STATUSES.map((s) => (
-              <option key={s} value={s}>{s}</option>
+              <option key={s} value={s}>
+                {s} ({statusCounts[s] ?? 0})
+              </option>
             ))}
           </select>
           <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg text-xs font-medium">
@@ -496,7 +644,47 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
               </button>
             ))}
           </div>
+          <button
+            type="button"
+            onClick={() => setShowDeptTree((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
+              showDeptTree
+                ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+            }`}
+            title="展开或收起左侧企微组织架构部门树"
+          >
+            <Building2 className="w-3.5 h-3.5" />
+            <span>企微部门树</span>
+          </button>
         </div>
+
+        {selectedDept !== 'ALL' && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-indigo-50/70 border border-indigo-200 text-xs text-indigo-900">
+            <div className="flex items-center gap-2 min-w-0">
+              <Building2 className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+              <span className="font-medium shrink-0">当前部门筛选：</span>
+              <span className="truncate font-semibold">
+                {selectedDept === 'UNBOUND'
+                  ? '未关联企微部门 / 其他'
+                  : deptInfo.nodeMap.get(selectedDept)?.breadcrumb.join(' / ') || `部门 #${selectedDept}`}
+              </span>
+              <span className="px-1.5 py-0.5 rounded-full bg-indigo-100 text-indigo-700 font-mono text-[10px] shrink-0">
+                {filtered.length} 人
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedDept('ALL');
+                setEngPage(0);
+              }}
+              className="text-indigo-700 hover:underline font-medium cursor-pointer shrink-0"
+            >
+              清除部门筛选
+            </button>
+          </div>
+        )}
 
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
         <table className="w-full min-w-[820px] text-sm text-left">
@@ -505,7 +693,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
               <th className="px-4 py-3 font-medium">编号 / 姓名</th>
               <th className="px-4 py-3 font-medium">资源属性 / 归属业务</th>
               <th className="px-4 py-3 font-medium">岗位 / 等级</th>
-              <th className="px-4 py-3 font-medium">个人标准单价</th>
+              <th className="px-4 py-3 font-medium">等级工价</th>
               <th className="px-4 py-3 font-medium">在手项目</th>
               <th className="px-4 py-3 font-medium">近3月盈亏 / 利用率</th>
               <th className="px-4 py-3 font-medium">质量与D3回写</th>
@@ -529,24 +717,65 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
               pagedEngineers.map((e) => (
                 <tr key={e.id} className="hover:bg-slate-50/70">
                   <td className="px-4 py-3">
-                    <div className="font-medium text-slate-900">{e.name}</div>
+                    <div className="font-medium text-slate-900 flex items-center gap-1.5">
+                      <span>{e.name}</span>
+                      {Number(e.is_active ?? 1) === 0 && (
+                        <span className="px-1.5 py-0.5 rounded text-[10px] bg-rose-100 text-rose-700 font-normal">
+                          已停用
+                        </span>
+                      )}
+                    </div>
                     <div className="text-xs text-slate-500 font-mono">{e.engineer_code}</div>
+                    {(deptInfo.engDeptShortPathMap.get(Number(e.id)) || e.department) && (
+                      <div
+                        className="text-[11px] text-slate-400 truncate max-w-[190px] mt-0.5"
+                        title={deptInfo.engDeptPathMap.get(Number(e.id)) || e.department}
+                      >
+                        {deptInfo.engDeptShortPathMap.get(Number(e.id)) || e.department}
+                      </div>
+                    )}
                   </td>
                   <td className="px-4 py-3">
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-xs font-medium ${
-                          e.resource_type === 'CORE'
-                            ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
-                            : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                        }`}
-                      >
-                        {e.resource_type === 'CORE' ? 'Core 核心' : '浮动资源'}
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full text-xs bg-slate-100 text-slate-600">
-                        {e.status}
-                      </span>
-                    </div>
+                    {(() => {
+                      const live = resolveEngineerLiveStatus(e);
+                      return (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-xs font-medium ${
+                              e.resource_type === 'CORE'
+                                ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                                : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            }`}
+                          >
+                            {e.resource_type === 'CORE' ? 'Core 核心' : '浮动资源'}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-xs ${
+                              live.attendance === '出差'
+                                ? 'bg-sky-50 text-sky-700 border border-sky-200'
+                                : live.attendance === '休假'
+                                  ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                                  : live.attendance === '已停用'
+                                    ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                    : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            {live.attendance}
+                          </span>
+                          {live.isActive && live.attendance !== '休假' && (
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-xs font-medium ${
+                                live.occupancy === '项目占用中'
+                                  ? 'bg-violet-50 text-violet-700 border border-violet-200'
+                                  : 'bg-teal-50 text-teal-700 border border-teal-200'
+                              }`}
+                            >
+                              {live.occupancy}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
                     {e.home_business && (
                       <div className="text-xs text-slate-500 mt-1">
                         归属：{e.home_business}
@@ -577,17 +806,31 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                     {fmtMoney(e.standard_rate)}/h
                   </td>
                   <td className="px-4 py-3 text-xs">
-                    {(e.activeProjects || []).length === 0 ? (
-                      <span className="text-slate-400">待派空闲</span>
-                    ) : (
-                      <div className="space-y-0.5">
-                        {e.activeProjects.map((p: any) => (
-                          <div key={p.project_id} className="text-slate-700 truncate max-w-[160px]">
-                            • {p.project_name}
+                    {(() => {
+                      const live = resolveEngineerLiveStatus(e);
+                      const weekDispatchH = Number(e.currentWeekDispatchHours || 0);
+                      if ((e.activeProjects || []).length > 0) {
+                        return (
+                          <div className="space-y-0.5">
+                            {e.activeProjects.map((p: any) => (
+                              <div key={p.project_id} className="text-slate-700 truncate max-w-[160px]">
+                                • {p.project_name}
+                              </div>
+                            ))}
+                            {weekDispatchH > 0 && (
+                              <div className="text-[11px] text-indigo-600">本周派工 {weekDispatchH}h</div>
+                            )}
                           </div>
-                        ))}
-                      </div>
-                    )}
+                        );
+                      }
+                      if (weekDispatchH > 0) {
+                        return <span className="text-indigo-600 font-medium">本周已派工 {weekDispatchH}h</span>;
+                      }
+                      if (live.attendance === '已停用') return <span className="text-rose-500">已停用</span>;
+                      if (live.attendance === '休假') return <span className="text-amber-600">休假中</span>;
+                      if (live.attendance === '出差') return <span className="text-sky-600">出差中（暂无在组项目）</span>;
+                      return <span className="text-slate-400">待派空闲</span>;
+                    })()}
                   </td>
                   <td className="px-4 py-3 tabular-nums">
                     {e.recentThreeMonthProfit === undefined && e.avgUtilization === undefined ? (
@@ -611,7 +854,11 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                   </td>
                   <td className="px-4 py-3 text-xs text-slate-600">
                     <div>
-                      D3达成 {e.d3AchievementRate === null || e.d3AchievementRate === undefined ? '-' : fmtPct(e.d3AchievementRate)} · 投诉 {e.complaintCount}
+                      D3达成 {e.d3AchievementRate === null || e.d3AchievementRate === undefined ? '-' : fmtPct(e.d3AchievementRate)} · 节点{' '}
+                      {e.stageNodeTotalCount > 0
+                        ? `${fmtPct(e.stageNodeOnTimeRate ?? 0)}(${e.stageNodeOnTimeCount}/${e.stageNodeTotalCount})`
+                        : '-'}{' '}
+                      · 投诉 {e.complaintCount}
                     </div>
                     <div className="text-slate-400">
                       LOP {e.repeatLopCount + e.lowLopCount} · DCN {e.dcnCount} · 返工 {e.reworkCount ?? 0} · 偏差 {e.avgDeliveryDeviationDays ?? 0}天
@@ -631,6 +878,42 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                         className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md cursor-pointer"
                       >
                         编辑
+                      </button>
+                    )}
+                    {(user.role === 'admin' || user.role === 'hr') && Number(e.is_active ?? 1) === 0 && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setPageErr('');
+                          try {
+                            await apiFetch(`/api/engineers/${e.id}`, {
+                              method: 'PUT',
+                              body: JSON.stringify({ isActive: true }),
+                            });
+                            setPageNotice(`已恢复启用工程师「${e.name}（${e.engineer_code}）」及其关联账号。`);
+                            await load();
+                          } catch (err: any) {
+                            setPageErr(err?.message || '恢复启用失败');
+                          }
+                        }}
+                        className="px-2.5 py-1 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md cursor-pointer"
+                      >
+                        恢复启用
+                      </button>
+                    )}
+                    {user.role === 'admin' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDeleteTarget(e);
+                          setDeleteErr('');
+                          setDeleteBlockers([]);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-md cursor-pointer"
+                        title="仅管理员可用：若无历史业务数据可安全物理删除（不影响企微）"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        删除
                       </button>
                     )}
                   </td>
@@ -666,7 +949,8 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
           </div>
         )}
       </div>
-      </>
+        </div>
+      </div>
       )}
 
       {/* 新增/编辑弹窗 */}
@@ -690,13 +974,13 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    工程师编号（留空自动生成）
+                    工号 / 工程师编号（留空按姓名查企微或自动生成）
                   </label>
                   <input
                     value={form.engineerCode}
                     disabled={Boolean(editing)}
                     onChange={(e) => setForm({ ...form, engineerCode: e.target.value })}
-                    placeholder="如 ENG-009（留空自动编号）"
+                    placeholder="如 800476（留空按姓名匹配企微）"
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg disabled:bg-slate-100 disabled:text-slate-500"
                   />
                 </div>
@@ -710,16 +994,19 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">当前状态</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">考勤 / 出勤状态</label>
                   <select
                     value={form.status}
                     onChange={(e) => setForm({ ...form, status: e.target.value })}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg"
                   >
-                    {ENGINEER_STATUSES.map((s) => (
+                    {ENGINEER_ATTENDANCE_STATUSES.map((s) => (
                       <option key={s} value={s}>{s}</option>
                     ))}
                   </select>
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    「待派中 / 项目占用中」由系统按在组进行中项目与本周有效派工实时联动
+                  </p>
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">入职日期 *</label>
@@ -777,15 +1064,17 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    个人标准工时单价 (元/h) *
+                    等级工价 (元/h · 按经验等级统一)
                   </label>
-                  <input
-                    type="number"
-                    required
-                    value={form.standardRate}
-                    onChange={(e) => setForm({ ...form, standardRate: Number(e.target.value) })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                  />
+                  <div className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-slate-50 text-slate-700 font-semibold tabular-nums flex items-center justify-between gap-2">
+                    <span>¥{benchmarkMap[form.expLevel] ?? DEFAULT_LEVEL_CONFIG[form.expLevel].benchmarkRate}/h</span>
+                    <span className="text-[11px] font-normal text-slate-500">
+                      折算标准单价 ¥{standardRateMap[form.expLevel] ?? calcStandardRate(DEFAULT_LEVEL_CONFIG[form.expLevel].benchmarkRate, DEFAULT_LEVEL_CONFIG[form.expLevel].targetUtilization)}/h
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    统一按经验等级取值（含目标利用率折算），可在「系统设置 → 等级工价基准」调整
+                  </p>
                 </div>
               </div>
 
@@ -883,47 +1172,9 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                   />
                 </div>
                 {!editing && (
-                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
-                    <label className="flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={form.createAccount}
-                        onChange={(e) => setForm({ ...form, createAccount: e.target.checked })}
-                      />
-                      <span>同步新建工程师登录账号（角色固定为「工程师」）</span>
-                    </label>
-                    {form.createAccount && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                        <div>
-                          <label className="block text-slate-600 mb-1">
-                            登录用户名（留空取编号小写）
-                          </label>
-                          <input
-                            value={form.accountUsername}
-                            onChange={(e) =>
-                              setForm({ ...form, accountUsername: e.target.value })
-                            }
-                            placeholder="如 eng_zhang"
-                            className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white font-mono"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-slate-600 mb-1">
-                            初始密码（留空默认 Erp@2026）
-                          </label>
-                          <input
-                            type="password"
-                            minLength={6}
-                            value={form.accountPassword}
-                            onChange={(e) =>
-                              setForm({ ...form, accountPassword: e.target.value })
-                            }
-                            placeholder="至少 6 位"
-                            className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
-                          />
-                        </div>
-                      </div>
-                    )}
+                  <div className="px-3 py-2.5 rounded-lg bg-indigo-50/70 border border-indigo-200 text-xs text-indigo-900">
+                    保存后将<strong>自动开通工程师登录账号</strong>：登录账号 = <strong>工号</strong>，默认初始密码{' '}
+                    <code className="font-mono font-semibold">123456</code>，并自动按工号/姓名关联企业微信与组织部门树。
                   </div>
                 )}
               </div>
@@ -1132,19 +1383,13 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                   <p className="text-[11px] text-emerald-700 mt-1">已载入文件：{importFileName}</p>
                 )}
               </div>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={autoCreateAccount}
-                  onChange={(e) => setAutoCreateAccount(e.target.checked)}
-                />
-                <span className="text-slate-700">
-                  同步为新工程师自动创建默认登录账号（用户名取编号小写，初始密码 <code className="font-mono">Erp@2026</code>，角色固定为工程师）
-                </span>
-              </label>
+              <div className="px-3 py-2 rounded-lg bg-indigo-50/70 border border-indigo-200 text-indigo-900 text-[11px]">
+                导入后将<strong>自动为新工程师开通登录账号</strong>：账号 = <strong>工号</strong>，默认初始密码{' '}
+                <code className="font-mono font-semibold">123456</code>，并自动按工号/姓名匹配企业微信与部门树。
+              </div>
               {user.role === 'pm' && (
                 <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-[11px]">
-                  项目经理仅支持批量新增工程师档案及同步建号；CSV 中已存在的工程师编号将自动跳过，不覆盖原档案。
+                  PM 仅支持批量新增工程师档案及同步建号；CSV 中已存在的工程师编号将自动跳过，不覆盖原档案。
                 </div>
               )}
 
@@ -1163,7 +1408,16 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                       <div className="font-semibold">
                         导入完成：新增 {importResult.inserted} 人、更新 {importResult.updated} 人、自动开户{' '}
                         {importResult.accountsCreated} 个
+                        {Number(importResult.wecomBoundCount || 0) > 0
+                          ? `、自动关联企微 ${importResult.wecomBoundCount} 人`
+                          : ''}
                       </div>
+                      {importResult.wecomUnmatchedNames?.length > 0 && (
+                        <div className="text-amber-700 text-[11px]">
+                          未匹配到企微通讯录的成员（可后续在企微同步中补绑）：
+                          {importResult.wecomUnmatchedNames.join('、')}
+                        </div>
+                      )}
                       {importResult.errors?.length > 0 && (
                         <div className="text-amber-800 mt-1">
                           跳过异常行：
@@ -1195,7 +1449,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                         method: 'POST',
                         body: JSON.stringify({
                           csvText: importCsvText,
-                          autoCreateAccount,
+                          autoCreateAccount: true,
                         }),
                       });
                       setImportResult(res);
@@ -1209,6 +1463,129 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                   开始一键导入
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {deleteTarget && (
+        <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-5 space-y-4 text-xs">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                <Trash2 className="w-4 h-4 text-rose-600" />
+                安全物理删除工程师档案
+              </h3>
+              <button
+                type="button"
+                disabled={deleteBusy}
+                onClick={() => setDeleteTarget(null)}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-2 text-slate-600 leading-relaxed">
+              <p>
+                确定要物理删除工程师 <strong className="text-slate-900">{deleteTarget.name}</strong>（工号{' '}
+                <code className="font-mono text-slate-800">{deleteTarget.engineer_code}</code>）吗？
+              </p>
+              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] space-y-1">
+                <div>• 本操作仅清理<strong>本系统内部</strong>的工程师档案及关联工程师登录账号。</div>
+                <div>• <strong>绝对不会</strong>修改或删除企业微信通讯录中的任何人员或部门数据。</div>
+                <div>• 若该工程师存在任何项目、派工、报工、考勤或结算历史数据，系统将自动拦截并提示改用「停用」。</div>
+              </div>
+            </div>
+
+            {deleteErr && (
+              <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 space-y-2">
+                <div className="font-medium">{deleteErr}</div>
+                {deleteBlockers.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {deleteBlockers.map((b) => (
+                      <span
+                        key={b.label}
+                        className="px-2 py-0.5 rounded bg-white border border-rose-200 text-[11px] text-rose-700"
+                      >
+                        {b.label}：{b.count} 条
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                disabled={deleteBusy}
+                onClick={() => setDeleteTarget(null)}
+                className="px-3.5 py-2 border border-slate-300 rounded-lg text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                取消
+              </button>
+              {deleteBlockers.length > 0 && Number(deleteTarget.is_active ?? 1) !== 0 && (
+                <button
+                  type="button"
+                  disabled={deleteBusy}
+                  onClick={async () => {
+                    setDeleteBusy(true);
+                    try {
+                      await apiFetch(`/api/engineers/${deleteTarget.id}`, {
+                        method: 'PUT',
+                        body: JSON.stringify({ isActive: false }),
+                      });
+                      const nm = deleteTarget.name;
+                      const cd = deleteTarget.engineer_code;
+                      setDeleteTarget(null);
+                      setPageNotice(`已将工程师「${nm}（${cd}）」设为停用状态，历史数据已完整保留。`);
+                      await load();
+                    } catch (err: any) {
+                      setDeleteErr(err?.message || '停用失败');
+                    } finally {
+                      setDeleteBusy(false);
+                    }
+                  }}
+                  className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-medium rounded-lg cursor-pointer"
+                >
+                  改为直接停用
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={deleteBusy}
+                onClick={async () => {
+                  setDeleteBusy(true);
+                  setDeleteErr('');
+                  setDeleteBlockers([]);
+                  try {
+                    const res = await apiFetch<{
+                      deletedEngineerCode: string;
+                      deletedEngineerName: string;
+                      deletedUsernames?: string[];
+                    }>(`/api/engineers/${deleteTarget.id}`, { method: 'DELETE' });
+                    setDeleteTarget(null);
+                    const accHint =
+                      res.deletedUsernames && res.deletedUsernames.length > 0
+                        ? `（同步清理关联账号：${res.deletedUsernames.join('、')}）`
+                        : '';
+                    setPageNotice(
+                      `已安全物理删除工程师「${res.deletedEngineerName}（${res.deletedEngineerCode}）」${accHint}，企业微信数据不受影响。`
+                    );
+                    await load();
+                  } catch (err: any) {
+                    setDeleteErr(err?.message || '物理删除失败');
+                    if (Array.isArray(err?.data?.blockers)) {
+                      setDeleteBlockers(err.data.blockers);
+                    }
+                  } finally {
+                    setDeleteBusy(false);
+                  }
+                }}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-medium rounded-lg cursor-pointer"
+              >
+                {deleteBusy ? '校验并删除中...' : '确认安全物理删除'}
+              </button>
             </div>
           </div>
         </div>

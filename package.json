@@ -9,6 +9,7 @@
     "dev:server": "tsx server/index.ts",
     "dev:client": "vite",
     "build": "vite build",
+    "typecheck": "tsc --noEmit",
     "start": "tsx server/index.ts",
     "init:prod": "tsx server/initProd.ts",
     "seed": "tsx server/seed.ts",

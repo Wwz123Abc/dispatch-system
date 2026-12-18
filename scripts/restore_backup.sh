@@ -35,25 +35,14 @@ STAMP="$(date +%Y-%m-%d_%H-%M-%S)"
 PRE_BAK="${BACKUP_DIR}/ers_pre_restore_${STAMP}.sqlite"
 
 cd "${APP_DIR}"
-if docker ps --format '{{.Names}}' | grep -qx 'ers-dispatch-system'; then
-  echo "▶ 1a. 通过在线热备份留存恢复前完整快照 (含 WAL)..."
-  docker exec ers-dispatch-system node -e "
-    const { DatabaseSync } = require('node:sqlite');
-    const db = new DatabaseSync('/app/data/ers_platform.sqlite');
-    db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
-    db.exec(\"VACUUM INTO '/app/data/backups/ers_pre_restore_${STAMP}.sqlite'\");
-  "
-  echo "✅ 已留存恢复前快照: ${PRE_BAK}"
-fi
-
-echo "▶ 1b. 停止容器以安全释放数据库文件锁..."
+echo "▶ 1. 停止容器以安全释放数据库文件锁（避免备份期间并发写入）..."
 docker compose stop dispatch-system
 
-if [ ! -f "${PRE_BAK}" ] && [ -f "${DB_FILE}" ]; then
+if [ -f "${DB_FILE}" ]; then
   cp "${DB_FILE}" "${PRE_BAK}"
   [ -f "${DB_FILE}-wal" ] && cp "${DB_FILE}-wal" "${PRE_BAK}-wal" || true
   [ -f "${DB_FILE}-shm" ] && cp "${DB_FILE}-shm" "${PRE_BAK}-shm" || true
-  echo "✅ 已留存恢复前快照: ${PRE_BAK}"
+  echo "✅ 已留存恢复前完整快照: ${PRE_BAK}"
 fi
 
 echo "▶ 2. 清理旧 WAL/SHM 缓存并覆盖主库..."

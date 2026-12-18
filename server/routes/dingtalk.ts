@@ -141,7 +141,14 @@ export function buildDingtalkReconciliation(
              ORDER BY e.id ASC`
           )
           .all(pmUserIdFilter, monthCode, monthCode)
-      : db.prepare(`SELECT * FROM engineers ORDER BY id ASC`).all()
+      : db
+          .prepare(
+            `SELECT e.* FROM engineers e
+             WHERE COALESCE(e.is_active, 1) = 1
+                OR EXISTS (SELECT 1 FROM dingtalk_daily_records dr WHERE dr.engineer_id = e.id AND dr.month_code = ?)
+             ORDER BY e.id ASC`
+          )
+          .all(monthCode)
   ) as Record<string, any>[];
 
   const dtRows = db
@@ -490,7 +497,7 @@ dingtalkRouter.post(
       let pulledCount = 0;
       let syncNote = '';
       const engList = db
-        .prepare(`SELECT id, name, contact FROM engineers WHERE contact != ''`)
+        .prepare(`SELECT id, name, contact FROM engineers WHERE contact != '' AND COALESCE(is_active, 1) = 1`)
         .all() as { id: number; name: string; contact: string }[];
       const userIdMap = new Map<string, number>();
 
@@ -755,7 +762,7 @@ dingtalkRouter.get(
   requireRoles('admin', 'hr'),
   (_req, res) => {
     const engineers = db
-      .prepare(`SELECT engineer_code, name FROM engineers ORDER BY id ASC`)
+      .prepare(`SELECT engineer_code, name FROM engineers WHERE COALESCE(is_active, 1) = 1 ORDER BY id ASC`)
       .all() as { engineer_code: string; name: string }[];
     const lines = [
       '工号(工程师编号),姓名,日期(YYYY-MM-DD),应出勤工时,实际出勤工时,加班工时,请假工时,上班打卡,下班打卡,考勤状态',

@@ -771,7 +771,7 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
                       </select>
                       {isPmProxyOther && mntDispatches.length === 0 && (
                         <p className="text-[11px] text-amber-700 mt-1">
-                          项目经理不可代报他人非项目工时；当前工程师在此项目下无可用派工单，请先在「周派工调度」下发派工，或由工程师本人/调度岗填报「内部支持」。
+                          PM 不可代报他人非项目工时；当前工程师在此项目下无可用派工单，请先在「周派工调度」下发派工，或由工程师本人/调度岗填报「内部支持」。
                         </p>
                       )}
                     </>

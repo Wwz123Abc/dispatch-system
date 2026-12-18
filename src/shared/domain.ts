@@ -1,17 +1,20 @@
 export type UserRole = 'admin' | 'dispatcher' | 'pm' | 'engineer' | 'hr';
 
+export const DEFAULT_INITIAL_PASSWORD = '123456';
+
 export const ROLE_LABELS: Record<UserRole, string> = {
   admin: '系统管理员',
   dispatcher: '资源调度岗',
-  pm: '项目经理 / 主管',
+  pm: 'PM',
   engineer: '工程师',
   hr: 'HR',
 };
 
 export const PROJECT_CATEGORIES = ['技术研发类', '产品设计类'] as const;
-export type ProjectCategory = (typeof PROJECT_CATEGORIES)[number];
+export type BuiltinProjectCategory = (typeof PROJECT_CATEGORIES)[number];
+export type ProjectCategory = string;
 
-export const STAGE_CHAINS: Record<ProjectCategory, string[]> = {
+export const STAGE_CHAINS: Record<string, string[]> = {
   技术研发类: [
     '需求调研与方案设计',
     '项目立项与审批',
@@ -149,6 +152,8 @@ export function getDefaultStandardRate(level: ExpLevel): number {
   const cfg = DEFAULT_LEVEL_CONFIG[level] || DEFAULT_LEVEL_CONFIG.工程师;
   return calcStandardRate(cfg.benchmarkRate, cfg.targetUtilization);
 }
+
+export const ENGINEER_ATTENDANCE_STATUSES = ['在岗', '出差', '休假'] as const;
 
 export const ENGINEER_STATUSES = [
   '在岗',

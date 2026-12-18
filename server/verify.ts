@@ -381,10 +381,10 @@ async function run() {
     assert.equal(splitDsp.dispatch_hours, 4, 'F07: 新派工单工时应为剩余4h');
 
     console.log('4. [F08/F11] 测试周末加班1.5倍成本与出勤日期区间工作日工时计算...');
-    // [F08] 林致远 W50 周六已批加班 20h * 460 * 1.5 = 13800
+    // [F08/P1-3] 林致远(资深工程师, 目标利用率0.6) W50 周六已批加班 20h * calcStandardRate(460, 0.6) * 1.5 = 23000.1
     const linDsp = afterReassign.data.dispatches.find((d: any) => d.dispatch_code === 'DSP-2026-007');
     assert.equal(linDsp.overtime_multiplier, 1.5, 'F08: 已批周六加班倍率应为 1.5');
-    assert.equal(linDsp.planned_cost, 20 * 460 * 1.5, 'F08: 计划成本应含 1.5 倍系数');
+    assert.equal(linDsp.planned_cost, Number((20 * (Math.round((460 / 0.6) * 100) / 100) * 1.5).toFixed(2)), 'F08: 计划成本应按标准单价含 1.5 倍系数');
 
     // [F11] 调度岗修改出勤区间为 2026-12-07..2026-12-09（3个工作日）-> weekdayHours = 24
     const quotaDuty = await req(
@@ -891,7 +891,7 @@ async function run() {
     assert.equal(impRes.data.accountsCreated, 1);
     const newEngLogin = await req('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ username: 'eng-901', password: 'Erp@2026' }),
+      body: JSON.stringify({ username: 'eng-901', password: '123456' }),
     });
     assert.equal(newEngLogin.status, 200, '导入自动开户的新工程师账号应可登录');
 
@@ -4636,7 +4636,7 @@ async function run() {
     assert.equal(pmCreatedEng.data.accountUsername, 'eng-pm-new-01');
     const pmNewLogin = await req('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ username: 'eng-pm-new-01', password: 'Erp@2026' }),
+      body: JSON.stringify({ username: 'eng-pm-new-01', password: '123456' }),
     });
     assert.equal(pmNewLogin.status, 200);
     assert.equal(pmNewLogin.data.user.role, 'engineer');
@@ -5487,7 +5487,12 @@ async function run() {
       method: 'POST',
       body: JSON.stringify({ username: 'wx_pm_rand', password: 'Erp@2026' }),
     });
-    assert.equal(privPwdLogin.status, 401, '企微导入的非工程师特权账号不得使用固定密码 Erp@2026');
+    assert.equal(privPwdLogin.status, 401, '企微导入的非工程师特权账号不得使用旧密码 Erp@2026');
+    const privDefaultLogin = await req('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username: 'wx_pm_rand', password: '123456' }),
+    });
+    assert.equal(privDefaultLogin.status, 200, '企微导入账号默认初始密码应为 123456');
 
     const dupImp = await req(
       '/api/wecom/sync/apply',
@@ -5825,15 +5830,23 @@ async function run() {
     );
     assert.equal(schedRes.status, 200);
 
-    // 把其余阶段集中放到 2027-W25~W28，让 2027-W23~W24 仅来自 stage1 (64h)
+    // 把其余阶段串联放到 2027-W25~W28，让 2027-W23~W24 仅来自 stage1 (64h)
+    const v17Slots = [
+      ['2027-06-21', '2027-06-25'],
+      ['2027-06-28', '2027-07-02'],
+      ['2027-07-05', '2027-07-07'],
+      ['2027-07-08', '2027-07-11'],
+      ['2027-07-12', '2027-07-16'],
+    ];
     for (let si = 1; si < v17Detail.data.stages.length; si++) {
+      const [sStart, sEnd] = v17Slots[si - 1] || ['2027-07-17', '2027-07-20'];
       await req(
         `/api/projects/${v17ProjId}/stages/${v17Detail.data.stages[si].id}/schedule`,
         {
           method: 'PATCH',
           body: JSON.stringify({
-            planStartDate: '2027-06-21',
-            planEndDate: '2027-07-16',
+            planStartDate: sStart,
+            planEndDate: sEnd,
             distributionCurve: '均布',
           }),
         },
@@ -6182,12 +6195,20 @@ async function run() {
       },
       pmToken
     );
+    const longSlots = [
+      ['2028-02-21', '2028-02-24'],
+      ['2028-02-25', '2028-02-28'],
+      ['2028-02-29', '2028-03-02'],
+      ['2028-03-03', '2028-03-06'],
+      ['2028-03-07', '2028-03-10'],
+    ];
     for (let i = 1; i < longDetail.data.stages.length; i++) {
+      const [sStart, sEnd] = longSlots[i - 1] || ['2028-03-11', '2028-03-12'];
       await req(
         `/api/projects/${longProjId}/stages/${longDetail.data.stages[i].id}/schedule`,
         {
           method: 'PATCH',
-          body: JSON.stringify({ planStartDate: '2028-02-14', planEndDate: '2028-03-10', distributionCurve: '均布' }),
+          body: JSON.stringify({ planStartDate: sStart, planEndDate: sEnd, distributionCurve: '均布' }),
         },
         pmToken
       );
@@ -6373,7 +6394,7 @@ async function run() {
           sourceType: '手工拖拽',
           params: { startWeek: '2028-W05', horizon: 6, series: '软件系列' },
           items: [
-            { projectId: longProjId, stageId: longStage1.id, newStartDate: '2028-02-14', newEndDate: '2028-02-18', deltaWeeks: 2 },
+            { projectId: longProjId, stageId: longStage1.id, newStartDate: '2028-02-07', newEndDate: '2028-02-13', deltaWeeks: 1 },
           ],
         }),
       },
@@ -6946,7 +6967,7 @@ async function run() {
     );
     await req(
       `/api/projects/${fixProjId}/stages/${fStage3.id}/schedule`,
-      { method: 'PATCH', body: JSON.stringify({ planStartDate: '2028-08-28', planEndDate: '2028-09-01', distributionCurve: '均布' }) },
+      { method: 'PATCH', body: JSON.stringify({ planStartDate: '2028-09-04', planEndDate: '2028-09-08', distributionCurve: '均布' }) },
       pmToken
     );
 
@@ -8058,9 +8079,17 @@ async function run() {
     assert.equal(p37dAddDem.status, 201);
     const p37dDetail1 = await req(`/api/projects/${p37dId}`, {}, pmToken);
     const dStage1 = p37dDetail1.data.stages[0];
+    const p37dSlots = [
+      ['2029-03-19', '2029-03-20'],
+      ['2029-03-21', '2029-03-22'],
+      ['2029-03-23', '2029-03-25'],
+      ['2029-03-26', '2029-03-28'],
+      ['2029-03-29', '2029-03-31'],
+    ];
     for (let si = p37dDetail1.data.stages.length - 1; si >= 1; si--) {
+      const [sStart, sEnd] = p37dSlots[si - 1] || ['2029-03-29', '2029-03-31'];
       assert.equal(
-        (await req(`/api/projects/${p37dId}/stages/${p37dDetail1.data.stages[si].id}/schedule`, { method: 'PATCH', body: JSON.stringify({ planStartDate: '2029-03-19', planEndDate: '2029-03-31', distributionCurve: '均布' }) }, pmToken)).status,
+        (await req(`/api/projects/${p37dId}/stages/${p37dDetail1.data.stages[si].id}/schedule`, { method: 'PATCH', body: JSON.stringify({ planStartDate: sStart, planEndDate: sEnd, distributionCurve: '均布' }) }, pmToken)).status,
         200
       );
     }
@@ -9242,7 +9271,1406 @@ async function run() {
       '39h: 主计划已派工统计应仅计入进行中项目 p39B2 的 16h，排除已终止项目 p39A2 的 32h 已完成派工'
     );
 
-    console.log('✅ 全部 39 项严格需求审查修复与深度排查回归测试 100% 通过！');
+    console.log('40. [全项目深度审查 v2.6.3] 验证全部 19 项 P0/P1/P2 修复与已确认业务口径...');
+
+    // 40a (P0-1 & P1-6): 比例立项不锁定 manual_hours_locked，增删改需求实时同步阶段预算与总预算；/promote 保护已完成阶段
+    const p40aRes = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'V263审查40a比例立项项目',
+          customerBusiness: '汽车电子装配',
+          projectCategory: '技术研发类',
+          templateCategory: '自定义',
+          planStartDate: '2029-05-01',
+          planD3Date: '2029-08-31',
+          leadEngineerId: 5,
+          budgetHours: 200,
+          demands: [{ jobRole: '软件', expLevel: '工程师', demandHeadcount: 1, demandHours: 200 }],
+          stageAllocations: [
+            { stageName: '需求调研与方案设计', hoursRatio: 20, costRatio: 20 },
+            { stageName: '项目立项与审批', hoursRatio: 10, costRatio: 10 },
+            { stageName: '方案验证', hoursRatio: 20, costRatio: 20 },
+            { stageName: '样机设计与交付', hoursRatio: 30, costRatio: 30 },
+            { stageName: '样机验证', hoursRatio: 10, costRatio: 10 },
+            { stageName: '项目归档', hoursRatio: 10, costRatio: 10 },
+          ],
+        }),
+      },
+      pmToken
+    );
+    assert.equal(p40aRes.status, 201);
+    const p40aId = p40aRes.data.id;
+    const p40aInit = await req(`/api/projects/${p40aId}`, {}, pmToken);
+    assert.ok(p40aInit.data.stages.every((s: any) => Number(s.manual_hours_locked) === 0), '40a: 比例立项不得锁死 manual_hours_locked');
+    assert.equal(p40aInit.data.project.budget_hours, 200);
+    const add40aDem = await req(
+      `/api/projects/${p40aId}/demands`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ stageName: '全周期', jobRole: '机械', expLevel: '工程师', demandHeadcount: 1, demandHours: 100 }),
+      },
+      pmToken
+    );
+    assert.equal(add40aDem.status, 201);
+    const p40aAfterAdd = await req(`/api/projects/${p40aId}`, {}, pmToken);
+    assert.equal(p40aAfterAdd.data.project.budget_hours, 300, '40a: 新增全周期需求后项目总预算应同步增至 300h');
+    assert.equal(p40aAfterAdd.data.stages[0].planned_hours, 60, '40a: 阶段1应按 20% 同步重算为 60h');
+    await req(`/api/projects/${p40aId}/demands/${add40aDem.data.id}`, { method: 'DELETE' }, pmToken);
+    const p40aAfterDel = await req(`/api/projects/${p40aId}`, {}, pmToken);
+    assert.equal(p40aAfterDel.data.project.budget_hours, 200, '40a: 删除需求后总预算应同步回落至 200h');
+
+    // 售前转正保护已完成阶段
+    const pre40a = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'V263审查40a售前转正项目',
+          customerBusiness: '汽车电子装配',
+          projectCategory: '技术研发类',
+          templateCategory: '售前暂定',
+          planStartDate: '2029-05-01',
+          planD3Date: '2029-08-31',
+          leadEngineerId: 5,
+          isPresales: true,
+          budgetHours: 80,
+          demands: [],
+        }),
+      },
+      pmToken
+    );
+    assert.equal(pre40a.status, 201);
+    const pre40aId = pre40a.data.id;
+    const trans40a = await req(`/api/projects/${pre40aId}/transition-stage`, { method: 'POST', body: JSON.stringify({ toStage: '项目立项与审批', deliverableNote: '完成调研' }) }, pmToken);
+    assert.equal(trans40a.status, 200);
+    const prom40a = await req(
+      `/api/projects/${pre40aId}/promote`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          projectCode: `PRJ-40A-${Date.now()}`,
+          templateCategory: '自定义',
+          planD3Date: '2029-08-31',
+          budgetHours: 100,
+          demands: [{ jobRole: '机械', expLevel: '工程师', demandHeadcount: 1, demandHours: 100 }],
+        }),
+      },
+      pmToken
+    );
+    assert.equal(prom40a.status, 200);
+    const pre40aAfterProm = await req(`/api/projects/${pre40aId}`, {}, pmToken);
+    assert.equal(pre40aAfterProm.data.stages[0].stage_status, '已完成');
+    assert.equal(pre40aAfterProm.data.stages[0].planned_hours, 80, '40a: 售前转正比例重算不得覆写已完成阶段预算');
+
+    // 40b (P0-2 & §三 #1): 归档收缩部分报工派工单至已批工时，周容量仅保留已批真实耗用并释放未报工差额
+    const eng40b = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '40b归档容量测试工',
+          jobRole: '机械',
+          expLevel: '工程师',
+          resourceType: 'FLOAT',
+          standardRate: 300,
+          hireDate: '2026-01-01',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(eng40b.status, 201);
+    const eng40bId = eng40b.data.id;
+    const p40bA = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'V263审查40b归档项目A',
+          customerBusiness: '汽车电子装配',
+          projectCategory: '技术研发类',
+          templateCategory: '自定义',
+          planStartDate: '2029-06-01',
+          planD3Date: '2029-09-30',
+          leadEngineerId: eng40bId,
+          demands: [{ jobRole: '机械', expLevel: '工程师', demandHeadcount: 1, demandHours: 100 }],
+        }),
+      },
+      pmToken
+    );
+    const p40bB = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'V263审查40b并行项目B',
+          customerBusiness: '汽车电子装配',
+          projectCategory: '技术研发类',
+          templateCategory: '自定义',
+          planStartDate: '2029-06-01',
+          planD3Date: '2029-09-30',
+          leadEngineerId: eng40bId,
+          demands: [{ jobRole: '机械', expLevel: '工程师', demandHeadcount: 1, demandHours: 100 }],
+        }),
+      },
+      pmToken
+    );
+    assert.equal(p40bA.status, 201);
+    assert.equal(p40bB.status, 201);
+    const d40bA = await req(
+      '/api/dispatches',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          weekCode: '2029-W25',
+          projectId: p40bA.data.id,
+          stageName: '需求调研与方案设计',
+          engineerId: eng40bId,
+          jobRole: '机械',
+          dispatchHours: 24,
+          dispatchDates: ['2029-06-18', '2029-06-19', '2029-06-20'],
+        }),
+      },
+      pmToken
+    );
+    assert.equal(d40bA.status, 201);
+    // 提交 4h 免审直通通过报工
+    const ts40bA = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: eng40bId,
+          reportCycleType: '每日报工',
+          workDate: '2029-06-18',
+          workCategory: '项目有效工时',
+          dispatchId: d40bA.data.id,
+          hours: 4,
+          workContent: '40b实报4h',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(ts40bA.status, 201);
+    assert.equal(ts40bA.data.status, '通过');
+    // 项目 B 再派 16h（24 + 16 = 40 > 32，进入超派工待协调）
+    const d40bB = await req(
+      '/api/dispatches',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          weekCode: '2029-W25',
+          projectId: p40bB.data.id,
+          stageName: '需求调研与方案设计',
+          engineerId: eng40bId,
+          jobRole: '机械',
+          dispatchHours: 16,
+          dispatchDates: ['2029-06-21', '2029-06-22'],
+        }),
+      },
+      pmToken
+    );
+    assert.equal(d40bB.status, 201);
+    const d40bBInit = db.prepare(`SELECT dispatch_status FROM dispatches WHERE id = ?`).get(d40bB.data.id) as { dispatch_status: string };
+    assert.equal(d40bBInit.dispatch_status, '超派工待协调');
+    // 归档项目 A：d40bA 必须收缩为 dispatch_hours = 4, is_auto_settled = 1，周占用仅保留 4h，使项目 B (4 + 16 = 20 <= 32) 自动恢复已派工
+    const arch40bA = await req(`/api/projects/${p40bA.data.id}`, { method: 'PATCH', body: JSON.stringify({ status: '归档' }) }, pmToken);
+    assert.equal(arch40bA.status, 200);
+    const d40bARow = db.prepare(`SELECT dispatch_hours, dispatch_status, is_auto_settled FROM dispatches WHERE id = ?`).get(d40bA.data.id) as any;
+    assert.equal(d40bARow.dispatch_hours, 4, '40b: 归档后部分报工派工单须收缩为实际已批工时 4h');
+    assert.equal(d40bARow.dispatch_status, '已完成');
+    assert.equal(d40bARow.is_auto_settled, 1);
+    const d40bBRow = db.prepare(`SELECT dispatch_status FROM dispatches WHERE id = ?`).get(d40bB.data.id) as any;
+    assert.equal(d40bBRow.dispatch_status, '已派工', '40b: 释放未报工差额后项目 B 应恢复为已派工');
+    const q40b = await req(`/api/weekly-quotas?weekCode=2029-W25`, {}, adminToken);
+    const eng40bQ = q40b.data.quotas.find((q: any) => Number(q.engineerId) === eng40bId);
+    assert.equal(eng40bQ.dispatchedHours, 20, '40b: 周容量应精确等于已批实报 4h + 活跃项目 16h = 20h');
+
+    // 40c (P0-3): 月结确认拦截待审报工；unlock-rerun 解锁 is_confirmed；admin unconfirm 接口
+    const snap40c = await req(
+      '/api/attendance-snapshots/import-csv',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          selectedMonth: '2029-07',
+          csvText: `工程师编号,姓名,考勤月份,应出勤工时,实际出勤工时,请假工时,导入来源\n${eng40b.data.engineer_code},40b归档容量测试工,2029-07,176,168,0,人事考勤系统`,
+        }),
+      },
+      hrToken
+    );
+    assert.equal(snap40c.status, 200);
+    const calc40c1 = await req('/api/settlements/calculate', { method: 'POST', body: JSON.stringify({ monthCode: '2029-07' }) }, hrToken);
+    assert.equal(calc40c1.status, 200);
+    const stl40cRow = db.prepare(`SELECT id FROM monthly_settlements WHERE engineer_id = ? AND month_code = '2029-07'`).get(eng40bId) as { id: number };
+    const snap40cRow = db.prepare(`SELECT id FROM attendance_snapshots WHERE engineer_id = ? AND month_code = '2029-07' AND is_latest = 1`).get(eng40bId) as { id: number };
+    // 插入一条 2029-07 待审报工，确认月结必须返回 400
+    const ts40cPend = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: eng40bId,
+          reportCycleType: '每日报工',
+          workDate: '2029-07-02',
+          workCategory: '内部支持',
+          hours: 10,
+          workContent: '40c超限待审',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(ts40cPend.status, 201);
+    assert.equal(ts40cPend.data.status, '待审');
+    const confBad40c = await req(`/api/settlements/${stl40cRow.id}/confirm`, { method: 'PATCH', body: JSON.stringify({ grade: 'B' }) }, hrToken);
+    assert.equal(confBad40c.status, 400, '40c: 存在待审报工时禁止确认月度结算');
+    await req(`/api/timesheets/${ts40cPend.data.id}/review`, { method: 'POST', body: JSON.stringify({ decision: '通过' }) }, adminToken);
+    const confOk40c = await req(`/api/settlements/${stl40cRow.id}/confirm`, { method: 'PATCH', body: JSON.stringify({ grade: 'A' }) }, hrToken);
+    assert.equal(confOk40c.status, 200);
+    // 管理员解锁重刷考勤为 100h -> 应自动重置 is_confirmed = 0，随后重算生效 100h
+    const unlock40c = await req(
+      `/api/attendance-snapshots/${snap40cRow.id}/unlock-rerun`,
+      { method: 'POST', body: JSON.stringify({ mode: 'unlock', correctionReason: '纠偏为100h', actualAttendHours: 100, leaveHours: 0 }) },
+      adminToken
+    );
+    assert.equal(unlock40c.status, 200);
+    const calc40c2 = await req('/api/settlements/calculate', { method: 'POST', body: JSON.stringify({ monthCode: '2029-07' }) }, hrToken);
+    assert.equal(calc40c2.status, 200);
+    const stl40cAfter = db.prepare(`SELECT attendance_available_hours, is_confirmed FROM monthly_settlements WHERE id = ?`).get(stl40cRow.id) as any;
+    assert.equal(stl40cAfter.attendance_available_hours, 100, '40c: 管理员解锁重刷考勤后重算月结应更新为 100h');
+    // 再次确认后，管理员调用 unconfirm 应成功解锁
+    assert.equal((await req(`/api/settlements/${stl40cRow.id}/confirm`, { method: 'PATCH', body: JSON.stringify({ grade: 'B' }) }, hrToken)).status, 200);
+    assert.equal((await req(`/api/settlements/${stl40cRow.id}/unconfirm`, { method: 'PATCH', body: JSON.stringify({ reason: '40c撤销测试' }) }, adminToken)).status, 200);
+    const stl40cUnconf = db.prepare(`SELECT is_confirmed FROM monthly_settlements WHERE id = ?`).get(stl40cRow.id) as any;
+    assert.equal(stl40cUnconf.is_confirmed, 0);
+
+    // 40d (P0-4): 暂停项目允许协调撤销/减派/顺延释放容量，仅禁止确认放行
+    const p40dA = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'V263审查40d暂停项目A',
+          customerBusiness: '汽车电子装配',
+          projectCategory: '技术研发类',
+          templateCategory: '自定义',
+          planStartDate: '2029-08-01',
+          planD3Date: '2029-10-31',
+          leadEngineerId: eng40bId,
+          demands: [{ jobRole: '机械', expLevel: '工程师', demandHeadcount: 1, demandHours: 100 }],
+        }),
+      },
+      pmToken
+    );
+    const p40dB = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'V263审查40d活跃项目B',
+          customerBusiness: '汽车电子装配',
+          projectCategory: '技术研发类',
+          templateCategory: '自定义',
+          planStartDate: '2029-08-01',
+          planD3Date: '2029-10-31',
+          leadEngineerId: eng40bId,
+          demands: [{ jobRole: '机械', expLevel: '工程师', demandHeadcount: 1, demandHours: 100 }],
+        }),
+      },
+      pmToken
+    );
+    const d40dA = await req('/api/dispatches', { method: 'POST', body: JSON.stringify({ weekCode: '2029-W33', projectId: p40dA.data.id, stageName: '需求调研与方案设计', engineerId: eng40bId, jobRole: '机械', dispatchHours: 20, dispatchDates: ['2029-08-13', '2029-08-14', '2029-08-15'] }) }, pmToken);
+    const d40dB = await req('/api/dispatches', { method: 'POST', body: JSON.stringify({ weekCode: '2029-W33', projectId: p40dB.data.id, stageName: '需求调研与方案设计', engineerId: eng40bId, jobRole: '机械', dispatchHours: 20, dispatchDates: ['2029-08-16', '2029-08-17'] }) }, pmToken);
+    const d40dBInit = db.prepare(`SELECT dispatch_status FROM dispatches WHERE id = ?`).get(d40dB.data.id) as { dispatch_status: string };
+    assert.equal(d40dBInit.dispatch_status, '超派工待协调');
+    await req(`/api/projects/${p40dA.data.id}`, { method: 'PATCH', body: JSON.stringify({ status: '暂停' }) }, pmToken);
+    const badPassPaused = await req(`/api/dispatches/${d40dA.data.id}/coordinate`, { method: 'POST', body: JSON.stringify({ coordAction: '确认放行', coordNote: '尝试放行' }) }, dispToken);
+    assert.equal(badPassPaused.status, 400, '40d: 暂停项目禁止确认放行');
+    const revokePaused = await req(`/api/dispatches/${d40dA.data.id}/coordinate`, { method: 'POST', body: JSON.stringify({ coordAction: '已撤销', coordNote: '暂停释放容量' }) }, dispToken);
+    assert.equal(revokePaused.status, 200, '40d: 暂停项目应允许协调撤销释放周容量');
+    const d40dBAfter = db.prepare(`SELECT dispatch_status FROM dispatches WHERE id = ?`).get(d40dB.data.id) as any;
+    assert.equal(d40dBAfter.dispatch_status, '已派工', '40d: 撤销暂停项目派工后，同周活跃项目 B 应恢复已派工');
+
+    // 40e (P0-5): 主计划硬约束⑤锁定已开工进行中阶段起点 startDate
+    const todayStr40e = new Date().toISOString().slice(0, 10);
+    const pastDt = new Date(Date.now() - 10 * 86400000).toISOString().slice(0, 10);
+    const futEndDt = new Date(Date.now() + 20 * 86400000).toISOString().slice(0, 10);
+    const futD3Dt = new Date(Date.now() + 90 * 86400000).toISOString().slice(0, 10);
+    const futMoveStart = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+    const futMoveEnd = new Date(Date.now() + 37 * 86400000).toISOString().slice(0, 10);
+    const p40e = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'V263审查40e进行中阶段锁定',
+          customerBusiness: '汽车电子装配',
+          projectCategory: '技术研发类',
+          templateCategory: '自定义',
+          planStartDate: pastDt,
+          planD3Date: futD3Dt,
+          leadEngineerId: eng40bId,
+          demands: [{ jobRole: '软件', expLevel: '工程师', demandHeadcount: 1, demandHours: 100 }],
+          stageAllocations: [
+            { stageName: '需求调研与方案设计', hoursRatio: 50, costRatio: 50 },
+            { stageName: '项目立项与审批', hoursRatio: 50, costRatio: 50 },
+          ],
+        }),
+      },
+      pmToken
+    );
+    const p40eDet = await req(`/api/projects/${p40e.data.id}`, {}, pmToken);
+    const st40e1 = p40eDet.data.stages[0];
+    await req(`/api/projects/${p40e.data.id}/stages/${st40e1.id}/schedule`, { method: 'PATCH', body: JSON.stringify({ planStartDate: pastDt, planEndDate: futEndDt, distributionCurve: '均布' }) }, pmToken);
+    const sim40eBad = await req(
+      '/api/master-plan/simulate',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          params: { startWeek: '2026-W50', horizon: 8, projectId: p40e.data.id },
+          items: [{ projectId: p40e.data.id, stageId: st40e1.id, newStartDate: futMoveStart, newEndDate: futMoveEnd }],
+        }),
+      },
+      pmToken
+    );
+    assert.equal(sim40eBad.status, 400, '40e: 已开工阶段不得将历史起点推迟到未来');
+    assert.ok(String(sim40eBad.data.error).includes('硬约束⑤'));
+    const sim40eOk = await req(
+      '/api/master-plan/simulate',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          params: { startWeek: '2026-W50', horizon: 8, projectId: p40e.data.id },
+          items: [{ projectId: p40e.data.id, stageId: st40e1.id, newStartDate: pastDt, newEndDate: futMoveEnd }],
+        }),
+      },
+      pmToken
+    );
+    assert.equal(sim40eOk.status, 200, `40e: 保留起点 ${pastDt} 仅延后结束日应允许（today=${todayStr40e}）`);
+
+    // 40f (P0-6): 同周微调(周三->周一)不误移 manual_weekly_overrides；阶段绑定无独立日期需求共享阶段手工周覆盖
+    const p40f = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'V263审查40f同周微调与阶段绑定覆盖',
+          customerBusiness: '汽车电子装配',
+          projectCategory: '技术研发类',
+          templateCategory: '自定义',
+          planStartDate: '2029-10-01',
+          planD3Date: '2029-12-31',
+          leadEngineerId: eng40bId,
+          demands: [],
+        }),
+      },
+      pmToken
+    );
+    const p40fDet = await req(`/api/projects/${p40f.data.id}`, {}, pmToken);
+    const st40f1 = p40fDet.data.stages[0];
+    // 新增绑定阶段1的需求(60h)，无独立日期
+    await req(`/api/projects/${p40f.data.id}/demands`, { method: 'POST', body: JSON.stringify({ stageName: '需求调研与方案设计', jobRole: '软件', expLevel: '工程师', demandHeadcount: 1, demandHours: 60 }) }, pmToken);
+    // 2029-10-03 为周三 (2029-W40)，先设排期并写入 2029-W40=40h
+    const set40f = await req(
+      `/api/projects/${p40f.data.id}/stages/${st40f1.id}/schedule`,
+      { method: 'PATCH', body: JSON.stringify({ planStartDate: '2029-10-03', planEndDate: '2029-10-12', distributionCurve: '均布', manualWeeklyOverrides: { '2029-W40': 40 } }) },
+      pmToken
+    );
+    assert.equal(set40f.status, 200, '40f: 绑定阶段需求且无独立日期时应允许写入阶段手工周覆盖');
+    // 同周微调开始日周三 -> 周一 (2029-10-01, 仍为 2029-W40)
+    const shiftSameWk = await req(
+      `/api/projects/${p40f.data.id}/stages/${st40f1.id}/schedule`,
+      { method: 'PATCH', body: JSON.stringify({ planStartDate: '2029-10-01', planEndDate: '2029-10-12', distributionCurve: '均布' }) },
+      pmToken
+    );
+    assert.equal(shiftSameWk.status, 200);
+    const st40fAfter = db.prepare(`SELECT manual_weekly_overrides FROM project_stages WHERE id = ?`).get(st40f1.id) as { manual_weekly_overrides: string };
+    assert.equal(JSON.parse(st40fAfter.manual_weekly_overrides)['2029-W40'], 40, '40f: 同 ISO 周内微调开始日不得将覆盖移至上一周');
+    const mp40f = await req(`/api/master-plan/demand-by-week?granularity=week&startWeek=2029-W40&horizon=2&projectId=${p40f.data.id}`, {}, pmToken);
+    assert.equal(mp40f.data.buckets[0].demandHours, 40, '40f: 阶段绑定需求应生效 2029-W40=40h 手工周覆盖');
+
+    // 40g (P1-1 & P1-2): 待派闲置 176h 不误报考勤漏报；停用工程师从概览人数/模板排除
+    const eng40g = await req('/api/engineers', { method: 'POST', body: JSON.stringify({ name: '40g待派闲置与停用测试工', jobRole: '机械', expLevel: '工程师', resourceType: 'FLOAT', standardRate: 300, hireDate: '2026-01-01' }) }, adminToken);
+    const eng40gId = eng40g.data.id;
+    await req('/api/attendance-snapshots/import-csv', { method: 'POST', body: JSON.stringify({ selectedMonth: '2029-09', csvText: `工程师编号,姓名,考勤月份,应出勤工时,实际出勤工时,请假工时,导入来源\n${eng40g.data.engineer_code},40g待派闲置与停用测试工,2029-09,176,176,0,人事考勤系统` }) }, hrToken);
+    for (let day = 1; day <= 22; day++) {
+      const dd = `2029-09-${String(day).padStart(2, '0')}`;
+      const tsIdle = await req('/api/timesheets', { method: 'POST', body: JSON.stringify({ engineerId: eng40gId, reportCycleType: '每日报工', workDate: dd, workCategory: '待派闲置', hours: 8, workContent: '40g待派闲置' }) }, adminToken);
+      if (tsIdle.data?.status === '待审') {
+        await req(`/api/timesheets/${tsIdle.data.id}/review`, { method: 'POST', body: JSON.stringify({ decision: '通过' }) }, adminToken);
+      }
+    }
+    const anom40g = await req('/api/reports/anomalies?monthCode=2029-09', {}, hrToken);
+    const falseMissing = (anom40g.data.underReportedEngineers || []).find((r: any) => Number(r.engineer_id) === eng40gId);
+    assert.equal(falseMissing, undefined, '40g: 如实报满 176h 待派闲置不得误报为考勤漏报');
+    const ovBeforeDeact = await req('/api/dashboard/overview', {}, adminToken);
+    db.prepare(`UPDATE engineers SET is_active = 0 WHERE id = ?`).run(eng40gId);
+    const ovAfterDeact = await req('/api/dashboard/overview', {}, adminToken);
+    assert.equal(ovAfterDeact.data.stats.engCount, ovBeforeDeact.data.stats.engCount - 1, '40g: 停用工程师后运营总览总人数应减少');
+    const attTplRes = await fetch(`${baseUrl}/api/attendance-snapshots/template.csv`, { headers: { Authorization: `Bearer ${hrToken}` } });
+    const attTplText = await attTplRes.text();
+    assert.ok(!attTplText.includes(eng40g.data.engineer_code), '40g: 考勤模板导出不得包含已停用工程师');
+
+    // 40h (P1-3): GET /api/dispatches planned_cost 按标准单价计算且工程师晋升后历史派工成本不漂移
+    const eng40bRateRow = db.prepare(`SELECT standard_rate FROM engineers WHERE id = ?`).get(eng40bId) as { standard_rate: number };
+    const disp40hList = await req(`/api/dispatches?weekCode=2029-W25&projectId=${p40bB.data.id}`, {}, adminToken);
+    const disp40hRow = disp40hList.data.dispatches.find((d: any) => Number(d.id) === Number(d40bB.data.id));
+    assert.equal(disp40hRow.planned_cost, Number((16 * (Number(eng40bRateRow.standard_rate) / 0.8)).toFixed(2)), '40h: GET /api/dispatches 计划成本应除以目标利用率');
+    await req(`/api/engineers/${eng40bId}`, { method: 'PUT', body: JSON.stringify({ expLevel: '资深工程师' }) }, adminToken);
+    const disp40hAfterProm = await req(`/api/dispatches?weekCode=2029-W25&projectId=${p40bB.data.id}`, {}, adminToken);
+    const disp40hRow2 = disp40hAfterProm.data.dispatches.find((d: any) => Number(d.id) === Number(d40bB.data.id));
+    assert.equal(disp40hRow2.planned_cost, disp40hRow.planned_cost, '40h: 工程师晋升后历史派工单快照成本不得漂移');
+
+    // 40i (P1-4): 工程师端 /engineers 与 /dossier 剥离 DCN 成本；PM 端他人项目派工单脱敏 unit_rate/planned_cost
+    const engDossierSelf = await req('/api/engineers/5/dossier', {}, engToken);
+    assert.equal(engDossierSelf.data.engineer.dcnTotalCost, undefined, '40i: 工程师履历必须脱敏 dcnTotalCost');
+    for (const qr of engDossierSelf.data.qualityRecords || []) {
+      assert.equal(qr.dcn_material_cost, undefined, '40i: 工程师履历质量记录必须脱敏 dcn_material_cost');
+      assert.equal(qr.dcn_labor_cost, undefined, '40i: 工程师履历质量记录必须脱敏 dcn_labor_cost');
+    }
+    const p40iAdmin = await req('/api/projects', { method: 'POST', body: JSON.stringify({ name: 'V263审查40i他PM项目', customerBusiness: '汽车电子装配', projectCategory: '技术研发类', templateCategory: '自定义', planStartDate: '2029-06-01', planD3Date: '2029-09-30', leadEngineerId: 5, pmUserId: 1, demands: [{ jobRole: '机械', expLevel: '工程师', demandHeadcount: 1, demandHours: 40 }] }) }, adminToken);
+    await req('/api/dispatches', { method: 'POST', body: JSON.stringify({ weekCode: '2029-W26', projectId: p40iAdmin.data.id, stageName: '需求调研与方案设计', engineerId: 5, jobRole: '机械', dispatchHours: 8, dispatchDates: ['2029-06-25'] }) }, adminToken);
+    const pmOtherDisp = await req(`/api/dispatches?weekCode=2029-W26&projectId=${p40iAdmin.data.id}`, {}, pmToken);
+    assert.equal(pmOtherDisp.data.dispatches[0].unit_rate, undefined, '40i: PM 不可见他人项目派工单 unit_rate');
+    assert.equal(pmOtherDisp.data.dispatches[0].planned_cost, undefined, '40i: PM 不可见他人项目派工单 planned_cost');
+
+    // 40j (P1-5): 跨职级月度减员不导致 avgUtil 奇点暴涨；PATCH /future-supply/:id 新入职人数联动工时
+    const fsNewHire = await req('/api/future-supply', { method: 'POST', body: JSON.stringify({ scopeType: 'week_person', periodKey: '2029-W45', changeType: '新入职', personName: '40j待入职高工', jobRole: '软件', expLevel: '工程师', deltaHeadcount: 1, deltaBaseHours: 40 }) }, hrToken);
+    assert.equal(fsNewHire.status, 201);
+    const fsZeroBad = await req(`/api/future-supply/${fsNewHire.data.id}`, { method: 'PATCH', body: JSON.stringify({ deltaHeadcount: 0 }) }, hrToken);
+    assert.equal(fsZeroBad.status, 400, '40j: 新入职人数不可改为 0');
+    assert.equal((await req(`/api/future-supply/${fsNewHire.data.id}`, { method: 'PATCH', body: JSON.stringify({ deltaHeadcount: 2 }) }, hrToken)).status, 200);
+    const fsRow = db.prepare(`SELECT delta_base_hours FROM future_supply_adjustments WHERE id = ?`).get(fsNewHire.data.id) as { delta_base_hours: number };
+    assert.equal(fsRow.delta_base_hours, 80, '40j: 修改新入职人数为 2 须联动基准工时为 80h');
+    await req('/api/future-supply', { method: 'POST', body: JSON.stringify({ scopeType: 'month_role', periodKey: '2029-10', changeType: '减员', jobRole: '机械', expLevel: '助理工程师', deltaHeadcount: 3 }) }, hrToken);
+    const mp40j = await req(`/api/master-plan/demand-by-week?granularity=week&startWeek=2029-W40&horizon=2&projectId=${p40f.data.id}`, {}, pmToken);
+    assert.ok(mp40j.data.buckets[0].demandHeadcount < 10, `40j: 跨职级月度减员不得引起折算人头奇点虚高（实际 ${mp40j.data.buckets[0].demandHeadcount}）`);
+
+    // 40k (P1-7 & P1-8): 账号改名同步 pm_name 与 engineers.name；AI LLM 拦截内网 SSRF 地址；DELETE /templates/:id 写审计日志
+    const u40k = await req('/api/users', { method: 'POST', body: JSON.stringify({ username: 'u40k_pm', password: 'Erp@2026', displayName: '40k原名', role: 'pm', engineerId: eng40bId }) }, adminToken);
+    assert.equal(u40k.status, 201);
+    const p40kProj = await req('/api/projects', { method: 'POST', body: JSON.stringify({ name: 'V263审查40k改名同步项目', customerBusiness: '汽车电子装配', projectCategory: '技术研发类', templateCategory: '自定义', planStartDate: '2029-06-01', planD3Date: '2029-09-30', leadEngineerId: eng40bId, pmUserId: u40k.data.id, demands: [{ jobRole: '机械', expLevel: '工程师', demandHeadcount: 1, demandHours: 40 }] }) }, adminToken);
+    assert.equal((await req(`/api/users/${u40k.data.id}`, { method: 'PATCH', body: JSON.stringify({ displayName: '40k新名' }) }, adminToken)).status, 200);
+    const p40kAfter = db.prepare(`SELECT pm_name FROM projects WHERE id = ?`).get(p40kProj.data.id) as { pm_name: string };
+    const e40kAfter = db.prepare(`SELECT name FROM engineers WHERE id = ?`).get(eng40bId) as { name: string };
+    assert.equal(p40kAfter.pm_name, '40k新名', '40k: 修改用户 displayName 应同步更新 projects.pm_name');
+    assert.equal(e40kAfter.name, '40k新名', '40k: 修改绑定用户 displayName 应同步更新 engineers.name');
+    const ssrfRes = await req('/api/ai-llm/config', { method: 'PUT', body: JSON.stringify({ enabled: true, apiBaseUrl: 'http://169.254.169.254/latest/meta-data', modelName: 'gpt-4o' }) }, adminToken);
+    assert.equal(ssrfRes.status, 400, '40k: AI LLM 配置必须拦截内网/元数据 SSRF 地址');
+    const tpl40k = await req('/api/templates', { method: 'POST', body: JSON.stringify({ templateCategory: '自定义', stageName: '全周期', jobRole: '机械', expLevel: '工程师', standardHeadcount: 1, standardHours: 40 }) }, adminToken);
+    assert.equal(tpl40k.status, 201);
+    assert.equal((await req(`/api/templates/${tpl40k.data.id}`, { method: 'DELETE' }, adminToken)).status, 200);
+    const tplDelLog = db.prepare(`SELECT action FROM audit_logs WHERE target_code = ?`).get(`TPL-${tpl40k.data.id}`) as { action: string } | undefined;
+    assert.equal(tplDelLog?.action, '删除岗位模板明细', '40k: 删除模板明细须写入审计日志');
+
+    // ==================== Test 41: 工程师实时状态联动筛选 + 自定义阶段模板分类 ====================
+    // 41a. 工程师实时状态联动与筛选
+    const eng41 = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '实时状态测试41',
+          jobRole: '机械',
+          expLevel: '工程师',
+          resourceType: 'FLOAT',
+          hireDate: '2026-01-01',
+          status: '在岗',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(eng41.status, 201, '41a: 创建工程师应成功');
+    const eng41Id = Number(eng41.data.id);
+
+    const idleList41 = await req('/api/engineers?status=' + encodeURIComponent('待派中'), {}, adminToken);
+    assert.equal(idleList41.status, 200);
+    const eng41Idle = (idleList41.data.engineers || []).find((e: any) => Number(e.id) === eng41Id);
+    assert.ok(eng41Idle, '41a: 无在组项目/本周派工的在岗工程师应出现在 ?status=待派中');
+    assert.equal(eng41Idle.attendanceStatus, '在岗');
+    assert.equal(eng41Idle.occupancyStatus, '待派中');
+
+    const p41Occ = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '实时状态占用测试项目41',
+          customerBusiness: '新能源锂电产线',
+          projectCategory: '技术研发类',
+          templateCategory: '自定义',
+          planStartDate: '2029-07-01',
+          planD3Date: '2029-09-30',
+          leadEngineerId: eng41Id,
+          demands: [{ jobRole: '机械', expLevel: '工程师', demandHeadcount: 1, demandHours: 40 }],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(p41Occ.status, 201, '41a: 创建项目并设为主责进组应成功');
+
+    const occList41 = await req('/api/engineers?status=' + encodeURIComponent('项目占用中'), {}, adminToken);
+    const eng41Occ = (occList41.data.engineers || []).find((e: any) => Number(e.id) === eng41Id);
+    assert.ok(eng41Occ, '41a: 进组后应自动联动出现在 ?status=项目占用中');
+    assert.equal(eng41Occ.occupancyStatus, '项目占用中');
+
+    const idleListAfter41 = await req('/api/engineers?status=' + encodeURIComponent('待派中'), {}, adminToken);
+    assert.ok(
+      !(idleListAfter41.data.engineers || []).some((e: any) => Number(e.id) === eng41Id),
+      '41a: 进组后不应再出现在 ?status=待派中'
+    );
+
+    const onDutyList41 = await req('/api/engineers?status=' + encodeURIComponent('在岗'), {}, adminToken);
+    assert.ok(
+      (onDutyList41.data.engineers || []).some((e: any) => Number(e.id) === eng41Id),
+      '41a: 项目占用中但在岗的工程师仍应出现在 ?status=在岗'
+    );
+
+    // 标记为出差：仍保留出差出勤筛选且不混入待派中
+    await req(
+      `/api/engineers/${eng41Id}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          name: '实时状态测试41',
+          jobRole: '机械',
+          expLevel: '工程师',
+          resourceType: 'FLOAT',
+          standardRate: eng41Idle.standard_rate,
+          hireDate: '2026-01-01',
+          status: '出差',
+        }),
+      },
+      adminToken
+    );
+    const tripList41 = await req('/api/engineers?status=' + encodeURIComponent('出差'), {}, adminToken);
+    assert.ok(
+      (tripList41.data.engineers || []).some((e: any) => Number(e.id) === eng41Id),
+      '41a: 标记出差后应出现在 ?status=出差'
+    );
+
+    // 41b. 自定义默认阶段模板分类 CRUD、立项引用、重命名级联与删除保护
+    const stCreate41 = await req(
+      '/api/stage-templates/categories',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '产线改造类41',
+          stages: ['现场勘测', '方案冻结', '现场改造', '试产验收'],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(stCreate41.status, 201, '41b: 新增自定义阶段模板分类应成功');
+
+    const stGet41 = await req('/api/stage-templates', {}, adminToken);
+    assert.equal(stGet41.status, 200);
+    assert.ok(
+      (stGet41.data.categories || []).some((c: any) => c.name === '产线改造类41' && c.stageCount === 4 && !c.isBuiltin),
+      '41b: GET /stage-templates 应返回自定义分类与阶段数'
+    );
+
+    const tplSetCustom41 = await req(
+      '/api/template-sets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '改造模板集41',
+          defaultProjectCategory: '产线改造类41',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(tplSetCustom41.status, 201, '41b: 岗位模板集应允许绑定自定义阶段模板分类');
+
+    const projCustom41 = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '自定义阶段分类立项41',
+          customerBusiness: '新能源锂电产线',
+          projectCategory: '产线改造类41',
+          templateCategory: '自定义',
+          planStartDate: '2029-08-01',
+          planD3Date: '2029-10-15',
+          leadEngineerId: 5,
+          demands: [{ jobRole: '机械', expLevel: '工程师', demandHeadcount: 1, demandHours: 40 }],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(projCustom41.status, 201, '41b: 使用自定义阶段模板分类立项应成功');
+    const projCustom41Detail = await req(`/api/projects/${projCustom41.data.id}`, {}, adminToken);
+    assert.deepEqual(
+      (projCustom41Detail.data.stages || []).map((s: any) => s.stage_name),
+      ['现场勘测', '方案冻结', '现场改造', '试产验收'],
+      '41b: 立项阶段应完整继承自定义分类阶段链路'
+    );
+
+    const delBlocked41 = await req('/api/stage-templates/' + encodeURIComponent('产线改造类41'), { method: 'DELETE' }, adminToken);
+    assert.equal(delBlocked41.status, 400, '41b: 有项目引用的自定义阶段分类不可删除');
+
+    const rename41 = await req(
+      '/api/stage-templates/' + encodeURIComponent('产线改造类41') + '/rename',
+      { method: 'PATCH', body: JSON.stringify({ newName: '产线升级类41' }) },
+      adminToken
+    );
+    assert.equal(rename41.status, 200, '41b: 重命名自定义阶段模板分类应成功');
+    const projCustom41After = await req(`/api/projects/${projCustom41.data.id}`, {}, adminToken);
+    assert.equal(projCustom41After.data.project.project_category, '产线升级类41', '41b: 重命名应级联同步至关联项目');
+
+    const stTemp41 = await req(
+      '/api/stage-templates/categories',
+      { method: 'POST', body: JSON.stringify({ name: '待删临时分类41', copyFrom: '技术研发类' }) },
+      adminToken
+    );
+    assert.equal(stTemp41.status, 201);
+    const stDel41 = await req('/api/stage-templates/' + encodeURIComponent('待删临时分类41'), { method: 'DELETE' }, adminToken);
+    assert.equal(stDel41.status, 200, '41b: 无引用的自定义阶段模板分类应可删除');
+    const stBuiltinDel41 = await req('/api/stage-templates/' + encodeURIComponent('技术研发类'), { method: 'DELETE' }, adminToken);
+    assert.equal(stBuiltinDel41.status, 400, '41b: 系统内置分类不可删除');
+    console.log('✅ Test 41 (工程师实时状态联动筛选 + 自定义默认阶段模板分类) 验证通过');
+
+    // ==================== Test 42: 企微组织架构树缓存、权限隔离与选人元数据 ====================
+    db.prepare(
+      `INSERT OR REPLACE INTO wecom_departments (id, name, parent_id, sort_order, updated_at)
+       VALUES (100, '研发中心42', 0, 100, datetime('now', 'localtime')),
+              (1001, '机械设计一组42', 100, 90, datetime('now', 'localtime'))`
+    ).run();
+    const eng42User = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '企微树选人42',
+          jobRole: '机械',
+          expLevel: '工程师',
+          resourceType: 'FLOAT',
+          hireDate: '2026-01-01',
+          createAccount: true,
+          accountUsername: 'eng_tree_42',
+          accountPassword: 'Password123',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(eng42User.status, 201);
+    const eng42Id = Number(eng42User.data.id);
+    db.prepare(
+      `UPDATE users SET wecom_userid = 'wx_tree_42', wecom_dept_ids = '[1001]' WHERE engineer_id = ?`
+    ).run(eng42Id);
+
+    const orgPm = await req('/api/wecom/org-tree', {}, pmToken);
+    assert.equal(orgPm.status, 200, '42: PM 应可获取企微组织架构树');
+    assert.ok(
+      (orgPm.data.departments || []).some((d: any) => Number(d.id) === 1001 && d.name === '机械设计一组42'),
+      '42: 组织架构树应包含缓存的企微部门'
+    );
+    assert.deepEqual(
+      orgPm.data.engineerDeptMap?.[eng42Id],
+      [1001],
+      '42: engineerDeptMap 应准确映射工程师所属企微部门'
+    );
+    assert.equal((await req('/api/wecom/org-tree', {}, dispToken)).status, 200, '42: 调度岗应可获取企微组织架构树');
+    assert.equal((await req('/api/wecom/org-tree', {}, hrToken)).status, 200, '42: HR 应可获取企微组织架构树');
+    assert.equal((await req('/api/wecom/org-tree', {}, engToken)).status, 403, '42: 工程师不可直接拉取企微组织架构树');
+
+    const engList42 = await req('/api/engineers', {}, pmToken);
+    const eng42Item = (engList42.data.engineers || []).find((e: any) => Number(e.id) === eng42Id);
+    assert.equal(eng42Item?.wecom_userid, 'wx_tree_42', '42: 工程师列表应携带企微账号供搜索');
+    assert.deepEqual(eng42Item?.wecom_dept_ids, [1001], '42: 工程师列表应携带企微部门ID数组');
+    console.log('✅ Test 42 (企微组织架构树缓存、权限隔离与选人元数据) 验证通过');
+
+    // ==================== Test 43: 全节点阶段考核（方案 A）与逾期节点预警 ====================
+    const eng43A = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '节点准时测试43A',
+          jobRole: '机械',
+          expLevel: '工程师',
+          resourceType: 'FLOAT',
+          hireDate: '2026-01-01',
+        }),
+      },
+      adminToken
+    );
+    const eng43B = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '节点逾期测试43B',
+          jobRole: '电气',
+          expLevel: '工程师',
+          resourceType: 'FLOAT',
+          hireDate: '2026-01-01',
+        }),
+      },
+      adminToken
+    );
+    const eng43AId = Number(eng43A.data.id);
+    const eng43BId = Number(eng43B.data.id);
+
+    const p43 = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '全节点考核测试项目43',
+          customerBusiness: '新能源锂电产线',
+          projectCategory: '技术研发类',
+          templateCategory: '自定义',
+          planStartDate: '2029-11-01',
+          planD3Date: '2029-12-30',
+          leadEngineerId: eng43AId,
+          demands: [
+            { jobRole: '机械', expLevel: '工程师', demandHeadcount: 1, demandHours: 40 },
+            { jobRole: '电气', expLevel: '工程师', demandHeadcount: 1, demandHours: 40 },
+          ],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(p43.status, 201);
+    const p43Id = Number(p43.data.id);
+    await req(
+      `/api/projects/${p43Id}/members`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: eng43BId,
+          memberRole: '核心成员',
+          assignedJobRole: '电气',
+          changeReason: 'Test 43 入组',
+        }),
+      },
+      adminToken
+    );
+    const p43Detail = await req(`/api/projects/${p43Id}`, {}, adminToken);
+    const st43_1 = p43Detail.data.stages[0];
+    const st43_2 = p43Detail.data.stages[1];
+    const st43_3 = p43Detail.data.stages[2];
+
+    // 阶段1：eng43A 参与，plan_end_date = 2029-11-20，实际完成 2029-11-18（准时）
+    // 阶段2：eng43B 参与，plan_end_date = 2029-11-25，实际完成 2029-11-28（逾期）
+    // 阶段3：进行中且 plan_end_date = 2020-01-10（触发异常清单阶段逾期预警）
+    db.prepare(`UPDATE project_stages SET plan_start_date = '2029-11-01', plan_end_date = '2029-11-20', stage_status = '已完成', completed_at = '2029-11-18' WHERE id = ?`).run(st43_1.id);
+    db.prepare(`UPDATE project_stages SET plan_start_date = '2029-11-21', plan_end_date = '2029-11-25', stage_status = '已完成', completed_at = '2029-11-28' WHERE id = ?`).run(st43_2.id);
+    db.prepare(`UPDATE project_stages SET plan_start_date = '2020-01-01', plan_end_date = '2020-01-10', stage_status = '进行中' WHERE id = ?`).run(st43_3.id);
+
+    db.prepare(
+      `INSERT INTO dispatches (dispatch_code, week_code, project_id, stage_name, engineer_id, job_role, headcount, exp_level, dispatch_hours, dispatch_type, date_type, dispatch_dates, plan_start_date, due_date, report_cycle, dispatch_status, unit_rate)
+       VALUES ('DSP-43-A', '2029-W46', ?, ?, ?, '机械', 1, '工程师', 16, '周计划', '工作日', '[]', '2029-11-12', '2029-11-16', '每日报工', '已完成', 437.5)`
+    ).run(p43Id, st43_1.stage_name, eng43AId);
+    db.prepare(
+      `INSERT INTO dispatches (dispatch_code, week_code, project_id, stage_name, engineer_id, job_role, headcount, exp_level, dispatch_hours, dispatch_type, date_type, dispatch_dates, plan_start_date, due_date, report_cycle, dispatch_status, unit_rate)
+       VALUES ('DSP-43-B', '2029-W47', ?, ?, ?, '电气', 1, '工程师', 16, '周计划', '工作日', '[]', '2029-11-19', '2029-11-23', '每日报工', '已完成', 437.5)`
+    ).run(p43Id, st43_2.stage_name, eng43BId);
+
+    const engs43 = await req('/api/engineers', {}, adminToken);
+    const e43A = (engs43.data.engineers || []).find((e: any) => Number(e.id) === eng43AId);
+    const e43B = (engs43.data.engineers || []).find((e: any) => Number(e.id) === eng43BId);
+    assert.equal(e43A?.stageNodeOnTimeCount, 1, '43: eng43A 应回写 1 个准时阶段节点');
+    assert.equal(e43A?.stageNodeOverdueCount, 0);
+    assert.equal(e43A?.stageNodeOnTimeRate, 1);
+    assert.equal(e43B?.stageNodeOnTimeCount, 0, '43: eng43B 应精准归属第 2 阶段逾期，不混入第 1 阶段');
+    assert.equal(e43B?.stageNodeOverdueCount, 1);
+    assert.equal(e43B?.stageNodeOnTimeRate, 0);
+
+    const anom43 = await req('/api/reports/anomalies?monthCode=2029-11', {}, adminToken);
+    assert.equal(anom43.status, 200);
+    assert.ok(
+      (anom43.data.overdueStages || []).some((x: any) => x.project_name === '全节点考核测试项目43' && x.stage_name === st43_3.stage_name),
+      '43: 进行中且已过 plan_end_date 的阶段应出现在 overdueStages 预警中'
+    );
+
+    const imp43 = await req(
+      '/api/attendance-snapshots/import-csv',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          monthCode: '2029-11',
+          csvText: `工程师编号,姓名,月份,应出勤工时,实际出勤工时,请假工时\n${e43A.engineer_code},${e43A.name},2029-11,168,168,0\n${e43B.engineer_code},${e43B.name},2029-11,168,168,0`,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(imp43.status, 200);
+    const calc43 = await req('/api/settlements/calculate', { method: 'POST', body: JSON.stringify({ monthCode: '2029-11' }) }, adminToken);
+    assert.equal(calc43.status, 200);
+    const stl43 = await req('/api/settlements?monthCode=2029-11', {}, adminToken);
+    const s43A = (stl43.data.settlements || []).find((s: any) => Number(s.engineer_id) === eng43AId);
+    const s43B = (stl43.data.settlements || []).find((s: any) => Number(s.engineer_id) === eng43BId);
+    assert.equal(s43A?.stage_node_on_time_count, 1, '43: 月结应记录 eng43A 阶段节点准时数 = 1');
+    assert.equal(s43A?.stage_node_overdue_count, 0);
+    assert.equal(s43B?.stage_node_on_time_count, 0);
+    assert.equal(s43B?.stage_node_overdue_count, 1, '43: 月结应记录 eng43B 阶段节点逾期数 = 1');
+    console.log('✅ Test 43 (全节点阶段考核方案 A 与逾期节点预警) 验证通过');
+
+    // ==================== Test 44: 主计划串联排期（禁止并行重叠）校验 ====================
+    const p44 = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '串联阶段校验项目44',
+          customerBusiness: '新能源锂电产线',
+          projectCategory: '技术研发类',
+          templateCategory: '自定义',
+          planStartDate: '2029-09-03',
+          planD3Date: '2029-11-30',
+          leadEngineerId: 5,
+          demands: [{ jobRole: '机械', expLevel: '工程师', demandHeadcount: 1, demandHours: 80 }],
+          stageAllocations: [
+            { stageName: '需求调研与方案设计', plannedHours: 40, plannedCost: 17500 },
+            { stageName: '项目立项与审批', plannedHours: 40, plannedCost: 17500 },
+            { stageName: '方案验证', plannedHours: 0, plannedCost: 0 },
+            { stageName: '样机设计与交付', plannedHours: 0, plannedCost: 0 },
+            { stageName: '样机验证', plannedHours: 0, plannedCost: 0 },
+            { stageName: '项目归档', plannedHours: 0, plannedCost: 0 },
+          ],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(p44.status, 201);
+    const p44Id = Number(p44.data.id);
+    const p44Detail = await req(`/api/projects/${p44Id}`, {}, adminToken);
+    const st44_1 = p44Detail.data.stages[0];
+    const st44_2 = p44Detail.data.stages[1];
+    await req(
+      `/api/projects/${p44Id}/stages/${st44_1.id}/schedule`,
+      { method: 'PATCH', body: JSON.stringify({ planStartDate: '2029-09-03', planEndDate: '2029-09-07', distributionCurve: '均布' }) },
+      adminToken
+    );
+    await req(
+      `/api/projects/${p44Id}/stages/${st44_2.id}/schedule`,
+      { method: 'PATCH', body: JSON.stringify({ planStartDate: '2029-09-10', planEndDate: '2029-09-14', distributionCurve: '均布' }) },
+      adminToken
+    );
+
+    // 阶段1后移1周与阶段2完全重叠（并行） -> 必须被拦截
+    const simOverlap44 = await req(
+      '/api/master-plan/simulate',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          params: { startWeek: '2029-W36', horizon: 6 },
+          items: [
+            { projectId: p44Id, stageId: st44_1.id, newStartDate: '2029-09-10', newEndDate: '2029-09-14', deltaWeeks: 1 },
+          ],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(simOverlap44.status, 400, '44: 串联阶段不可并行重叠');
+    assert.ok(String(simOverlap44.data.error).includes('串联执行，不可并行重叠'));
+
+    // 串联顺推（阶段1与阶段2同时顺推1周，保持不重叠） -> 应通过
+    const simSerial44 = await req(
+      '/api/master-plan/simulate',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          params: { startWeek: '2029-W36', horizon: 6 },
+          items: [
+            { projectId: p44Id, stageId: st44_1.id, newStartDate: '2029-09-10', newEndDate: '2029-09-14', deltaWeeks: 1 },
+            { projectId: p44Id, stageId: st44_2.id, newStartDate: '2029-09-17', newEndDate: '2029-09-21', deltaWeeks: 1 },
+          ],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(simSerial44.status, 200, '44: 串联顺推不重叠应模拟通过');
+    assert.equal(simSerial44.data.valid, true);
+    console.log('✅ Test 44 (主计划串联排期禁止并行重叠校验) 验证通过');
+
+    // ==================== Test 45: 企微深度绑定（工号=账号、默认密码123456、部门自动同步） ====================
+    const wxApply45 = await req(
+      '/api/wecom/sync/apply',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          imports: [
+            {
+              userid: 'wx_emp_809001',
+              empNo: '809001',
+              name: '企微工号测试45',
+              role: 'engineer',
+              createEngineer: true,
+              jobRole: '机械',
+              expLevel: '工程师',
+              resourceType: 'FLOAT',
+              deptIds: [1001],
+              department: '测试部门 / 机械设计一组42',
+            },
+          ],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(wxApply45.status, 200, '45: 企微导入应成功');
+    assert.equal(wxApply45.data.importedCount, 1);
+    const login45_1 = await req('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username: '809001', password: '123456' }),
+    });
+    assert.equal(login45_1.status, 200, '45: 企微导入工程师应支持用工号 809001 + 默认密码 123456 登录');
+    const u45_1 = db
+      .prepare(`SELECT u.wecom_dept_ids, e.engineer_code FROM users u JOIN engineers e ON e.id = u.engineer_id WHERE u.username = '809001'`)
+      .get() as { wecom_dept_ids: string; engineer_code: string } | undefined;
+    assert.equal(u45_1?.engineer_code, '809001', '45: 企微导入工程师档案编号应等于工号 809001');
+    assert.equal(u45_1?.wecom_dept_ids, '[1001]', '45: 企微部门ID应同步写入');
+
+    const engManual45 = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerCode: '809002',
+          name: '手动工号测试45',
+          jobRole: '电气',
+          expLevel: '工程师',
+          resourceType: 'FLOAT',
+          createAccount: true,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(engManual45.status, 201);
+    assert.equal(engManual45.data.accountUsername, '809002');
+    const login45_2 = await req('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username: '809002', password: '123456' }),
+    });
+    assert.equal(login45_2.status, 200, '45: 手动建档同步开号应支持工号 809002 + 默认密码 123456 登录');
+
+    const csv45 = [
+      '工号*,姓名*,主岗位*,经验等级*,资源类型(CORE/FLOAT)*,归属业务线,越界阈值,个人标准单价,技能标签,当前状态,入职日期,联系信息,备注',
+      '809003,CSV工号测试45,软件,工程师,FLOAT,,0.3,350,上位机,在岗,2026-01-10,13900008093,CSV工号测试',
+    ].join('\n');
+    const csvRes45 = await req(
+      '/api/engineers/import-csv',
+      { method: 'POST', body: JSON.stringify({ csvText: csv45, autoCreateAccount: true }) },
+      adminToken
+    );
+    assert.equal(csvRes45.status, 200);
+    assert.equal(csvRes45.data.inserted, 1);
+    const login45_3 = await req('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username: '809003', password: '123456' }),
+    });
+    assert.equal(login45_3.status, 200, '45: CSV 导入应支持工号 809003 + 默认密码 123456 登录');
+
+    const usr45 = await req(
+      '/api/users',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          username: '809004',
+          password: '',
+          displayName: 'PM工号测试45',
+          role: 'pm',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(usr45.status, 201);
+    const login45_4 = await req('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username: '809004', password: '123456' }),
+    });
+    assert.equal(login45_4.status, 200, '45: 新建账号留空密码应默认 123456 登录');
+    console.log('✅ Test 45 (企微深度绑定：工号=账号、默认密码123456、部门自动同步) 验证通过');
+
+    // ==================== Test 46: 安全物理删除工程师与账号（有业务数据拦截 / 无数据放行） ====================
+    // 1. 非 admin 不可物理删除
+    assert.equal(
+      (await req('/api/engineers/1', { method: 'DELETE' }, pmToken)).status,
+      403,
+      '46: PM 不可物理删除工程师'
+    );
+    assert.equal(
+      (await req('/api/engineers/1', { method: 'DELETE' }, hrToken)).status,
+      403,
+      '46: HR 不可物理删除工程师'
+    );
+    assert.equal(
+      (await req('/api/users/2', { method: 'DELETE' }, pmToken)).status,
+      403,
+      '46: 非 admin 不可物理删除账号'
+    );
+
+    // 2. 有历史业务数据的工程师必须被拦截
+    const delBusyEng = await req('/api/engineers/1', { method: 'DELETE' }, adminToken);
+    assert.equal(delBusyEng.status, 400, '46: 有历史业务数据的工程师必须禁止物理删除');
+    assert.ok(
+      Array.isArray(delBusyEng.data.blockers) && delBusyEng.data.blockers.length > 0,
+      '46: 拦截响应应包含 blockers 明细'
+    );
+    assert.ok(
+      db.prepare(`SELECT id FROM engineers WHERE id = 1`).get(),
+      '46: 被拦截的工程师档案不得被删除'
+    );
+
+    // 3. 新建干净工程师（带关联账号，无业务数据）应可安全物理删除并同步清理账号
+    const cleanEng46 = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerCode: '809601',
+          name: '误建待删工程师46',
+          jobRole: '机械',
+          expLevel: '工程师',
+          resourceType: 'FLOAT',
+          createAccount: true,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(cleanEng46.status, 201);
+    const cleanEng46Id = Number(cleanEng46.data.id);
+    const delCleanEng = await req(`/api/engineers/${cleanEng46Id}`, { method: 'DELETE' }, adminToken);
+    assert.equal(delCleanEng.status, 200, '46: 无业务数据的工程师应可安全物理删除');
+    assert.equal(
+      db.prepare(`SELECT id FROM engineers WHERE id = ?`).get(cleanEng46Id),
+      undefined,
+      '46: 工程师档案应已被物理删除'
+    );
+    assert.equal(
+      db.prepare(`SELECT id FROM users WHERE username = '809601'`).get(),
+      undefined,
+      '46: 关联工程师登录账号应已同步物理删除'
+    );
+
+    // 4. DELETE /api/users/:id 禁止删自己、禁止删负责项目的PM，放行干净账号
+    const adminRow46 = db.prepare(`SELECT id FROM users WHERE role = 'admin' LIMIT 1`).get() as { id: number };
+    assert.equal(
+      (await req(`/api/users/${adminRow46.id}`, { method: 'DELETE' }, adminToken)).status,
+      400,
+      '46: 不可删除当前登录管理员自己'
+    );
+    const pmOwner46 = db
+      .prepare(`SELECT pm_user_id as id FROM projects WHERE pm_user_id IS NOT NULL LIMIT 1`)
+      .get() as { id: number } | undefined;
+    if (pmOwner46) {
+      assert.equal(
+        (await req(`/api/users/${pmOwner46.id}`, { method: 'DELETE' }, adminToken)).status,
+        400,
+        '46: 担任项目PM的账号不可物理删除'
+      );
+    }
+    const cleanUser46Id = Number(usr45.data.id);
+    const delCleanUser46 = await req(`/api/users/${cleanUser46Id}`, { method: 'DELETE' }, adminToken);
+    assert.equal(delCleanUser46.status, 200, '46: 无项目无业务的干净账号应可安全物理删除');
+    assert.equal(
+      db.prepare(`SELECT id FROM users WHERE id = ?`).get(cleanUser46Id),
+      undefined,
+      '46: 干净账号应已被物理删除'
+    );
+    console.log('✅ Test 46 (安全物理删除工程师与账号：有业务数据拦截 / 无数据放行) 验证通过');
+
+    // ==================== Test 47: 统一按经验等级工价（移除个人自定义单价 & 基准联动同步） ====================
+    const tplRes47 = await fetch(`${baseUrl}/api/engineers/import-template`, {
+      headers: { Authorization: `Bearer ${hrToken}` },
+    });
+    assert.equal(tplRes47.status, 200);
+    const tplText47 = await tplRes47.text();
+    const tplHeader47 = tplText47.replace(/^\uFEFF/, '').split(/\r?\n/)[0] || '';
+    assert.ok(!tplHeader47.includes('个人标准单价'), '47: HR 导入模板应已移除个人标准单价列');
+    assert.ok(!tplHeader47.includes('越界阈值'), '47: HR 导入模板应已移除越界阈值列');
+
+    const csv11Col47 = [
+      tplHeader47,
+      '809701,等级单价测试47,软件,高级工程师,FLOAT,,上位机;视觉,在岗,2026-02-01,13900008097,11列模板导入',
+    ].join('\n');
+    const imp12Res47 = await req(
+      '/api/engineers/import-csv',
+      { method: 'POST', body: JSON.stringify({ csvText: csv11Col47, autoCreateAccount: true }) },
+      hrToken
+    );
+    assert.equal(imp12Res47.status, 200);
+    assert.equal(imp12Res47.data.inserted, 1);
+    const eng47Row = db
+      .prepare(`SELECT id, exp_level, standard_rate, core_warning_threshold, skill_tags FROM engineers WHERE engineer_code = '809701'`)
+      .get() as { id: number; exp_level: string; standard_rate: number; core_warning_threshold: number; skill_tags: string };
+    const srBench47 = db
+      .prepare(`SELECT benchmark_rate, target_utilization FROM level_benchmarks WHERE exp_level = '高级工程师'`)
+      .get() as { benchmark_rate: number; target_utilization: number };
+    assert.equal(
+      Number(eng47Row.core_warning_threshold),
+      0.3,
+      '47: 11列模板导入工程师越界阈值应默认 0.3'
+    );
+    assert.equal(
+      Number(eng47Row.standard_rate),
+      Number(srBench47.benchmark_rate),
+      '47: 11列模板导入工程师应自动采用对应经验等级工价'
+    );
+    assert.ok(eng47Row.skill_tags.includes('上位机'), '47: 11列模板第7列起应正确解析技能标签');
+
+    const updBench47 = await req(
+      '/api/benchmarks',
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          items: [
+            {
+              exp_level: '高级工程师',
+              benchmark_rate: 468,
+              target_utilization: srBench47.target_utilization,
+            },
+          ],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(updBench47.status, 200);
+    const eng47Synced = db
+      .prepare(`SELECT standard_rate FROM engineers WHERE id = ?`)
+      .get(eng47Row.id) as { standard_rate: number };
+    assert.equal(Number(eng47Synced.standard_rate), 468, '47: 修改等级工价后应自动同步更新对应等级工程师单价');
+
+    // 还原基准工价
+    await req(
+      '/api/benchmarks',
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          items: [
+            {
+              exp_level: '高级工程师',
+              benchmark_rate: srBench47.benchmark_rate,
+              target_utilization: srBench47.target_utilization,
+            },
+          ],
+        }),
+      },
+      adminToken
+    );
+    console.log('✅ Test 47 (统一按经验等级工价：12列模板导入 + 基准变更自动同步工程师单价) 验证通过');
+
+    // ==================== Test 48: 终审复核 6 项修复（NEW-A/B/C, P0-R2, P1-R1） ====================
+    // 48a (NEW-A): HR 不可通过工程师档案停用管理角色账号；停用工程师立即吊销旧 Token
+    const eng48Adm = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerCode: '809801',
+          name: '管理关联测试48',
+          jobRole: '系统工程师',
+          expLevel: '资深工程师',
+          resourceType: 'FLOAT',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(eng48Adm.status, 201);
+    const eng48AdmId = Number(eng48Adm.data.id);
+    const pmUsr48 = await req(
+      '/api/users',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          username: 'pm_link_48',
+          displayName: 'PM关联48',
+          role: 'pm',
+          engineerId: eng48AdmId,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(pmUsr48.status, 201);
+    const hrDeactPm = await req(
+      `/api/engineers/${eng48AdmId}`,
+      { method: 'PUT', body: JSON.stringify({ isActive: false }) },
+      hrToken
+    );
+    assert.equal(hrDeactPm.status, 403, '48a: HR 不得通过工程师档案停用关联了 PM 角色的账号');
+
+    const eng48Plain = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerCode: '809802',
+          name: '停用吊销测试48',
+          jobRole: '机械',
+          expLevel: '工程师',
+          resourceType: 'FLOAT',
+          createAccount: true,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(eng48Plain.status, 201);
+    const eng48PlainId = Number(eng48Plain.data.id);
+    const login48Plain = await req('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username: '809802', password: '123456' }),
+    });
+    assert.equal(login48Plain.status, 200);
+    const tok48Plain = login48Plain.data.token;
+    const hrDeactPlain = await req(
+      `/api/engineers/${eng48PlainId}`,
+      { method: 'PUT', body: JSON.stringify({ isActive: false }) },
+      hrToken
+    );
+    assert.equal(hrDeactPlain.status, 200, '48a: HR 停用普通工程师档案应成功');
+    const meAfterDeact48 = await req('/api/auth/me', {}, tok48Plain);
+    assert.equal(meAfterDeact48.status, 401, '48a: 停用工程师档案后其旧 Token 必须立即失效');
+
+    // 48b (NEW-B): GET /api/wecom/org-tree?refresh=1 不得在后台静默绑定未绑定的 wecom_userid
+    const usr48Unbound = await req(
+      '/api/users',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          username: '800101',
+          displayName: '未绑定测试48',
+          role: 'pm',
+        }),
+      },
+      adminToken
+    );
+    if (usr48Unbound.status === 201) {
+      db.prepare(`UPDATE users SET wecom_userid = NULL WHERE id = ?`).run(usr48Unbound.data.id);
+      const refreshTree48 = await req('/api/wecom/org-tree?refresh=1', {}, pmToken);
+      assert.equal(refreshTree48.status, 200);
+      const u48AfterTree = db
+        .prepare(`SELECT wecom_userid FROM users WHERE id = ?`)
+        .get(usr48Unbound.data.id) as { wecom_userid: string | null };
+      assert.equal(u48AfterTree.wecom_userid, null, '48b: org-tree?refresh=1 不得静默写入 wecom_userid');
+    }
+
+    // 48c (NEW-C & P1-R1 & P0-R2): 阶段排期串联禁止重叠 + 已到位需求不阻断周覆盖 + 跨周平移覆盖 + 删阶段同步总预算
+    const p48 = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '终审复核项目48',
+          customerBusiness: '新能源锂电产线',
+          projectCategory: '技术研发类',
+          templateCategory: '自定义',
+          isPresales: true,
+          planStartDate: '2030-01-07',
+          planD3Date: '2030-03-29',
+          leadEngineerId: 5,
+          pmUserId: 1,
+          demands: [{ jobRole: '机械', expLevel: '工程师', demandHeadcount: 1, demandHours: 100 }],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(p48.status, 201);
+    const p48Id = Number(p48.data.id);
+    const st48List = (await req(`/api/projects/${p48Id}`, {}, adminToken)).data.stages as any[];
+    assert.ok(st48List.length >= 2);
+    // 模拟售前阶段1已完成（hours_ratio=100），转正后正式阶段2/3（各占比50%）应分摊满 100h
+    db.prepare(`UPDATE project_stages SET stage_status = '已完成', hours_ratio = 100, plan_start_date = '2030-01-07', plan_end_date = '2030-01-31' WHERE id = ?`).run(st48List[0].id);
+    const promote48Res = await req(
+      `/api/projects/${p48Id}/promote`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          templateCategory: '自定义',
+          planD3Date: '2030-03-29',
+          demands: [{ jobRole: '机械', expLevel: '工程师', demandHeadcount: 1, demandHours: 100 }],
+          stageAllocations: [
+            { stageName: '项目立项与审批', hoursRatio: 50, costRatio: 50 },
+            { stageName: '方案验证', hoursRatio: 50, costRatio: 50 },
+          ],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(promote48Res.status, 200, '48c: 售前项目转正应成功');
+    const p48AfterPromote = await req(`/api/projects/${p48Id}`, {}, adminToken);
+    const uncompleted48 = (p48AfterPromote.data.stages as any[]).filter((s) => s.stage_status !== '已完成');
+    const sumPlanned48 = uncompleted48.reduce((s, x) => s + Number(x.planned_hours || 0), 0);
+    assert.equal(sumPlanned48, 100, '48c (P0-R2): 售前已完成阶段不得稀释正式阶段 100h 配比');
+
+    // 设置阶段「项目立项与审批」与「方案验证」排期，测试串联不重叠校验
+    const s48A = uncompleted48[0];
+    const s48B = uncompleted48[1];
+    assert.equal(
+      (
+        await req(
+          `/api/projects/${p48Id}/stages/${s48A.id}/schedule`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify({
+              planStartDate: '2030-02-04',
+              planEndDate: '2030-02-08',
+              distributionCurve: '均布',
+              manualWeeklyOverrides: { '2030-W06': 40 },
+            }),
+          },
+          adminToken
+        )
+      ).status,
+      200
+    );
+    const overlap48 = await req(
+      `/api/projects/${p48Id}/stages/${s48B.id}/schedule`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({
+          planStartDate: '2030-02-08',
+          planEndDate: '2030-02-15',
+          distributionCurve: '均布',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(overlap48.status, 400, '48c (NEW-C): 项目页单阶段排期必须拦截与前置阶段重叠');
+
+    // P1-R1: 阶段需求标为已到位后仍允许提交周覆盖，且传原覆盖并后移1周时自动平移周覆盖 key
+    db.prepare(`UPDATE project_role_demands SET fulfill_status = '已到位' WHERE project_id = ?`).run(p48Id);
+    const shiftOv48 = await req(
+      `/api/projects/${p48Id}/stages/${s48A.id}/schedule`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({
+          planStartDate: '2030-02-11',
+          planEndDate: '2030-02-15',
+          distributionCurve: '均布',
+          manualWeeklyOverrides: { '2030-W06': 40 },
+        }),
+      },
+      adminToken
+    );
+    assert.equal(shiftOv48.status, 200, '48c (P1-R1): 已到位需求不得误阻断周覆盖，且未改覆盖时应自动平移周次');
+    const s48AAfter = db
+      .prepare(`SELECT manual_weekly_overrides FROM project_stages WHERE id = ?`)
+      .get(s48A.id) as { manual_weekly_overrides: string };
+    assert.ok(s48AAfter.manual_weekly_overrides.includes('2030-W07'), '48c (P1-R1): 周覆盖应已自动平移至 2030-W07');
+
+    // P0-R2: 删除空阶段同步更新 projects.budget_hours
+    const addTmpStage48 = await req(
+      `/api/projects/${p48Id}/stages`,
+      { method: 'POST', body: JSON.stringify({ stageName: '待删空阶段48' }) },
+      adminToken
+    );
+    assert.equal(addTmpStage48.status, 201);
+    const tmpStage48Id = Number(addTmpStage48.data.id);
+    db.prepare(`UPDATE project_stages SET planned_hours = 20 WHERE id = ?`).run(tmpStage48Id);
+    db.prepare(`UPDATE projects SET budget_hours = 220 WHERE id = ?`).run(p48Id);
+    await req(`/api/projects/${p48Id}/stages/${tmpStage48Id}`, { method: 'DELETE' }, adminToken);
+    const p48BudgetAfterDel = db
+      .prepare(`SELECT budget_hours FROM projects WHERE id = ?`)
+      .get(p48Id) as { budget_hours: number };
+    assert.equal(Number(p48BudgetAfterDel.budget_hours), 200, '48c (P0-R2): 删除阶段后项目总预算工时应同步重算');
+
+    console.log('✅ Test 48 (终审复核修复：NEW-A/B/C, P0-R2, P1-R1) 验证通过');
+
+    console.log('✅ 全部 48 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
   } finally {
     server.close();
     try {

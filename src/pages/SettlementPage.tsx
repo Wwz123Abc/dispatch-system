@@ -33,7 +33,17 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
     const list = [...settlements];
     if (sortBy === 'profit') return list.sort((a, b) => Number(b.monthly_profit || 0) - Number(a.monthly_profit || 0));
     if (sortBy === 'utilization') return list.sort((a, b) => Number(b.utilization_rate || 0) - Number(a.utilization_rate || 0));
-    if (sortBy === 'd3') return list.sort((a, b) => Number(b.d3_on_time_count || 0) - Number(a.d3_on_time_count || 0));
+    if (sortBy === 'd3') {
+      return list.sort(
+        (a, b) =>
+          Number(b.d3_on_time_count || 0) +
+          Number(b.stage_node_on_time_count || 0) -
+          Number(b.stage_node_overdue_count || 0) -
+          (Number(a.d3_on_time_count || 0) +
+            Number(a.stage_node_on_time_count || 0) -
+            Number(a.stage_node_overdue_count || 0))
+      );
+    }
     if (sortBy === 'complaints') {
       return list.sort((a, b) => {
         const cDiff = Number(a.complaint_count || 0) - Number(b.complaint_count || 0);
@@ -133,6 +143,37 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
         } catch (err: any) {
           setToast({ type: 'err', text: err?.message || '绩效等级确认失败' });
           throw err;
+        }
+      },
+    });
+  };
+
+  const handleUnconfirmSettlement = (s: any) => {
+    setDialogConfig({
+      title: `撤销 ${s.engineer_name}（${s.month_code}）月度结算确认？`,
+      description: '撤销确认后，该工程师本月结算单将解除归档锁定，支持重新计算月结数据。',
+      confirmText: '确认撤销',
+      tone: 'rose',
+      fields: [
+        {
+          key: 'reason',
+          label: '撤销原因',
+          type: 'text',
+          required: true,
+          placeholder: '例如：管理员已重刷考勤快照，需重算月结',
+        },
+      ],
+      onConfirm: async (vals) => {
+        try {
+          await apiFetch(`/api/settlements/${s.id}/unconfirm`, {
+            method: 'PATCH',
+            body: JSON.stringify({ reason: vals.reason }),
+          });
+          await load();
+          setToast({ type: 'ok', text: `已撤销 ${s.engineer_name} ${s.month_code} 结算确认锁定` });
+          setDialogConfig(null);
+        } catch (err: any) {
+          setToast({ type: 'err', text: err?.message || '撤销确认失败' });
         }
       },
     });
@@ -430,7 +471,7 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
                     ['default', '默认'],
                     ['profit', '盈亏排行'],
                     ['utilization', '利用率排行'],
-                    ['d3', 'D3 准时排行'],
+                    ['d3', '节点 / D3 准时排行'],
                     ['complaints', '质量零投诉排行'],
                   ] as const
                 ).map(([key, label]) => (
@@ -460,7 +501,7 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
                 <th className="px-3 py-3">标准单价</th>
                 <th className="px-3 py-3">产出价值 vs 人力成本</th>
                 <th className="px-3 py-3">当月盈亏</th>
-                <th className="px-3 py-3">D3 / 投诉 / 等级</th>
+                <th className="px-3 py-3">节点 / D3 / 投诉 / 等级</th>
                 {canSettle && <th className="px-3 py-3 text-right">确认</th>}
               </tr>
             </thead>
@@ -506,7 +547,11 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
                       {s.grade}
                     </span>
                     <span className="text-slate-500">
-                      D3:{s.d3_on_time_count} 诉:{s.complaint_count} · 返工:{s.rework_count ?? 0} · 偏差:{s.avg_delivery_deviation_days ?? 0}天
+                      节点:{s.stage_node_on_time_count ?? 0}准
+                      {(s.stage_node_overdue_count ?? 0) > 0 && (
+                        <span className="text-rose-600 font-medium">/{s.stage_node_overdue_count}逾</span>
+                      )}{' '}
+                      · D3:{s.d3_on_time_count} 诉:{s.complaint_count} · 返工:{s.rework_count ?? 0} · 偏差:{s.avg_delivery_deviation_days ?? 0}天
                     </span>
                     {s.is_confirmed === 1 && (
                       <div className="text-emerald-600 text-[11px] mt-0.5">已确认归档</div>
@@ -515,12 +560,22 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
                   {canSettle && (
                     <td className="px-3 py-3 text-right">
                       {!(user.role === 'pm' && s.is_confirmed === 1) ? (
-                        <button
-                          onClick={() => handleConfirmGrade(s)}
-                          className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded cursor-pointer"
-                        >
-                          {s.is_confirmed ? '调整' : '复核确认'}
-                        </button>
+                        <div className="inline-flex items-center gap-1.5 justify-end">
+                          <button
+                            onClick={() => handleConfirmGrade(s)}
+                            className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded cursor-pointer"
+                          >
+                            {s.is_confirmed ? '调整' : '复核确认'}
+                          </button>
+                          {user.role === 'admin' && s.is_confirmed === 1 && (
+                            <button
+                              onClick={() => handleUnconfirmSettlement(s)}
+                              className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 rounded cursor-pointer"
+                            >
+                              撤销确认
+                            </button>
+                          )}
+                        </div>
                       ) : (
                         <span className="text-[11px] text-slate-400">已锁定</span>
                       )}

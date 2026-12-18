@@ -39,7 +39,12 @@ import {
   type TemplateCategory,
 } from '../../src/shared/domain.js';
 import { buildMasterResourcePlan, buildAnnualDemandActualTrend } from '../masterPlan.js';
-import { buildDemandSupplyPlan, resolveProjectStageWindows } from '../masterPlanDemand.js';
+import {
+  buildDemandSupplyPlan,
+  resolveProjectStageWindows,
+  safeParseOverrides,
+  shiftManualWeeklyOverrides,
+} from '../masterPlanDemand.js';
 import {
   applyMasterPlanAdjustments,
   generateBalanceAdvice,
@@ -133,7 +138,13 @@ function mapStageToProjectCategory(
     if (projectStages.includes(stageName)) return stageName;
   }
 
-  const chain = projectStages.length > 0 ? projectStages : STAGE_CHAINS[targetCategory] || [];
+  let chain = projectStages;
+  if (chain.length === 0) {
+    const tplRows = db
+      .prepare(`SELECT stage_name FROM stage_templates WHERE project_category = ? ORDER BY stage_order ASC`)
+      .all(targetCategory) as { stage_name: string }[];
+    chain = tplRows.length > 0 ? tplRows.map((r) => r.stage_name) : STAGE_CHAINS[targetCategory] || [];
+  }
   if (chain.includes(stageName)) return stageName;
 
   const toTech: Record<string, string> = {
@@ -210,7 +221,7 @@ function syncProjectStageDemandHours(
 
   const stageRows = db
     .prepare(
-      `SELECT id, stage_name, hours_ratio, cost_ratio, planned_hours, planned_cost, manual_hours_locked
+      `SELECT id, stage_name, stage_status, hours_ratio, cost_ratio, planned_hours, planned_cost, manual_hours_locked
        FROM project_stages
        WHERE project_id = ?
        ORDER BY stage_order ASC`
@@ -218,6 +229,7 @@ function syncProjectStageDemandHours(
     .all(projectId) as {
     id: number;
     stage_name: string;
+    stage_status: string;
     hours_ratio: number;
     cost_ratio: number;
     planned_hours: number;
@@ -227,8 +239,9 @@ function syncProjectStageDemandHours(
 
   if (stageRows.length === 0) return;
 
-  const sumHoursRatio = stageRows.reduce((s, st) => s + Number(st.hours_ratio || 0), 0);
-  const sumCostRatio = stageRows.reduce((s, st) => s + Number(st.cost_ratio || 0), 0);
+  const activeStages = stageRows.filter((st) => st.stage_status !== '已完成');
+  const sumHoursRatio = activeStages.reduce((s, st) => s + Number(st.hours_ratio || 0), 0);
+  const sumCostRatio = activeStages.reduce((s, st) => s + Number(st.cost_ratio || 0), 0);
 
   const updStmt = db.prepare(
     `UPDATE project_stages SET planned_hours = ?, planned_cost = ? WHERE id = ?`
@@ -236,6 +249,7 @@ function syncProjectStageDemandHours(
 
   if (sumHoursRatio > 0) {
     stageRows.forEach((st) => {
+      if (st.stage_status === '已完成') return;
       const hr = Number(st.hours_ratio || 0);
       const cr = sumCostRatio > 0 ? Number(st.cost_ratio || 0) : hr;
       const denomCost = sumCostRatio > 0 ? sumCostRatio : sumHoursRatio;
@@ -260,8 +274,11 @@ function syncProjectStageDemandHours(
       updStmt.run(finalH, finalC, st.id);
     });
   } else {
-    const firstUnlockedIdx = stageRows.findIndex((st) => Number(st.manual_hours_locked || 0) !== 1);
+    const firstUnlockedIdx = stageRows.findIndex(
+      (st) => st.stage_status !== '已完成' && Number(st.manual_hours_locked || 0) !== 1
+    );
     stageRows.forEach((st, idx) => {
+      if (st.stage_status === '已完成') return;
       const explicitH = stageExplicitHours.get(st.stage_name) || 0;
       const explicitC = stageExplicitCost.get(st.stage_name) || 0;
       const existingH = Number(st.planned_hours || 0);
@@ -284,6 +301,28 @@ function syncProjectStageDemandHours(
       updStmt.run(finalH, finalC, st.id);
     });
   }
+}
+
+function syncProjectTotalBudgetFromStages(projectId: number): void {
+  const agg = db
+    .prepare(`SELECT COALESCE(SUM(planned_hours), 0) as total_h FROM project_stages WHERE project_id = ?`)
+    .get(projectId) as { total_h: number } | undefined;
+  const totalH = Math.round(Number(agg?.total_h || 0) * 10) / 10;
+  db.prepare(`UPDATE projects SET budget_hours = ? WHERE id = ?`).run(totalH, projectId);
+}
+
+function syncProjectOverviewFromDemands(projectId: number): void {
+  const rows = db
+    .prepare(`SELECT job_role, demand_headcount FROM project_role_demands WHERE project_id = ?`)
+    .all(projectId) as { job_role: string; demand_headcount: number }[];
+  if (rows.length === 0) return;
+  const roles = Array.from(new Set(rows.map((r) => String(r.job_role || '').trim()).filter(Boolean)));
+  const totalHc = Math.max(1, rows.reduce((s, r) => s + Math.max(0, Number(r.demand_headcount || 0)), 0));
+  db.prepare(`UPDATE projects SET overview_roles = ?, overview_headcount = ? WHERE id = ?`).run(
+    JSON.stringify(roles),
+    totalHc,
+    projectId
+  );
 }
 
 function enrichProjectRow(p: Record<string, any>) {
@@ -310,7 +349,7 @@ function enrichProjectRow(p: Record<string, any>) {
               COALESCE(SUM(d.dispatch_hours * (d.unit_rate / COALESCE(NULLIF(lb.target_utilization, 0), 1)) * d.overtime_multiplier), 0) as disp_cost
        FROM dispatches d
        JOIN engineers e ON e.id = d.engineer_id
-       LEFT JOIN level_benchmarks lb ON lb.exp_level = e.exp_level
+       LEFT JOIN level_benchmarks lb ON lb.exp_level = COALESCE(NULLIF(d.exp_level, ''), e.exp_level)
        WHERE d.project_id = ? AND d.dispatch_status != '已撤销'`
     )
     .get(p.id) as { disp_hours: number; disp_cost: number };
@@ -495,13 +534,16 @@ function closeProjectResourcesOnArchiveInTx(
            WHERE dispatch_id = ? AND work_category = '项目有效工时' AND status = '通过'`
         )
         .get(d.id) as { total_h: number };
-      if (Number(repAgg?.total_h || 0) > 0) {
+      const approvedH = Number(Number(repAgg?.total_h || 0).toFixed(2));
+      if (approvedH > 0) {
         db.prepare(
           `UPDATE dispatches
-           SET dispatch_status = '已完成',
+           SET dispatch_hours = ?,
+               dispatch_status = '已完成',
+               is_auto_settled = 1,
                coord_note = CASE WHEN coord_note != '' THEN coord_note || '；项目归档自动结清' ELSE '项目归档自动结清' END
            WHERE id = ?`
-        ).run(d.id);
+        ).run(approvedH, d.id);
       } else {
         db.prepare(
           `UPDATE dispatches
@@ -875,7 +917,7 @@ projectsAndDispatchRouter.get('/projects/:id', requireAuth, (req, res) => {
     .prepare(
       `SELECT ps.*,
               COALESCE((SELECT SUM(d.dispatch_hours) FROM dispatches d WHERE d.project_id = ps.project_id AND d.stage_name = ps.stage_name AND d.dispatch_status != '已撤销'), 0) as dispatched_hours,
-              COALESCE((SELECT SUM(d.dispatch_hours * (d.unit_rate / COALESCE(NULLIF(lb.target_utilization, 0), 1)) * d.overtime_multiplier) FROM dispatches d JOIN engineers e ON e.id = d.engineer_id LEFT JOIN level_benchmarks lb ON lb.exp_level = e.exp_level WHERE d.project_id = ps.project_id AND d.stage_name = ps.stage_name AND d.dispatch_status != '已撤销'), 0) as dispatched_cost,
+              COALESCE((SELECT SUM(d.dispatch_hours * (d.unit_rate / COALESCE(NULLIF(lb.target_utilization, 0), 1)) * d.overtime_multiplier) FROM dispatches d JOIN engineers e ON e.id = d.engineer_id LEFT JOIN level_benchmarks lb ON lb.exp_level = COALESCE(NULLIF(d.exp_level, ''), e.exp_level) WHERE d.project_id = ps.project_id AND d.stage_name = ps.stage_name AND d.dispatch_status != '已撤销'), 0) as dispatched_cost,
               COALESCE((SELECT SUM(t.hours) FROM timesheets t WHERE t.project_id = ps.project_id AND t.stage_name = ps.stage_name AND t.work_category = '项目有效工时' AND t.status = '通过'), 0) as reported_hours,
               COALESCE((SELECT SUM(t.hours * (e.standard_rate / COALESCE(NULLIF(lb.target_utilization, 0), 1))) FROM timesheets t JOIN engineers e ON e.id = t.engineer_id LEFT JOIN level_benchmarks lb ON lb.exp_level = e.exp_level WHERE t.project_id = ps.project_id AND t.stage_name = ps.stage_name AND t.work_category = '项目有效工时' AND t.status = '通过'), 0) as reported_cost
        FROM project_stages ps
@@ -1015,6 +1057,17 @@ function applyTemplateToProjectInternal(
 
   if (!skipStageSync) {
     syncProjectStageDemandHours(projectId);
+    syncProjectOverviewFromDemands(projectId);
+    const lockedCntAdd = Number(
+      (
+        db
+          .prepare(`SELECT COUNT(*) as c FROM project_stages WHERE project_id = ? AND manual_hours_locked = 1`)
+          .get(projectId) as { c: number } | undefined
+      )?.c || 0
+    );
+    if (lockedCntAdd === 0) {
+      syncProjectTotalBudgetFromStages(projectId);
+    }
   }
 
   return { insertedCount: tplRows.length, totalHours };
@@ -1434,6 +1487,17 @@ projectsAndDispatchRouter.post(
         }
         if (!isDirectStageMode) {
           syncProjectStageDemandHours(projectId);
+    syncProjectOverviewFromDemands(projectId);
+    const lockedCntAdd = Number(
+      (
+        db
+          .prepare(`SELECT COUNT(*) as c FROM project_stages WHERE project_id = ? AND manual_hours_locked = 1`)
+          .get(projectId) as { c: number } | undefined
+      )?.c || 0
+    );
+    if (lockedCntAdd === 0) {
+      syncProjectTotalBudgetFromStages(projectId);
+    }
         }
       } else if (!isPresales && applyTemplate !== false && finalTemplateCategory !== '自定义') {
         applyTemplateToProjectInternal(projectId, finalTemplateCategory, isDirectStageMode);
@@ -2280,30 +2344,33 @@ projectsAndDispatchRouter.post(
           for (const [sName, alloc] of allocMap.entries()) {
             updStage.run(alloc.plannedHours, alloc.plannedCost, alloc.hoursRatio, alloc.costRatio, id, sName);
           }
+          syncProjectTotalBudgetFromStages(id);
         } else {
           const updStageRatio = db.prepare(
-            `UPDATE project_stages SET hours_ratio = ?, cost_ratio = ?, manual_hours_locked = 0 WHERE project_id = ? AND stage_name = ?`
+            `UPDATE project_stages SET hours_ratio = ?, cost_ratio = ?, manual_hours_locked = 0 WHERE project_id = ? AND stage_name = ? AND stage_status != '已完成'`
           );
           for (const [sName, alloc] of allocMap.entries()) {
             updStageRatio.run(alloc.hoursRatio, alloc.costRatio, id, sName);
           }
           syncProjectStageDemandHours(id);
+          syncProjectTotalBudgetFromStages(id);
         }
       } else {
         const existingStages = db
-          .prepare(`SELECT id, stage_name FROM project_stages WHERE project_id = ? ORDER BY stage_order ASC`)
-          .all(id) as { id: number; stage_name: string }[];
+          .prepare(`SELECT id, stage_name, stage_status FROM project_stages WHERE project_id = ? ORDER BY stage_order ASC`)
+          .all(id) as { id: number; stage_name: string; stage_status: string }[];
         const defaultAllocs = buildDefaultStageAllocations(existingStages.map((s) => s.stage_name));
         const updStageRatioById = db.prepare(
-          `UPDATE project_stages SET hours_ratio = ?, cost_ratio = ?, manual_hours_locked = 0 WHERE id = ?`
+          `UPDATE project_stages SET hours_ratio = ?, cost_ratio = ?, manual_hours_locked = 0 WHERE id = ? AND stage_status != '已完成'`
         );
         existingStages.forEach((st, i) => {
           const def = defaultAllocs[i];
-          if (def) {
+          if (def && st.stage_status !== '已完成') {
             updStageRatioById.run(def.hoursRatio, def.costRatio, st.id);
           }
         });
         syncProjectStageDemandHours(id);
+        syncProjectTotalBudgetFromStages(id);
       }
 
       const memCnt = (
@@ -2500,6 +2567,7 @@ projectsAndDispatchRouter.post(
          VALUES (?, ?, ?, ?, ?, ?, '未开始')`
       )
       .run(projectId, maxOrd + 1, stageName, plannedHours, plannedHours > 0 ? 1 : 0, req.user!.displayName);
+    syncProjectTotalBudgetFromStages(projectId);
 
     writeAuditLog({
       module: '阶段流转',
@@ -2646,6 +2714,7 @@ projectsAndDispatchRouter.patch(
         }
         totalPlannedH = fullH;
         totalPlannedC = fullC;
+        syncProjectTotalBudgetFromStages(projectId);
         db.exec('COMMIT');
       } catch (err) {
         try {
@@ -2705,6 +2774,17 @@ projectsAndDispatchRouter.patch(
         }
       }
       syncProjectStageDemandHours(projectId);
+    syncProjectOverviewFromDemands(projectId);
+    const lockedCntAdd = Number(
+      (
+        db
+          .prepare(`SELECT COUNT(*) as c FROM project_stages WHERE project_id = ? AND manual_hours_locked = 1`)
+          .get(projectId) as { c: number } | undefined
+      )?.c || 0
+    );
+    if (lockedCntAdd === 0) {
+      syncProjectTotalBudgetFromStages(projectId);
+    }
       db.exec('COMMIT');
     } catch (err) {
       try {
@@ -2812,6 +2892,12 @@ projectsAndDispatchRouter.patch(
           });
           return;
         }
+        if (hasPrevExplicit && nextStart <= refEnd) {
+          res.status(400).json({
+            error: `阶段「${stage.stage_name}」（${nextStart}~${nextEnd}）与前置阶段「${prev.stage_name}」（${refStart}~${refEnd}）日期重叠，项目各阶段需串联执行，开始日必须晚于前置阶段结束日`,
+          });
+          return;
+        }
       }
       for (let i = curIdx + 1; i < orderedStages.length; i++) {
         const nextSt = orderedStages[i];
@@ -2822,6 +2908,12 @@ projectsAndDispatchRouter.patch(
           if (nextStart > String(nextSt.plan_start_date) || nextEnd > String(nextSt.plan_end_date)) {
             res.status(400).json({
               error: `阶段「${stage.stage_name}」（${nextStart}~${nextEnd}）不能晚于后续阶段「${nextSt.stage_name}」（${nextSt.plan_start_date}~${nextSt.plan_end_date}）`,
+            });
+            return;
+          }
+          if (nextEnd >= String(nextSt.plan_start_date)) {
+            res.status(400).json({
+              error: `阶段「${stage.stage_name}」（${nextStart}~${nextEnd}）与后续阶段「${nextSt.stage_name}」（${nextSt.plan_start_date}~${nextSt.plan_end_date}）日期重叠，项目各阶段需串联执行，结束日必须早于后续阶段开始日`,
             });
             return;
           }
@@ -2883,7 +2975,7 @@ projectsAndDispatchRouter.patch(
         res.status(400).json({ error: '手工周工时覆盖参数格式无效' });
         return;
       }
-      const cleanMap: Record<string, number> = {};
+      let cleanMap: Record<string, number> = {};
       for (const [rawWc, rawVal] of Object.entries(manualWeeklyOverrides as Record<string, unknown>)) {
         const wc = normalizeWeekCode(rawWc);
         const val = Number(rawVal);
@@ -2892,6 +2984,32 @@ projectsAndDispatchRouter.patch(
           return;
         }
         cleanMap[wc] = Math.round(val * 10) / 10;
+      }
+      if (
+        Object.keys(cleanMap).length > 0 &&
+        nextStart &&
+        isValidIsoDate(nextStart) &&
+        stage.plan_start_date &&
+        isValidIsoDate(stage.plan_start_date) &&
+        nextStart !== stage.plan_start_date
+      ) {
+        const parsedOld = safeParseOverrides(nextOverridesJson);
+        const oldKeys = Object.keys(parsedOld).sort();
+        const newKeys = Object.keys(cleanMap).sort();
+        const isSameAsStored =
+          oldKeys.length === newKeys.length &&
+          oldKeys.every((k, idx) => k === newKeys[idx] && Number(parsedOld[k]) === Number(cleanMap[k]));
+        if (isSameAsStored) {
+          const nextMon = weekCodeToDateRange(dateToWeekCode(nextStart)).start;
+          const oldMon = weekCodeToDateRange(dateToWeekCode(stage.plan_start_date)).start;
+          const deltaWeeks = Math.round(
+            (new Date(`${nextMon}T00:00:00Z`).getTime() - new Date(`${oldMon}T00:00:00Z`).getTime()) /
+              (7 * 24 * 60 * 60 * 1000)
+          );
+          if (deltaWeeks !== 0) {
+            cleanMap = shiftManualWeeklyOverrides(cleanMap, deltaWeeks);
+          }
+        }
       }
       if (Object.keys(cleanMap).length > 0) {
         const allStages = db
@@ -2907,9 +3025,10 @@ projectsAndDispatchRouter.patch(
           .prepare(
             `SELECT COALESCE(SUM(demand_hours), 0) as h
              FROM project_role_demands
-             WHERE project_id = ? AND stage_name = ? AND stage_name != '全周期'`
+             WHERE project_id = ? AND stage_name = ? AND stage_name != '全周期'
+               AND (plan_start_date != '' AND plan_end_date != '' AND NOT (plan_start_date = ? AND plan_end_date = ?))`
           )
-          .get(projectId, stage.stage_name) as { h: number };
+          .get(projectId, stage.stage_name, String(stage.plan_start_date || ''), String(stage.plan_end_date || '')) as { h: number };
         const explicitCovered = Math.max(0, Number(explicitAgg?.h || 0));
         const allocatableHours = Math.max(0, Math.round((stageBudgetHours - explicitCovered) * 10) / 10);
         const overrideSum = Math.round(Object.values(cleanMap).reduce((s, v) => s + v, 0) * 10) / 10;
@@ -2922,27 +3041,15 @@ projectsAndDispatchRouter.patch(
       }
       nextOverridesJson = JSON.stringify(cleanMap);
     } else if (nextStart && isValidIsoDate(nextStart) && stage.plan_start_date && isValidIsoDate(stage.plan_start_date) && nextStart !== stage.plan_start_date) {
-      const deltaDays = Math.round(
-        (new Date(`${nextStart}T00:00:00Z`).getTime() - new Date(`${stage.plan_start_date}T00:00:00Z`).getTime()) /
-          (24 * 60 * 60 * 1000)
+      const nextMon = weekCodeToDateRange(dateToWeekCode(nextStart)).start;
+      const oldMon = weekCodeToDateRange(dateToWeekCode(stage.plan_start_date)).start;
+      const deltaWeeks = Math.round(
+        (new Date(`${nextMon}T00:00:00Z`).getTime() - new Date(`${oldMon}T00:00:00Z`).getTime()) /
+          (7 * 24 * 60 * 60 * 1000)
       );
-      if (deltaDays !== 0) {
-        try {
-          const parsedOld = JSON.parse(nextOverridesJson || '{}');
-          if (parsedOld && typeof parsedOld === 'object' && !Array.isArray(parsedOld)) {
-            const shifted: Record<string, number> = {};
-            for (const [wc, val] of Object.entries(parsedOld)) {
-              const rng = weekCodeToDateRange(wc);
-              const dt = new Date(`${rng.start}T00:00:00Z`);
-              dt.setUTCDate(dt.getUTCDate() + deltaDays);
-              const newWc = dateToWeekCode(dt.toISOString().slice(0, 10));
-              shifted[newWc] = Number(((shifted[newWc] || 0) + Number(val || 0)).toFixed(1));
-            }
-            nextOverridesJson = JSON.stringify(shifted);
-          }
-        } catch {
-          // ignore malformed overrides
-        }
+      if (deltaWeeks !== 0) {
+        const parsedOld = safeParseOverrides(nextOverridesJson);
+        nextOverridesJson = JSON.stringify(shiftManualWeeklyOverrides(parsedOld, deltaWeeks));
       }
     }
 
@@ -3050,6 +3157,7 @@ projectsAndDispatchRouter.patch(
           const hr = totalH > 0 ? Math.round((Math.max(0, Number(sr.planned_hours || 0)) / totalH) * 1000) / 10 : 0;
           updRatio.run(hr, sr.id);
         }
+        syncProjectTotalBudgetFromStages(projectId);
       }
       if (nextName !== st.stage_name) {
         if (proj.current_stage === st.stage_name) {
@@ -3153,6 +3261,7 @@ projectsAndDispatchRouter.delete(
       remain.forEach((r, idx) => {
         db.prepare(`UPDATE project_stages SET stage_order = ? WHERE id = ?`).run(idx + 1, r.id);
       });
+      syncProjectTotalBudgetFromStages(projectId);
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
@@ -3667,6 +3776,17 @@ projectsAndDispatchRouter.post(
         specialRequirements || ''
       );
     syncProjectStageDemandHours(projectId);
+    syncProjectOverviewFromDemands(projectId);
+    const lockedCntAdd = Number(
+      (
+        db
+          .prepare(`SELECT COUNT(*) as c FROM project_stages WHERE project_id = ? AND manual_hours_locked = 1`)
+          .get(projectId) as { c: number } | undefined
+      )?.c || 0
+    );
+    if (lockedCntAdd === 0) {
+      syncProjectTotalBudgetFromStages(projectId);
+    }
     writeAuditLog({
       module: '岗位需求',
       action: '新增岗位需求',
@@ -3792,13 +3912,25 @@ projectsAndDispatchRouter.patch(
     );
     // 仅在工时、等级或阶段发生实质变更时同步阶段预算；切换关键岗位等元数据不覆盖手工阶段预算
     if (demandHours !== undefined || expLevel !== undefined || stageName !== undefined) {
+      const targetPid = existing.project_id || projectId;
       syncProjectStageDemandHours(
-        existing.project_id || projectId,
+        targetPid,
         nextStageName !== existing.stage_name
           ? { clearedStageName: existing.stage_name }
           : undefined
       );
+      const lockedCntUpd = Number(
+        (
+          db
+            .prepare(`SELECT COUNT(*) as c FROM project_stages WHERE project_id = ? AND manual_hours_locked = 1`)
+            .get(targetPid) as { c: number } | undefined
+        )?.c || 0
+      );
+      if (lockedCntUpd === 0) {
+        syncProjectTotalBudgetFromStages(targetPid);
+      }
     }
+    syncProjectOverviewFromDemands(existing.project_id || projectId);
     writeAuditLog({
       module: '岗位需求',
       action: '修改岗位需求',
@@ -3839,9 +3971,21 @@ projectsAndDispatchRouter.delete(
     }
     db.prepare(`UPDATE project_members SET demand_id = NULL WHERE demand_id = ?`).run(demandId);
     db.prepare(`DELETE FROM project_role_demands WHERE id = ?`).run(demandId);
-    syncProjectStageDemandHours(existing?.project_id || projectId, {
+    const targetDelPid = existing?.project_id || projectId;
+    syncProjectStageDemandHours(targetDelPid, {
       clearedStageName: existing.stage_name,
     });
+    syncProjectOverviewFromDemands(targetDelPid);
+    const lockedCntDel = Number(
+      (
+        db
+          .prepare(`SELECT COUNT(*) as c FROM project_stages WHERE project_id = ? AND manual_hours_locked = 1`)
+          .get(targetDelPid) as { c: number } | undefined
+      )?.c || 0
+    );
+    if (lockedCntDel === 0) {
+      syncProjectTotalBudgetFromStages(targetDelPid);
+    }
     writeAuditLog({
       module: '岗位需求',
       action: '删除岗位需求',
@@ -3975,6 +4119,17 @@ projectsAndDispatchRouter.get('/claims', requireAuth, (req, res) => {
              ORDER BY c.id DESC`
           )
           .all(user.engineerId || -1)
+      : user.role === 'pm'
+      ? db
+          .prepare(
+            `SELECT c.*, p.name as project_name, p.project_code, p.customer_business, p.is_presales, e.name as engineer_name, e.job_role, e.exp_level
+             FROM project_claims c
+             JOIN projects p ON p.id = c.project_id
+             JOIN engineers e ON e.id = c.engineer_id
+             WHERE p.pm_user_id = ?
+             ORDER BY c.id DESC`
+          )
+          .all(user.userId)
       : db
           .prepare(
             `SELECT c.*, p.name as project_name, p.project_code, p.customer_business, p.is_presales, e.name as engineer_name, e.job_role, e.exp_level
@@ -4427,7 +4582,7 @@ projectsAndDispatchRouter.get('/weekly-quotas', requireAuth, (req, res) => {
   const engList = (
     user.role === 'engineer'
       ? db.prepare(`SELECT id FROM engineers WHERE id = ?`).all(user.engineerId || -1)
-      : db.prepare(`SELECT id FROM engineers ORDER BY id ASC`).all()
+      : db.prepare(`SELECT id FROM engineers WHERE COALESCE(is_active, 1) = 1 ORDER BY id ASC`).all()
   ) as { id: number }[];
 
   const memberProjectsStmt = db.prepare(
@@ -4891,12 +5046,14 @@ projectsAndDispatchRouter.get('/dispatches', requireAuth, (req, res) => {
   const rows = db
     .prepare(
       `SELECT d.*,
-              p.project_code, p.name as project_name, p.customer_business, p.is_presales, p.status as project_status,
+              p.project_code, p.name as project_name, p.customer_business, p.is_presales, p.status as project_status, p.pm_user_id,
               e.engineer_code, e.name as engineer_name, e.resource_type, e.home_business,
+              COALESCE(NULLIF(lb.target_utilization, 0), 1) as target_utilization,
               COALESCE((SELECT SUM(t.hours) FROM timesheets t WHERE t.dispatch_id = d.id AND t.work_category = '项目有效工时' AND t.status != '驳回'), 0) as cumulative_reported_hours
        FROM dispatches d
        JOIN projects p ON p.id = d.project_id
        JOIN engineers e ON e.id = d.engineer_id
+       LEFT JOIN level_benchmarks lb ON lb.exp_level = COALESCE(NULLIF(d.exp_level, ''), e.exp_level)
        ${whereSql}
        ORDER BY d.week_code DESC, d.id DESC`
     )
@@ -4952,17 +5109,20 @@ projectsAndDispatchRouter.get('/dispatches', requireAuth, (req, res) => {
       cross_project_conflicts: conflicts,
       is_overdue: isOverdue,
     };
-    if (user.role === 'engineer') {
-      const { unit_rate, ...safeRow } = baseRow;
+    const hideCostForViewer =
+      user.role === 'engineer' ||
+      (user.role === 'pm' && Number(r.pm_user_id || 0) !== Number(user.userId));
+    if (hideCostForViewer) {
+      const { unit_rate: _ur, target_utilization: _tu, ...safeRow } = baseRow;
       return safeRow;
     }
     return {
       ...baseRow,
-      // F08: 已批准周末加班成本在派工成本基础上乘 1.5 系数
+      // F08 / P1-3: 按派工时快照等级的标准单价（个人单价 / 目标利用率）× 加班系数计算计划成本
       planned_cost: Number(
         (
           Number(r.dispatch_hours) *
-          Number(r.unit_rate) *
+          calcStandardRate(Number(r.unit_rate), Number(r.target_utilization || 1)) *
           Number(r.overtime_multiplier || 1.0)
         ).toFixed(2)
       ),
@@ -5588,8 +5748,14 @@ projectsAndDispatchRouter.post(
       res.status(400).json({ error: `当前派工单状态为「${existing.dispatch_status}」，终态单据不可执行协调操作` });
       return;
     }
-    if (dispProj && ['暂停', '已终止', '归档'].includes(dispProj.status)) {
+    if (dispProj && ['已终止', '归档'].includes(dispProj.status)) {
       res.status(400).json({ error: `所属项目「${dispProj.name}」当前状态为「${dispProj.status}」，不可协调派工` });
+      return;
+    }
+    if (dispProj && dispProj.status === '暂停' && !['已撤销', '已减派', '已顺延'].includes(String(coordAction || ''))) {
+      res.status(400).json({
+        error: `所属项目「${dispProj.name}」当前处于「暂停」状态，仅允许执行撤销/减派/顺延以释放周容量，不可放行继续执行`,
+      });
       return;
     }
 
@@ -6100,14 +6266,17 @@ projectsAndDispatchRouter.patch(
     }
     const { deltaHeadcount, deltaBaseHours, notes } = req.body || {};
     const nextHc = deltaHeadcount !== undefined ? Number(deltaHeadcount) : Number(existing.delta_headcount);
-    const nextHrs = deltaBaseHours !== undefined ? Number(deltaBaseHours) : Number(existing.delta_base_hours);
+    let nextHrs = deltaBaseHours !== undefined ? Number(deltaBaseHours) : Number(existing.delta_base_hours);
     if (!Number.isFinite(nextHc) || nextHc < 0 || !Number.isFinite(nextHrs) || nextHrs < 0) {
       res.status(400).json({ error: '人数与工时必须为非负数字' });
       return;
     }
-    if (existing.scope_type === 'month_role' && nextHc <= 0) {
-      res.status(400).json({ error: '按月增减员人数必须大于 0' });
+    if (['新入职', '增员', '减员'].includes(String(existing.change_type)) && nextHc < 1) {
+      res.status(400).json({ error: `${existing.change_type}人数必须至少为 1` });
       return;
+    }
+    if (existing.change_type === '新入职' && deltaHeadcount !== undefined && deltaBaseHours === undefined) {
+      nextHrs = 40 * nextHc;
     }
     if (existing.scope_type === 'week_person' && existing.change_type === '请假' && nextHrs <= 0) {
       res.status(400).json({ error: '请假工时必须大于 0' });
@@ -6509,6 +6678,26 @@ projectsAndDispatchRouter.put(
       if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
         res.status(400).json({ error: 'AI 接口地址仅支持 http 或 https 协议' });
         return;
+      }
+      if (process.env.ERS_ALLOW_PRIVATE_LLM !== '1') {
+        const host = parsedUrl.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+        const isPrivateOrLocal =
+          host === 'localhost' ||
+          host === '0.0.0.0' ||
+          host === '::1' ||
+          host.startsWith('127.') ||
+          host.startsWith('10.') ||
+          host.startsWith('192.168.') ||
+          host.startsWith('169.254.') ||
+          host.startsWith('fc') ||
+          host.startsWith('fd') ||
+          /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+          host.endsWith('.local') ||
+          host.endsWith('.internal');
+        if (isPrivateOrLocal) {
+          res.status(400).json({ error: '安全限制：AI 接口地址不允许指向本机或内网私有地址（如需启用私有模型请设置 ERS_ALLOW_PRIVATE_LLM=1）' });
+          return;
+        }
       }
     } catch {
       res.status(400).json({ error: `无效的 AI 接口地址：${nextBaseUrl}` });

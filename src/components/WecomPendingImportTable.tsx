@@ -5,12 +5,15 @@ import { EXP_LEVELS, JOB_ROLES, ROLE_LABELS, type UserRole } from '../shared/dom
 export interface PendingWecomMember {
   userid: string;
   wxName: string;
+  empNo?: string;
   department?: number[];
+  deptPath?: string;
   conflictHint?: string;
 }
 
 export interface WecomImportPayloadItem {
   userid: string;
+  empNo?: string;
   name: string;
   role: UserRole;
   createEngineer: boolean;
@@ -20,6 +23,7 @@ export interface WecomImportPayloadItem {
   homeBusiness: string;
   standardRate?: number;
   department: string;
+  deptIds?: number[];
 }
 
 interface WecomPendingImportTableProps {
@@ -223,9 +227,9 @@ export const WecomPendingImportTable: React.FC<WecomPendingImportTableProps> = (
 
     const payload: WecomImportPayloadItem[] = selected.map((m) => {
       const r = rows[m.userid];
-      const rateNum = Number(r.standardRate);
       return {
         userid: m.userid,
+        empNo: m.empNo || '',
         name: m.wxName || m.userid,
         role: r.role,
         createEngineer: r.role === 'engineer',
@@ -233,8 +237,8 @@ export const WecomPendingImportTable: React.FC<WecomPendingImportTableProps> = (
         expLevel: r.expLevel,
         resourceType: r.role === 'engineer' ? r.resourceType : 'FLOAT',
         homeBusiness: r.role === 'engineer' && r.resourceType === 'CORE' ? r.homeBusiness : '',
-        standardRate: r.role === 'engineer' && rateNum > 0 ? rateNum : undefined,
-        department: getDeptLabel(m.department),
+        department: m.deptPath || getDeptLabel(m.department),
+        deptIds: Array.isArray(m.department) ? m.department : [],
       };
     });
 
@@ -445,12 +449,17 @@ export const WecomPendingImportTable: React.FC<WecomPendingImportTableProps> = (
                       />
                     </td>
                     <td className="px-2.5 py-2">
-                      <div className="font-medium text-slate-900">
-                        {m.wxName}{' '}
+                      <div className="font-medium text-slate-900 flex flex-wrap items-center gap-1">
+                        <span>{m.wxName}</span>
                         <span className="font-mono text-slate-500">({m.userid})</span>
+                        {m.empNo && (
+                          <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-mono text-[10px]">
+                            工号:{m.empNo}
+                          </span>
+                        )}
                       </div>
-                      <div className="text-[10px] text-slate-400 truncate max-w-[220px]">
-                        {getDeptLabel(m.department)}
+                      <div className="text-[10px] text-slate-400 truncate max-w-[220px]" title={m.deptPath || getDeptLabel(m.department)}>
+                        {m.deptPath || getDeptLabel(m.department)}
                       </div>
                       {m.conflictHint && (
                         <div className="text-[10px] text-amber-700 mt-0.5 max-w-[240px]">
@@ -546,15 +555,9 @@ export const WecomPendingImportTable: React.FC<WecomPendingImportTableProps> = (
                           </div>
                         </td>
                         <td className="px-2.5 py-2">
-                          <input
-                            type="number"
-                            min="1"
-                            step="1"
-                            value={draft.standardRate}
-                            onChange={(e) => updateRow(m.userid, { standardRate: e.target.value })}
-                            placeholder={`默认 ${defaultRate}`}
-                            className="w-24 px-2 py-1 border border-slate-300 rounded bg-white tabular-nums"
-                          />
+                          <span className="inline-block px-2 py-1 rounded bg-slate-100 text-slate-700 font-mono text-[11px] tabular-nums whitespace-nowrap">
+                            ¥{defaultRate}/h（按等级统一）
+                          </span>
                         </td>
                       </>
                     ) : (
@@ -579,9 +582,9 @@ export const WecomPendingImportTable: React.FC<WecomPendingImportTableProps> = (
       {/* 底部提交栏 */}
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <span className="text-[11px] text-slate-500">
-          导入后自动生成工程师编号、开通系统账号（登录名 = 企微账号小写；工程师初始密码{' '}
-          <code className="font-mono text-slate-700">Erp@2026</code>
-          ，非工程师角色默认生成随机强密码并支持企微免登/扫码）。
+          导入后登录账号 = 企微工号（无工号时回退企微账号），初始密码默认{' '}
+          <code className="font-mono text-slate-700">123456</code>
+          ，并自动绑定企微与部门树（支持企微免登/扫码）。
         </span>
         <button
           type="button"

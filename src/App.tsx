@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import {
   LayoutDashboard,
   Users,
@@ -19,16 +19,37 @@ import {
 import { apiFetch, getToken, setToken, type CurrentUser } from './api';
 import { ROLE_LABELS, type UserRole } from './shared/domain';
 import { LoginPage } from './pages/LoginPage';
-import { DashboardPage } from './pages/DashboardPage';
-import { EngineersPage } from './pages/EngineersPage';
-import { ProjectsPage } from './pages/ProjectsPage';
-import { MasterPlanPage } from './pages/MasterPlanPage';
-import { DispatchPage } from './pages/DispatchPage';
-import { TimesheetsPage } from './pages/TimesheetsPage';
-import { MaintenanceQualityPage } from './pages/MaintenanceQualityPage';
-import { SettlementPage } from './pages/SettlementPage';
-import { ReportsPage } from './pages/ReportsPage';
-import { AdminSettingsPage } from './pages/AdminSettingsPage';
+
+const DashboardPage = lazy(() =>
+  import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage }))
+);
+const EngineersPage = lazy(() =>
+  import('./pages/EngineersPage').then((m) => ({ default: m.EngineersPage }))
+);
+const ProjectsPage = lazy(() =>
+  import('./pages/ProjectsPage').then((m) => ({ default: m.ProjectsPage }))
+);
+const MasterPlanPage = lazy(() =>
+  import('./pages/MasterPlanPage').then((m) => ({ default: m.MasterPlanPage }))
+);
+const DispatchPage = lazy(() =>
+  import('./pages/DispatchPage').then((m) => ({ default: m.DispatchPage }))
+);
+const TimesheetsPage = lazy(() =>
+  import('./pages/TimesheetsPage').then((m) => ({ default: m.TimesheetsPage }))
+);
+const MaintenanceQualityPage = lazy(() =>
+  import('./pages/MaintenanceQualityPage').then((m) => ({ default: m.MaintenanceQualityPage }))
+);
+const SettlementPage = lazy(() =>
+  import('./pages/SettlementPage').then((m) => ({ default: m.SettlementPage }))
+);
+const ReportsPage = lazy(() =>
+  import('./pages/ReportsPage').then((m) => ({ default: m.ReportsPage }))
+);
+const AdminSettingsPage = lazy(() =>
+  import('./pages/AdminSettingsPage').then((m) => ({ default: m.AdminSettingsPage }))
+);
 
 interface NavItem {
   key: string;
@@ -486,22 +507,28 @@ export default function App() {
       {/* 主内容区 */}
       <main className="flex-1 min-w-0 overflow-y-auto p-3.5 pb-24 sm:p-6 sm:pb-24 lg:p-8 lg:pb-8">
         <div className="max-w-7xl mx-auto">
-          {currentTab === 'dashboard' && (
-            <DashboardPage user={user} onNavigate={setActiveTab} />
-          )}
-          {currentTab === 'engineers' && <EngineersPage user={user} />}
-          {currentTab === 'projects' && (
-            <ProjectsPage user={user} initialViewMode={projectsInitialView} />
-          )}
-          {currentTab === 'master-plan' && (
-            <MasterPlanPage user={user} onNavigate={setActiveTab} />
-          )}
-          {currentTab === 'dispatch' && <DispatchPage user={user} />}
-          {currentTab === 'timesheets' && <TimesheetsPage user={user} />}
-          {currentTab === 'maintenance' && <MaintenanceQualityPage user={user} />}
-          {currentTab === 'settlement' && <SettlementPage user={user} />}
-          {currentTab === 'reports' && <ReportsPage />}
-          {currentTab === 'admin' && user.role === 'admin' && <AdminSettingsPage />}
+          <Suspense
+            fallback={
+              <div className="py-16 text-center text-sm text-slate-400">正在加载模块...</div>
+            }
+          >
+            {currentTab === 'dashboard' && (
+              <DashboardPage user={user} onNavigate={setActiveTab} />
+            )}
+            {currentTab === 'engineers' && <EngineersPage user={user} />}
+            {currentTab === 'projects' && (
+              <ProjectsPage user={user} initialViewMode={projectsInitialView} />
+            )}
+            {currentTab === 'master-plan' && (
+              <MasterPlanPage user={user} onNavigate={setActiveTab} />
+            )}
+            {currentTab === 'dispatch' && <DispatchPage user={user} />}
+            {currentTab === 'timesheets' && <TimesheetsPage user={user} />}
+            {currentTab === 'maintenance' && <MaintenanceQualityPage user={user} />}
+            {currentTab === 'settlement' && <SettlementPage user={user} />}
+            {currentTab === 'reports' && <ReportsPage />}
+            {currentTab === 'admin' && user.role === 'admin' && <AdminSettingsPage />}
+          </Suspense>
         </div>
       </main>
 

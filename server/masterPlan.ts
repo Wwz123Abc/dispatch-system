@@ -312,12 +312,26 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
 
       const dispRows = db
         .prepare(
-          `SELECT d.dispatch_hours, p.project_code, p.name as project_name, p.is_presales
+          `SELECT
+             CASE
+               WHEN p.status IN ('已终止', '归档') THEN COALESCE(ts_ok.approved_h, 0)
+               ELSE d.dispatch_hours
+             END as dispatch_hours,
+             p.project_code, p.name as project_name, p.is_presales
            FROM dispatches d
            JOIN projects p ON p.id = d.project_id
+           LEFT JOIN (
+             SELECT dispatch_id, SUM(hours) as approved_h
+             FROM timesheets
+             WHERE work_category = '项目有效工时' AND status = '通过'
+             GROUP BY dispatch_id
+           ) ts_ok ON ts_ok.dispatch_id = d.id
            WHERE d.engineer_id = ? AND UPPER(TRIM(d.week_code)) = ?
              AND d.dispatch_status NOT IN ('已撤销', '已顺延')
-             AND p.status NOT IN ('已终止', '归档')`
+             AND (
+               p.status NOT IN ('已终止', '归档')
+               OR COALESCE(ts_ok.approved_h, 0) > 0
+             )`
         )
         .all(eng.id, wc) as { dispatch_hours: number; project_code: string; project_name: string; is_presales: number }[];
 

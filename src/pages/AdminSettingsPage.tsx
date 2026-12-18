@@ -63,7 +63,19 @@ export const AdminSettingsPage: React.FC = () => {
   });
   const [businessLines, setBusinessLines] = useState<any[]>([]);
   const [newBiz, setNewBiz] = useState({ name: '', description: '' });
-  const [stageCat, setStageCat] = useState<'技术研发类' | '产品设计类'>('技术研发类');
+  const [stageCat, setStageCat] = useState<string>('技术研发类');
+  const [stageCategories, setStageCategories] = useState<
+    { name: string; stageCount: number; projectCount: number; templateSetCount: number; isBuiltin: boolean }[]
+  >(
+    PROJECT_CATEGORIES.map((name) => ({
+      name,
+      stageCount: 0,
+      projectCount: 0,
+      templateSetCount: 0,
+      isBuiltin: true,
+    }))
+  );
+  const [newStageCatForm, setNewStageCatForm] = useState({ name: '', copyFrom: '' });
   const [allStageTemplates, setAllStageTemplates] = useState<any[]>([]);
   const [editingStages, setEditingStages] = useState<{ stageName: string; notes: string }[]>([]);
   const [newStageName, setNewStageName] = useState('');
@@ -92,6 +104,10 @@ export const AdminSettingsPage: React.FC = () => {
     resetPassword: '',
   });
   const [msg, setMsg] = useState('');
+  const [deleteUserTarget, setDeleteUserTarget] = useState<any>(null);
+  const [deleteUserBusy, setDeleteUserBusy] = useState(false);
+  const [deleteUserErr, setDeleteUserErr] = useState('');
+  const [deleteUserBlockers, setDeleteUserBlockers] = useState<{ label: string; count: number }[]>([]);
 
   const [newUser, setNewUser] = useState({
     username: '',
@@ -133,7 +149,7 @@ export const AdminSettingsPage: React.FC = () => {
     }
   };
 
-  const load = async () => {
+  const load = async (targetStageCat?: string) => {
     try {
       const [uRes, eRes, bRes, tRes, tsRes, lRes, blRes, stRes, bkRes, wxLogRes] = await Promise.all([
         apiFetch('/api/users'),
@@ -169,14 +185,109 @@ export const AdminSettingsPage: React.FC = () => {
       setBusinessLines(blRes.businessLines || []);
       const stRows = stRes.stageTemplates || [];
       setAllStageTemplates(stRows);
+      const cats = Array.isArray(stRes.categories) && stRes.categories.length > 0
+        ? stRes.categories
+        : PROJECT_CATEGORIES.map((name) => ({
+            name,
+            stageCount: stRows.filter((s: any) => s.project_category === name).length,
+            projectCount: 0,
+            templateSetCount: 0,
+            isBuiltin: true,
+          }));
+      setStageCategories(cats);
+      const candidateCat = targetStageCat || stageCat;
+      const activeCat = cats.some((c: any) => c.name === candidateCat)
+        ? candidateCat
+        : cats[0]?.name || '技术研发类';
+      if (activeCat !== stageCat) {
+        setStageCat(activeCat);
+      }
       setEditingStages(
         stRows
-          .filter((s: any) => s.project_category === stageCat)
+          .filter((s: any) => s.project_category === activeCat)
           .map((s: any) => ({ stageName: s.stage_name, notes: s.notes || '' }))
       );
     } catch (err: any) {
       setMsg(err?.message || '加载系统配置失败');
     }
+  };
+
+  const handleCreateStageCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const catName = newStageCatForm.name.trim();
+    if (!catName) return;
+    setMsg('');
+    try {
+      const res = await apiFetch('/api/stage-templates/categories', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: catName,
+          copyFrom: newStageCatForm.copyFrom || undefined,
+        }),
+      });
+      setNewStageCatForm({ name: '', copyFrom: '' });
+      setStageCat(catName);
+      await load(catName);
+      setMsg(`已新增阶段模板分类「${catName}」（初始 ${res.count} 个阶段）`);
+    } catch (err: any) {
+      setMsg(err?.message || '新增阶段模板分类失败');
+    }
+  };
+
+  const handleRenameStageCategory = (catName: string) => {
+    setDialogConfig({
+      title: `重命名阶段模板分类「${catName}」`,
+      description: '重命名后将同步更新所有关联项目与岗位模板中的大类引用。',
+      confirmText: '确认重命名',
+      fields: [
+        {
+          key: 'newName',
+          label: '新分类名称',
+          type: 'text',
+          required: true,
+          defaultValue: catName,
+        },
+      ],
+      onConfirm: async (vals) => {
+        const nextName = String(vals.newName || '').trim();
+        if (!nextName || nextName === catName) return;
+        setMsg('');
+        try {
+          await apiFetch(`/api/stage-templates/${encodeURIComponent(catName)}/rename`, {
+            method: 'PATCH',
+            body: JSON.stringify({ newName: nextName }),
+          });
+          setStageCat(nextName);
+          await load(nextName);
+          setMsg(`已将阶段模板分类「${catName}」重命名为「${nextName}」`);
+        } catch (err: any) {
+          setMsg(err?.message || '重命名失败');
+        }
+      },
+    });
+  };
+
+  const handleDeleteStageCategory = (cat: { name: string; stageCount: number }) => {
+    setDialogConfig({
+      title: `删除阶段模板分类「${cat.name}」`,
+      description: `确认删除自定义阶段模板分类「${cat.name}」（共 ${cat.stageCount} 个阶段）？若已有项目或岗位模板引用将被拦截。`,
+      confirmText: '确认删除',
+      tone: 'rose',
+      onConfirm: async () => {
+        setMsg('');
+        try {
+          await apiFetch(`/api/stage-templates/${encodeURIComponent(cat.name)}`, {
+            method: 'DELETE',
+          });
+          const nextCat = stageCat === cat.name ? '技术研发类' : stageCat;
+          setStageCat(nextCat);
+          await load(nextCat);
+          setMsg(`已删除阶段模板分类「${cat.name}」`);
+        } catch (err: any) {
+          setMsg(err?.message || '删除阶段模板分类失败');
+        }
+      },
+    });
   };
 
   const handleCreateTemplateSet = async (e: React.FormEvent) => {
@@ -532,16 +643,15 @@ export const AdminSettingsPage: React.FC = () => {
               required
               value={newUser.username}
               onChange={(e) => setNewUser({ ...newUser, username: e.target.value })}
-              placeholder="登录用户名"
+              placeholder="登录账号（填工号，自动关联企微）"
               className="px-2.5 py-2 border border-slate-300 rounded-lg"
             />
             <input
-              required
               type="password"
               minLength={6}
               value={newUser.password}
               onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
-              placeholder="初始密码（至少6位）"
+              placeholder="初始密码（留空默认 123456）"
               className="px-2.5 py-2 border border-slate-300 rounded-lg"
             />
             <input
@@ -562,12 +672,21 @@ export const AdminSettingsPage: React.FC = () => {
             </select>
             <select
               value={newUser.engineerId}
-              onChange={(e) => setNewUser({ ...newUser, engineerId: e.target.value })}
+              onChange={(e) => {
+                const engId = e.target.value;
+                const matchedEng = engineers.find((item) => String(item.id) === String(engId));
+                setNewUser((prev) => ({
+                  ...prev,
+                  engineerId: engId,
+                  username: prev.username.trim() ? prev.username : matchedEng?.engineer_code || '',
+                  displayName: prev.displayName.trim() ? prev.displayName : matchedEng?.name || '',
+                }));
+              }}
               className="px-2.5 py-2 border border-slate-300 rounded-lg"
             >
               <option value="">关联工程师档案(工程师必填)</option>
               {engineers.map((e) => (
-                <option key={e.id} value={e.id}>{e.name}</option>
+                <option key={e.id} value={e.id}>{e.name} ({e.engineer_code})</option>
               ))}
             </select>
             <button
@@ -638,6 +757,19 @@ export const AdminSettingsPage: React.FC = () => {
                         className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 rounded cursor-pointer"
                       >
                         {u.is_active ? '停用' : '启用'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDeleteUserTarget(u);
+                          setDeleteUserErr('');
+                          setDeleteUserBlockers([]);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded cursor-pointer"
+                        title="安全物理删除无业务数据账号（不影响企业微信）"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        删除
                       </button>
                     </td>
                   </tr>
@@ -736,7 +868,10 @@ export const AdminSettingsPage: React.FC = () => {
                 }
                 className="w-full px-2 py-2 border border-slate-300 rounded-lg bg-white"
               >
-                {PROJECT_CATEGORIES.map((pc) => (
+                {(stageCategories.length > 0
+                  ? stageCategories.map((c) => c.name)
+                  : [...PROJECT_CATEGORIES]
+                ).map((pc) => (
                   <option key={pc} value={pc}>{pc}</option>
                 ))}
               </select>
@@ -1067,28 +1202,89 @@ export const AdminSettingsPage: React.FC = () => {
 
       {tab === 'stage-templates' && (
         <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4 text-xs">
+          <form
+            onSubmit={handleCreateStageCategory}
+            className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-4 gap-2.5 items-end"
+          >
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">新阶段模板分类名称 *</label>
+              <input
+                required
+                value={newStageCatForm.name}
+                onChange={(e) => setNewStageCatForm({ ...newStageCatForm, name: e.target.value })}
+                placeholder="如：产线改造类 / 售后维保类"
+                className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block font-medium text-slate-700 mb-1">初始化阶段来源</label>
+              <select
+                value={newStageCatForm.copyFrom}
+                onChange={(e) => setNewStageCatForm({ ...newStageCatForm, copyFrom: e.target.value })}
+                className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="">默认 4 阶段（方案与立项 / 设计与研发 / 调试与验证 / 验收与归档）</option>
+                {stageCategories.map((c) => (
+                  <option key={c.name} value={c.name}>
+                    复制：{c.name}（{c.stageCount} 阶段）
+                  </option>
+                ))}
+              </select>
+            </div>
+            <button
+              type="submit"
+              className="inline-flex items-center justify-center gap-1 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-medium cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" /> 新增阶段模板分类
+            </button>
+          </form>
+
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
-              {PROJECT_CATEGORIES.map((cat) => (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => {
-                    setStageCat(cat);
-                    setEditingStages(
-                      allStageTemplates
-                        .filter((s: any) => s.project_category === cat)
-                        .map((s: any) => ({ stageName: s.stage_name, notes: s.notes || '' }))
-                    );
-                  }}
-                  className={`px-3 py-1.5 rounded-lg font-medium cursor-pointer ${
-                    stageCat === cat
-                      ? 'bg-indigo-600 text-white'
-                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                  }`}
-                >
-                  {cat}
-                </button>
+              {stageCategories.map((cat) => (
+                <div key={cat.name} className="inline-flex items-center rounded-lg overflow-hidden border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStageCat(cat.name);
+                      setEditingStages(
+                        allStageTemplates
+                          .filter((s: any) => s.project_category === cat.name)
+                          .map((s: any) => ({ stageName: s.stage_name, notes: s.notes || '' }))
+                      );
+                    }}
+                    className={`px-3 py-1.5 font-medium cursor-pointer ${
+                      stageCat === cat.name
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {cat.name} ({cat.stageCount})
+                    {cat.isBuiltin && (
+                      <span className="ml-1 text-[10px] opacity-75">·内置</span>
+                    )}
+                  </button>
+                  {!cat.isBuiltin && (
+                    <div className="flex items-center bg-white border-l border-slate-200">
+                      <button
+                        type="button"
+                        title="重命名分类"
+                        onClick={() => handleRenameStageCategory(cat.name)}
+                        className="px-1.5 py-1.5 text-slate-500 hover:text-indigo-600 cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        title="删除分类"
+                        onClick={() => handleDeleteStageCategory(cat)}
+                        className="px-1.5 py-1.5 text-slate-500 hover:text-rose-600 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
               ))}
             </div>
             <button
@@ -1103,7 +1299,7 @@ export const AdminSettingsPage: React.FC = () => {
                       body: JSON.stringify({ stages: editingStages }),
                     }
                   );
-                  await load();
+                  await load(stageCat);
                   setMsg(`已保存「${stageCat}」默认阶段模板`);
                 } catch (err: any) {
                   setMsg(err?.message || '保存失败');
@@ -2205,6 +2401,125 @@ export const AdminSettingsPage: React.FC = () => {
               {aiSaving ? '正在保存...' : '保存 AI 配置'}
             </button>
           </form>
+        </div>
+      )}
+
+      {deleteUserTarget && (
+        <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-5 space-y-4 text-xs">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
+                <Trash2 className="w-4 h-4 text-rose-600" />
+                安全物理删除系统账号
+              </h3>
+              <button
+                type="button"
+                disabled={deleteUserBusy}
+                onClick={() => setDeleteUserTarget(null)}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-2 text-slate-600 leading-relaxed">
+              <p>
+                确定要物理删除账号 <strong className="text-slate-900">{deleteUserTarget.display_name}</strong>（登录名{' '}
+                <code className="font-mono text-slate-800">{deleteUserTarget.username}</code>）吗？
+              </p>
+              <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] space-y-1">
+                <div>• 本操作仅清理<strong>本系统内部</strong>账号数据（若为工程师角色且无业务记录，将同步清理其工程师档案）。</div>
+                <div>• <strong>绝对不会</strong>修改或删除企业微信通讯录中的任何人员或部门数据。</div>
+                <div>• 若账号担任项目 PM 或存在历史业务数据，系统将自动拦截并提示改用「停用」。</div>
+              </div>
+            </div>
+
+            {deleteUserErr && (
+              <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 space-y-2">
+                <div className="font-medium">{deleteUserErr}</div>
+                {deleteUserBlockers.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {deleteUserBlockers.map((b) => (
+                      <span
+                        key={b.label}
+                        className="px-2 py-0.5 rounded bg-white border border-rose-200 text-[11px] text-rose-700"
+                      >
+                        {b.label}：{b.count} 条
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                disabled={deleteUserBusy}
+                onClick={() => setDeleteUserTarget(null)}
+                className="px-3.5 py-2 border border-slate-300 rounded-lg text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                取消
+              </button>
+              {deleteUserErr && Number(deleteUserTarget.is_active) === 1 && (
+                <button
+                  type="button"
+                  disabled={deleteUserBusy}
+                  onClick={async () => {
+                    setDeleteUserBusy(true);
+                    try {
+                      await apiFetch(`/api/users/${deleteUserTarget.id}`, {
+                        method: 'PATCH',
+                        body: JSON.stringify({ isActive: false }),
+                      });
+                      const uName = deleteUserTarget.username;
+                      setDeleteUserTarget(null);
+                      setMsg(`账号「${uName}」已停用，历史数据已完整保留。`);
+                      await load();
+                    } catch (err: any) {
+                      setDeleteUserErr(err?.message || '停用失败');
+                    } finally {
+                      setDeleteUserBusy(false);
+                    }
+                  }}
+                  className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-medium rounded-lg cursor-pointer"
+                >
+                  改为停用
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={deleteUserBusy}
+                onClick={async () => {
+                  setDeleteUserBusy(true);
+                  setDeleteUserErr('');
+                  setDeleteUserBlockers([]);
+                  try {
+                    const res = await apiFetch<{
+                      deletedUsername: string;
+                      deletedEngineerToo?: boolean;
+                    }>(`/api/users/${deleteUserTarget.id}`, { method: 'DELETE' });
+                    setDeleteUserTarget(null);
+                    setMsg(
+                      `已安全物理删除账号「${res.deletedUsername}」${
+                        res.deletedEngineerToo ? '及关联空工程师档案' : ''
+                      }，企业微信数据不受影响。`
+                    );
+                    await load();
+                  } catch (err: any) {
+                    setDeleteUserErr(err?.message || '物理删除账号失败');
+                    if (Array.isArray(err?.data?.blockers)) {
+                      setDeleteUserBlockers(err.data.blockers);
+                    }
+                  } finally {
+                    setDeleteUserBusy(false);
+                  }
+                }}
+                className="px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-medium rounded-lg cursor-pointer"
+              >
+                {deleteUserBusy ? '校验并删除中...' : '确认安全物理删除'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

@@ -11,7 +11,13 @@ import {
   requireAuth,
   requireRoles,
 } from '../auth.js';
-import { escapeCsvCell, getLevelBenchmark, isValidIsoDate, nextCode } from '../helpers.js';
+import {
+  computeEngineerStageNodeMetrics,
+  escapeCsvCell,
+  getLevelBenchmark,
+  isValidIsoDate,
+  nextCode,
+} from '../helpers.js';
 import {
   createBackupSnapshot,
   isSafeBackupFilename,
@@ -19,12 +25,20 @@ import {
   resolveBackupFilePath,
 } from '../backup.js';
 import {
+  buildDeptPath,
+  getWecomDirectoryIndex,
+  matchWecomMember,
+} from '../wecom.js';
+import {
   calcStandardRate,
+  DEFAULT_INITIAL_PASSWORD,
   DEFAULT_LEVEL_CONFIG,
+  getCurrentWeekCode,
   getDefaultStandardRate,
   getLocalDateStr,
   JOB_ROLES,
   PROJECT_CATEGORIES,
+  STAGE_CHAINS,
   getLocalDateTimeStr,
   normalizeExpLevel,
   type ExpLevel,
@@ -247,14 +261,14 @@ authAndMasterRouter.post(
   '/users',
   requireAuth,
   requireRoles('admin'),
-  (req, res) => {
+  async (req, res) => {
     const { username, password, displayName, role, engineerId, department, wecomUserid } =
       req.body || {};
     const cleanUsername = String(username || '').trim();
     const cleanDisplayName = String(displayName || '').trim();
-    const cleanPassword = String(password || '');
-    if (!cleanUsername || !cleanDisplayName || !cleanPassword.trim() || !role) {
-      res.status(400).json({ error: '用户名、密码、姓名、角色为必填项' });
+    const cleanPassword = String(password || '').trim() || DEFAULT_INITIAL_PASSWORD;
+    if (!cleanUsername || !cleanDisplayName || !role) {
+      res.status(400).json({ error: '用户名、姓名、角色为必填项' });
       return;
     }
     if (!['admin', 'dispatcher', 'pm', 'engineer', 'hr'].includes(String(role))) {
@@ -285,32 +299,61 @@ authAndMasterRouter.post(
         return;
       }
     }
-    const cleanWecom = wecomUserid !== undefined ? String(wecomUserid || '').trim() : '';
-    if (cleanWecom) {
+    let resolvedWecom = wecomUserid !== undefined ? String(wecomUserid || '').trim() : '';
+    let resolvedDeptIds: number[] = [];
+    let resolvedDeptPath = '';
+
+    const wecomDir = await getWecomDirectoryIndex().catch(() => null);
+    if (resolvedWecom) {
       const dupWx = db
         .prepare(`SELECT id, username FROM users WHERE LOWER(wecom_userid) = LOWER(?)`)
-        .get(cleanWecom) as { id: number; username: string } | undefined;
+        .get(resolvedWecom) as { id: number; username: string } | undefined;
       if (dupWx) {
-        res.status(400).json({ error: `企业微信账号「${cleanWecom}」已被账号「${dupWx.username}」绑定` });
+        res.status(400).json({ error: `企业微信账号「${resolvedWecom}」已被账号「${dupWx.username}」绑定` });
         return;
       }
+      const wxHit = wecomDir?.byUserId.get(resolvedWecom.toLowerCase());
+      if (wxHit) {
+        resolvedDeptIds = wxHit.department || [];
+        resolvedDeptPath = buildDeptPath(resolvedDeptIds, wecomDir!.deptMap);
+      }
+    } else if (wecomDir?.ready) {
+      const matched = matchWecomMember(wecomDir, {
+        empNo: cleanUsername,
+        name: cleanDisplayName,
+      });
+      if (matched) {
+        const taken = db
+          .prepare(`SELECT id FROM users WHERE LOWER(wecom_userid) = LOWER(?)`)
+          .get(matched.member.userid);
+        if (!taken) {
+          resolvedWecom = matched.member.userid;
+          resolvedDeptIds = matched.deptIds;
+          resolvedDeptPath = matched.deptPath;
+        }
+      }
     }
+
+    const finalDept = String(department || '').trim() || resolvedDeptPath || '';
+    const finalDeptIdsJson = JSON.stringify(resolvedDeptIds);
+
     db.exec('BEGIN');
     try {
       const result = db
         .prepare(
-          `INSERT INTO users (username, password_hash, display_name, role, engineer_id, department, is_active, wecom_userid, wecom_bound_at)
-           VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`
+          `INSERT INTO users (username, password_hash, display_name, role, engineer_id, department, is_active, wecom_userid, wecom_bound_at, wecom_dept_ids)
+           VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
         )
         .run(
-          String(username).trim(),
-          hashPassword(String(password)),
-          String(displayName).trim(),
+          cleanUsername,
+          hashPassword(cleanPassword),
+          cleanDisplayName,
           role,
           engineerId || null,
-          department || '',
-          cleanWecom || null,
-          cleanWecom ? getLocalDateTimeStr() : ''
+          finalDept,
+          resolvedWecom || null,
+          resolvedWecom ? getLocalDateTimeStr() : '',
+          finalDeptIdsJson
         );
       if (engineerId) {
         db.prepare(`UPDATE engineers SET is_active = 1 WHERE id = ?`).run(Number(engineerId));
@@ -319,12 +362,16 @@ authAndMasterRouter.post(
       writeAuditLog({
         module: '权限与账号',
         action: '新建账号',
-        targetCode: String(username).trim(),
-        detail: `创建账号 ${username}（姓名：${displayName}，角色：${role}）`,
+        targetCode: cleanUsername,
+        detail: `创建账号 ${cleanUsername}（姓名：${cleanDisplayName}，角色：${role}${resolvedWecom ? `，已关联企微 ${resolvedWecom}` : ''}）`,
         operatorName: req.user!.displayName,
         operatorRole: req.user!.role,
       });
-      res.status(201).json({ id: Number(result.lastInsertRowid) });
+      res.status(201).json({
+        id: Number(result.lastInsertRowid),
+        wecomMatched: Boolean(resolvedWecom),
+        wecomUserid: resolvedWecom || null,
+      });
     } catch (err: any) {
       try {
         db.exec('ROLLBACK');
@@ -446,6 +493,13 @@ authAndMasterRouter.patch(
       } else if (existing.engineer_id && nextActive === 0) {
         db.prepare(`UPDATE engineers SET is_active = 0 WHERE id = ?`).run(existing.engineer_id);
       }
+      if (displayName !== undefined && String(displayName).trim() && String(displayName).trim() !== String(existing.display_name)) {
+        const nextDispName = String(displayName).trim();
+        db.prepare(`UPDATE projects SET pm_name = ? WHERE pm_user_id = ?`).run(nextDispName, id);
+        if (nextEngId) {
+          db.prepare(`UPDATE engineers SET name = ? WHERE id = ?`).run(nextDispName, nextEngId);
+        }
+      }
       const shouldBumpToken =
         nextActive === 0 ||
         nextRole !== existing.role ||
@@ -476,6 +530,117 @@ authAndMasterRouter.patch(
         // ignore
       }
       res.status(400).json({ error: err?.message || '更新账号失败' });
+    }
+  }
+);
+
+function getEngineerDeleteBlockers(engineerId: number): { label: string; count: number }[] {
+  const checks: { label: string; sql: string }[] = [
+    { label: '担任主责工程师的项目', sql: `SELECT COUNT(*) as cnt FROM projects WHERE lead_engineer_id = ?` },
+    { label: '项目成员记录', sql: `SELECT COUNT(*) as cnt FROM project_members WHERE engineer_id = ?` },
+    { label: '跨业务借用单', sql: `SELECT COUNT(*) as cnt FROM borrow_requests WHERE engineer_id = ?` },
+    { label: '开放池认领记录', sql: `SELECT COUNT(*) as cnt FROM project_claims WHERE engineer_id = ?` },
+    { label: '周工时额度记录', sql: `SELECT COUNT(*) as cnt FROM weekly_quotas WHERE engineer_id = ?` },
+    { label: '周派工单', sql: `SELECT COUNT(*) as cnt FROM dispatches WHERE engineer_id = ?` },
+    { label: '维保任务单', sql: `SELECT COUNT(*) as cnt FROM maintenance_orders WHERE engineer_id = ?` },
+    { label: '工时报工记录', sql: `SELECT COUNT(*) as cnt FROM timesheets WHERE engineer_id = ?` },
+    { label: '质量/DCN/投诉记录', sql: `SELECT COUNT(*) as cnt FROM quality_records WHERE engineer_id = ?` },
+    { label: '月度考勤快照', sql: `SELECT COUNT(*) as cnt FROM attendance_snapshots WHERE engineer_id = ?` },
+    { label: '月度盈亏结算记录', sql: `SELECT COUNT(*) as cnt FROM monthly_settlements WHERE engineer_id = ?` },
+    { label: '钉钉逐日考勤明细', sql: `SELECT COUNT(*) as cnt FROM dingtalk_daily_records WHERE engineer_id = ?` },
+    { label: '钉钉考勤核对记录', sql: `SELECT COUNT(*) as cnt FROM dingtalk_reconciliations WHERE engineer_id = ?` },
+    { label: 'HR 未来人力供给调整', sql: `SELECT COUNT(*) as cnt FROM future_supply_adjustments WHERE engineer_id = ?` },
+  ];
+  const blockers: { label: string; count: number }[] = [];
+  for (const c of checks) {
+    const row = db.prepare(c.sql).get(engineerId) as { cnt: number } | undefined;
+    const count = Number(row?.cnt || 0);
+    if (count > 0) blockers.push({ label: c.label, count });
+  }
+  return blockers;
+}
+
+authAndMasterRouter.delete(
+  '/users/:id',
+  requireAuth,
+  requireRoles('admin'),
+  (req, res) => {
+    const id = Number(req.params.id);
+    if (id === req.user!.userId) {
+      res.status(400).json({ error: '不可删除当前正在登录的管理员账号' });
+      return;
+    }
+    const existing = db
+      .prepare(`SELECT * FROM users WHERE id = ?`)
+      .get(id) as Record<string, any> | undefined;
+    if (!existing) {
+      res.status(404).json({ error: '账号不存在' });
+      return;
+    }
+    if (existing.role === 'admin' && Number(existing.is_active) === 1) {
+      const otherAdmin = db
+        .prepare(`SELECT COUNT(*) as cnt FROM users WHERE role = 'admin' AND is_active = 1 AND id != ?`)
+        .get(id) as { cnt: number };
+      if (Number(otherAdmin?.cnt || 0) === 0) {
+        res.status(400).json({ error: '操作被拒绝：必须保留至少 1 个启用状态的系统管理员账号' });
+        return;
+      }
+    }
+    const pmProjects = db
+      .prepare(`SELECT COUNT(*) as cnt FROM projects WHERE pm_user_id = ?`)
+      .get(id) as { cnt: number };
+    if (Number(pmProjects?.cnt || 0) > 0) {
+      res.status(400).json({
+        error: `该账号仍担任 ${pmProjects.cnt} 个项目的负责 PM，请先在项目中移交 PM 或改用「停用」处理`,
+        canDeactivate: true,
+      });
+      return;
+    }
+
+    const linkedEngId = existing.engineer_id ? Number(existing.engineer_id) : null;
+    if (existing.role === 'engineer' && linkedEngId) {
+      const blockers = getEngineerDeleteBlockers(linkedEngId);
+      if (blockers.length > 0) {
+        const summary = blockers.map((b) => `${b.label} ${b.count} 条`).join('、');
+        res.status(400).json({
+          error: `关联工程师档案存在历史业务数据（${summary}），为保障财务核算与审计溯源完整，禁止物理删除，请改用「停用」处理！`,
+          blockers,
+          canDeactivate: true,
+        });
+        return;
+      }
+    }
+
+    let deletedEngineerToo = false;
+    db.exec('BEGIN');
+    try {
+      db.prepare(`DELETE FROM users WHERE id = ?`).run(id);
+      if (existing.role === 'engineer' && linkedEngId) {
+        const otherRefs = db
+          .prepare(`SELECT COUNT(*) as cnt FROM users WHERE engineer_id = ?`)
+          .get(linkedEngId) as { cnt: number };
+        if (Number(otherRefs?.cnt || 0) === 0) {
+          const engDel = db.prepare(`DELETE FROM engineers WHERE id = ?`).run(linkedEngId);
+          deletedEngineerToo = engDel.changes > 0;
+        }
+      }
+      writeAuditLog({
+        module: '权限与账号',
+        action: '安全物理删除账号',
+        targetCode: existing.username,
+        detail: `管理员物理删除无业务数据账号 ${existing.username}（${existing.display_name} / ${existing.role}）${deletedEngineerToo ? '，并同步清理关联空工程师档案' : ''}（仅清理本系统数据，不影响企业微信）`,
+        operatorName: req.user!.displayName,
+        operatorRole: req.user!.role,
+      });
+      db.exec('COMMIT');
+      res.json({ ok: true, deletedUsername: existing.username, deletedEngineerToo });
+    } catch (err: any) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      res.status(400).json({ error: err?.message || '删除账号失败' });
     }
   }
 );
@@ -531,6 +696,9 @@ authAndMasterRouter.put(
         target_utilization = excluded.target_utilization,
         updated_at = datetime('now', 'localtime')
     `);
+    const syncEngStmt = db.prepare(
+      `UPDATE engineers SET standard_rate = ? WHERE exp_level = ?`
+    );
     db.exec('BEGIN');
     try {
       for (const item of items) {
@@ -538,11 +706,13 @@ authAndMasterRouter.put(
         if (!normLvl) {
           throw new Error(`无效经验等级：${item.exp_level || ''}`);
         }
+        const nextRateVal = Number(item.benchmark_rate);
         stmt.run(
           normLvl,
-          Number(item.benchmark_rate),
+          nextRateVal,
           Number(item.target_utilization)
         );
+        syncEngStmt.run(nextRateVal, normLvl);
       }
       db.exec('COMMIT');
     } catch (err: any) {
@@ -553,7 +723,7 @@ authAndMasterRouter.put(
     writeAuditLog({
       module: '基础配置',
       action: '更新等级工价与利用率标准',
-      detail: `更新了 ${items.length} 条岗位等级基准工价/目标利用率`,
+      detail: `更新了 ${items.length} 条岗位等级基准工价/目标利用率（已同步更新对应等级工程师单价）`,
       operatorName: req.user!.displayName,
       operatorRole: req.user!.role,
     });
@@ -629,7 +799,7 @@ authAndMasterRouter.post(
       res.status(400).json({ error: '模板名称不能为空' });
       return;
     }
-    if (!PROJECT_CATEGORIES.includes(defaultProjectCategory as any)) {
+    if (!getValidProjectCategories().includes(defaultProjectCategory)) {
       res.status(400).json({ error: `无效的默认项目大类：${defaultProjectCategory}` });
       return;
     }
@@ -729,7 +899,7 @@ authAndMasterRouter.patch(
       res.status(400).json({ error: '模板名称不能为空' });
       return;
     }
-    if (!PROJECT_CATEGORIES.includes(nextCat as any)) {
+    if (!getValidProjectCategories().includes(nextCat)) {
       res.status(400).json({ error: `无效的默认项目大类：${nextCat}` });
       return;
     }
@@ -1013,23 +1183,68 @@ authAndMasterRouter.delete(
   requireAuth,
   requireRoles('admin'),
   (req, res) => {
-    db.prepare(`DELETE FROM role_templates WHERE id = ?`).run(Number(req.params.id));
+    const id = Number(req.params.id);
+    const existing = db.prepare(`SELECT * FROM role_templates WHERE id = ?`).get(id) as Record<string, any> | undefined;
+    db.prepare(`DELETE FROM role_templates WHERE id = ?`).run(id);
+    writeAuditLog({
+      module: '岗位模板',
+      action: '删除岗位模板明细',
+      targetCode: `TPL-${id}`,
+      detail: existing
+        ? `删除模板「${existing.template_category}」岗位行 ${existing.job_role}-${existing.exp_level}`
+        : `删除模板行 #${id}`,
+      operatorName: req.user!.displayName,
+      operatorRole: req.user!.role,
+    });
     res.json({ ok: true });
   }
 );
+
+function getValidProjectCategories(): string[] {
+  const customRows = db
+    .prepare(`SELECT project_category FROM stage_templates GROUP BY project_category ORDER BY MIN(id) ASC`)
+    .all() as { project_category: string }[];
+  const out: string[] = [...PROJECT_CATEGORIES];
+  for (const r of customRows) {
+    const cat = String(r.project_category || '').trim();
+    if (cat && !out.includes(cat)) out.push(cat);
+  }
+  return out;
+}
+
+function matchesEngineerStatusFilter(e: Record<string, any>, statusFilter: string): boolean {
+  if (!statusFilter) return true;
+  if (statusFilter === '在岗') return e.attendanceStatus === '在岗';
+  if (statusFilter === '出差') return e.attendanceStatus === '出差';
+  if (statusFilter === '休假') return e.attendanceStatus === '休假';
+  if (statusFilter === '待派中') {
+    return e.attendanceStatus === '在岗' && e.occupancyStatus === '待派中';
+  }
+  if (statusFilter === '项目占用中') {
+    return (
+      e.attendanceStatus !== '休假' &&
+      e.attendanceStatus !== '已停用' &&
+      e.occupancyStatus === '项目占用中'
+    );
+  }
+  return e.status === statusFilter;
+}
 
 // ==================== 5. 工程师资源档案管理（含自动回写绩效与能力画像） ====================
 authAndMasterRouter.get('/engineers', requireAuth, (req, res) => {
   const user = req.user!;
   // 严格 RBAC：工程师角色只返回本人完整档案（若查询 scope=team_basic 则仅返回基础姓名岗位供项目内展示）
   const scope = String(req.query.scope || 'full');
+  const statusFilter = String(req.query.status || '').trim();
 
   if (user.role === 'engineer' && scope !== 'basic') {
     if (!user.engineerId) {
       res.json({ engineers: [] });
       return;
     }
-    const eng = buildEnrichedEngineers(user.engineerId);
+    const eng = buildEnrichedEngineers(user.engineerId)
+      .filter((e) => matchesEngineerStatusFilter(e, statusFilter))
+      .map(({ dcnTotalCost: _d, ...rest }) => rest);
     res.json({ engineers: eng });
     return;
   }
@@ -1057,7 +1272,7 @@ authAndMasterRouter.get('/engineers', requireAuth, (req, res) => {
     return;
   }
 
-  const list = buildEnrichedEngineers();
+  const list = buildEnrichedEngineers().filter((e) => matchesEngineerStatusFilter(e, statusFilter));
   if (user.role === 'dispatcher') {
     res.json({
       engineers: list.map(({ recentThreeMonthProfit: _p, avgUtilization: _u, ...rest }) => rest),
@@ -1065,6 +1280,9 @@ authAndMasterRouter.get('/engineers', requireAuth, (req, res) => {
     return;
   }
   if (user.role === 'pm') {
+    const threeMonthsAgoDate = new Date();
+    threeMonthsAgoDate.setMonth(threeMonthsAgoDate.getMonth() - 3);
+    const threeMonthsAgoMonth = threeMonthsAgoDate.toISOString().slice(0, 7);
     const pmEngIds = new Set<number>(
       (
         db
@@ -1072,9 +1290,17 @@ authAndMasterRouter.get('/engineers', requireAuth, (req, res) => {
             `SELECT DISTINCT pm.engineer_id
              FROM project_members pm
              JOIN projects p ON p.id = pm.project_id
-             WHERE p.pm_user_id = ?`
+             WHERE p.pm_user_id = ?
+               AND (
+                 pm.member_status = '在组'
+                 OR (
+                   pm.member_status = '已退出'
+                   AND TRIM(COALESCE(pm.exit_date, '')) != ''
+                   AND substr(TRIM(pm.exit_date), 1, 7) >= ?
+                 )
+               )`
           )
-          .all(user.userId) as { engineer_id: number }[]
+          .all(user.userId, threeMonthsAgoMonth) as { engineer_id: number }[]
       ).map((r) => Number(r.engineer_id))
     );
     res.json({
@@ -1092,6 +1318,43 @@ authAndMasterRouter.get('/engineers', requireAuth, (req, res) => {
 });
 
 function buildEnrichedEngineers(onlyId?: number) {
+  const currentWeek = getCurrentWeekCode();
+  const stageNodeMap = computeEngineerStageNodeMetrics();
+  const linkedUsers = db
+    .prepare(
+      `SELECT engineer_id, wecom_userid, department, wecom_dept_ids
+       FROM users
+       WHERE engineer_id IS NOT NULL AND is_active = 1`
+    )
+    .all() as {
+    engineer_id: number;
+    wecom_userid: string | null;
+    department: string | null;
+    wecom_dept_ids: string | null;
+  }[];
+  const userMetaByEngId = new Map<
+    number,
+    { wecom_userid: string; department: string; wecom_dept_ids: number[] }
+  >();
+  for (const lu of linkedUsers) {
+    let deptIds: number[] = [];
+    if (lu.wecom_dept_ids) {
+      try {
+        const parsed = JSON.parse(lu.wecom_dept_ids);
+        if (Array.isArray(parsed)) {
+          deptIds = parsed.map((x) => Number(x)).filter((n) => Number.isFinite(n) && n > 0);
+        }
+      } catch {
+        deptIds = [];
+      }
+    }
+    userMetaByEngId.set(Number(lu.engineer_id), {
+      wecom_userid: String(lu.wecom_userid || '').trim(),
+      department: String(lu.department || '').trim(),
+      wecom_dept_ids: deptIds,
+    });
+  }
+
   const rows = (
     onlyId
       ? db.prepare(`SELECT * FROM engineers WHERE id = ?`).all(onlyId)
@@ -1107,6 +1370,45 @@ function buildEnrichedEngineers(onlyId?: number) {
          WHERE pm.engineer_id = ? AND pm.member_status = '在组' AND p.status = '进行中'`
       )
       .all(e.id) as Record<string, any>[];
+
+    const weekDispatchRow = db
+      .prepare(
+        `SELECT COALESCE(SUM(d.dispatch_hours), 0) as h
+         FROM dispatches d
+         JOIN projects p ON p.id = d.project_id
+         WHERE d.engineer_id = ?
+           AND UPPER(TRIM(d.week_code)) = ?
+           AND d.dispatch_status IN ('待确认', '已派工', '超派工待协调')
+           AND p.status NOT IN ('已终止', '归档')`
+      )
+      .get(e.id, currentWeek) as { h: number } | undefined;
+    const currentWeekDispatchHours = Number(weekDispatchRow?.h || 0);
+
+    const isActive = Number(e.is_active ?? 1) !== 0;
+    const attendanceStatus: '在岗' | '出差' | '休假' | '已停用' = !isActive
+      ? '已停用'
+      : e.status === '休假'
+      ? '休假'
+      : e.status === '出差'
+      ? '出差'
+      : '在岗';
+    const hasActiveOccupancy = activeProjRows.length > 0 || currentWeekDispatchHours > 0;
+    const occupancyStatus: '项目占用中' | '待派中' | '休假' | '已停用' = !isActive
+      ? '已停用'
+      : attendanceStatus === '休假'
+      ? '休假'
+      : hasActiveOccupancy
+      ? '项目占用中'
+      : '待派中';
+    const realtimeStatus: '在岗' | '出差' | '待派中' | '项目占用中' | '休假' | '已停用' = !isActive
+      ? '已停用'
+      : attendanceStatus === '休假'
+      ? '休假'
+      : attendanceStatus === '出差'
+      ? '出差'
+      : hasActiveOccupancy
+      ? '项目占用中'
+      : '待派中';
 
     const historyProjCount = (
       db
@@ -1204,10 +1506,25 @@ function buildEnrichedEngineers(onlyId?: number) {
         ? Number((hoursStat.non_home_hours / hoursStat.eff_hours).toFixed(4))
         : 0;
 
+    const userMeta = userMetaByEngId.get(Number(e.id));
+    const stageNodeStat = stageNodeMap.get(Number(e.id));
+
     return {
       ...e,
       skill_tags: safeParseJsonArray(e.skill_tags),
+      wecom_userid: userMeta?.wecom_userid || '',
+      department: userMeta?.department || '',
+      wecom_dept_ids: userMeta?.wecom_dept_ids || [],
+      stageNodeTotalCount: stageNodeStat?.totalNodes || 0,
+      stageNodeOnTimeCount: stageNodeStat?.onTimeNodes || 0,
+      stageNodeOverdueCount: stageNodeStat?.overdueNodes || 0,
+      stageNodeOnTimeRate: stageNodeStat?.nodeOnTimeRate ?? null,
+      stageNodeAvgDevDays: stageNodeStat?.avgNodeDevDays ?? null,
       activeProjects: activeProjRows,
+      currentWeekDispatchHours: Number(currentWeekDispatchHours.toFixed(1)),
+      attendanceStatus,
+      occupancyStatus,
+      realtimeStatus,
       historyProjectCount: historyProjCount,
       effectiveHoursTotal: Number(hoursStat.eff_hours.toFixed(1)),
       nonHomeHours: Number(hoursStat.non_home_hours.toFixed(1)),
@@ -1251,20 +1568,34 @@ authAndMasterRouter.get('/engineers/:id/dossier', requireAuth, (req, res) => {
     res.status(404).json({ error: '工程师档案不存在' });
     return;
   }
+  const threeMonthsAgoDate = new Date();
+  threeMonthsAgoDate.setMonth(threeMonthsAgoDate.getMonth() - 3);
+  const threeMonthsAgoMonth = threeMonthsAgoDate.toISOString().slice(0, 7);
   const isPmMember =
     user.role === 'pm'
       ? Boolean(
           db
             .prepare(
               `SELECT 1 FROM project_members pm JOIN projects p ON p.id = pm.project_id
-               WHERE pm.engineer_id = ? AND p.pm_user_id = ? LIMIT 1`
+               WHERE pm.engineer_id = ? AND p.pm_user_id = ?
+                 AND (
+                   pm.member_status = '在组'
+                   OR (
+                     pm.member_status = '已退出'
+                     AND TRIM(COALESCE(pm.exit_date, '')) != ''
+                     AND substr(TRIM(pm.exit_date), 1, 7) >= ?
+                   )
+                 )
+               LIMIT 1`
             )
-            .get(id, user.userId)
+            .get(id, user.userId, threeMonthsAgoMonth)
         )
       : true;
   const engineerOut =
     user.role === 'dispatcher'
       ? (({ recentThreeMonthProfit: _p, avgUtilization: _u, ...rest }) => rest)(list[0])
+      : user.role === 'engineer'
+      ? (({ dcnTotalCost: _d, ...rest }) => rest)(list[0])
       : user.role === 'pm' && !isPmMember
       ? (({ recentThreeMonthProfit: _p, avgUtilization: _u, dcnTotalCost: _d, ...rest }) => rest)(list[0])
       : list[0];
@@ -1316,7 +1647,7 @@ authAndMasterRouter.get('/engineers/:id/dossier', requireAuth, (req, res) => {
       : db
           .prepare(`SELECT * FROM monthly_settlements WHERE engineer_id = ? ORDER BY month_code DESC`)
           .all(id);
-  const qualityRecords = (
+  const rawQualityRecords = (
     user.role === 'pm'
       ? db
           .prepare(
@@ -1336,7 +1667,11 @@ authAndMasterRouter.get('/engineers/:id/dossier', requireAuth, (req, res) => {
              ORDER BY q.occur_date DESC`
           )
           .all(id)
-  );
+  ) as Record<string, any>[];
+  const qualityRecords =
+    user.role === 'engineer'
+      ? rawQualityRecords.map(({ dcn_material_cost: _m, dcn_labor_cost: _l, ...rest }) => rest)
+      : rawQualityRecords;
   const maintenanceRecords = (
     user.role === 'pm'
       ? db
@@ -1372,7 +1707,7 @@ authAndMasterRouter.post(
   '/engineers',
   requireAuth,
   requireRoles('admin', 'dispatcher', 'pm', 'hr'),
-  (req, res) => {
+  async (req, res) => {
     const {
       engineerCode,
       name,
@@ -1426,18 +1761,32 @@ authAndMasterRouter.post(
       return;
     }
 
+    const wecomDir = await getWecomDirectoryIndex().catch(() => null);
+    const wecomMatch = matchWecomMember(wecomDir, {
+      empNo: String(engineerCode || '').trim(),
+      name: String(name || '').trim(),
+    });
+    let resolvedWecomCode = '';
+    if (!String(engineerCode || '').trim() && wecomMatch?.member.empNo) {
+      const dupEmp = db
+        .prepare(`SELECT id FROM engineers WHERE LOWER(engineer_code) = LOWER(?)`)
+        .get(wecomMatch.member.empNo);
+      if (!dupEmp) resolvedWecomCode = wecomMatch.member.empNo;
+    }
+
     const code =
       String(engineerCode || '').trim() ||
+      resolvedWecomCode ||
       nextCode('ENG', 'engineers', 'engineer_code');
     const benchmark = getLevelBenchmark(normExpLevel);
-    const rate =
-      standardRate !== undefined && standardRate !== null && String(standardRate).trim() !== ''
-        ? Number(standardRate)
-        : benchmark.benchmarkRate;
-    if (!Number.isFinite(rate) || rate <= 0) {
-      res.status(400).json({ error: '标准单价必须为大于 0 的数字' });
-      return;
+    if (standardRate !== undefined && standardRate !== null && String(standardRate).trim() !== '') {
+      const checkRate = Number(standardRate);
+      if (!Number.isFinite(checkRate) || checkRate <= 0) {
+        res.status(400).json({ error: '标准单价必须为大于 0 的数字' });
+        return;
+      }
     }
+    const rate = benchmark.benchmarkRate;
     const warnThr = coreWarningThreshold !== undefined && coreWarningThreshold !== '' ? Number(coreWarningThreshold) : 0.3;
     if (!Number.isFinite(warnThr) || warnThr < 0 || warnThr > 1) {
       res.status(400).json({ error: '跨业务预警阈值必须在 0 ~ 1 之间' });
@@ -1446,7 +1795,7 @@ authAndMasterRouter.post(
 
     const shouldCreateAccount = Boolean(createAccount);
     const loginUsername = String(accountUsername || code).trim().toLowerCase();
-    const loginPassword = String(accountPassword || 'Erp@2026').trim();
+    const loginPassword = String(accountPassword || DEFAULT_INITIAL_PASSWORD).trim();
     if (shouldCreateAccount) {
       if (!loginUsername || /\s/.test(loginUsername) || loginUsername.length < 2) {
         res.status(400).json({ error: '登录用户名至少 2 个字符且不可包含空白字符' });
@@ -1497,16 +1846,30 @@ authAndMasterRouter.post(
         );
 
       const newEngId = Number(r.lastInsertRowid);
+      let boundWecomUserid = '';
       if (shouldCreateAccount) {
+        if (wecomMatch) {
+          const taken = db
+            .prepare(`SELECT id FROM users WHERE LOWER(wecom_userid) = LOWER(?)`)
+            .get(wecomMatch.member.userid);
+          if (!taken) boundWecomUserid = wecomMatch.member.userid;
+        }
+        const deptPathVal =
+          (wecomMatch?.deptPath || '') ||
+          (resourceType === 'CORE' ? String(homeBusiness).trim() : '弹性资源池');
+        const deptIdsJsonVal = wecomMatch ? JSON.stringify(wecomMatch.deptIds || []) : '[]';
         db.prepare(
-          `INSERT INTO users (username, password_hash, display_name, role, engineer_id, department, is_active)
-           VALUES (?, ?, ?, 'engineer', ?, ?, 1)`
+          `INSERT INTO users (username, password_hash, display_name, role, engineer_id, department, is_active, wecom_userid, wecom_bound_at, wecom_dept_ids)
+           VALUES (?, ?, ?, 'engineer', ?, ?, 1, ?, ?, ?)`
         ).run(
           loginUsername,
           hashPassword(loginPassword),
           String(name).trim(),
           newEngId,
-          resourceType === 'CORE' ? String(homeBusiness).trim() : '弹性资源池'
+          deptPathVal,
+          boundWecomUserid || null,
+          boundWecomUserid ? getLocalDateTimeStr() : '',
+          deptIdsJsonVal
         );
       }
       db.exec('COMMIT');
@@ -1515,7 +1878,7 @@ authAndMasterRouter.post(
         module: '工程师档案',
         action: '新增工程师',
         targetCode: code,
-        detail: `新增工程师 ${name}（${resourceType} / ${jobRole}-${expLevel}，单价 ¥${rate}/h）${shouldCreateAccount ? `，并同步创建工程师账号 ${loginUsername}` : ''}`,
+        detail: `新增工程师 ${name}（${resourceType} / ${jobRole}-${expLevel}，单价 ¥${rate}/h）${shouldCreateAccount ? `，并同步创建工程师账号 ${loginUsername}` : ''}${boundWecomUserid ? `（已自动关联企微 ${boundWecomUserid}）` : ''}`,
         operatorName: req.user!.displayName,
         operatorRole: req.user!.role,
       });
@@ -1525,6 +1888,9 @@ authAndMasterRouter.post(
         engineerCode: code,
         accountCreated: shouldCreateAccount,
         accountUsername: shouldCreateAccount ? loginUsername : null,
+        wecomMatched: Boolean(boundWecomUserid),
+        wecomUserid: boundWecomUserid || null,
+        wecomDeptPath: wecomMatch?.deptPath || '',
       });
     } catch (err: any) {
       try {
@@ -1563,6 +1929,7 @@ authAndMasterRouter.put(
       hireDate,
       contact,
       notes,
+      isActive,
     } = req.body || {};
 
     const nextType = resourceType ?? existing.resource_type;
@@ -1610,6 +1977,49 @@ authAndMasterRouter.put(
 
     const nextEngName = name !== undefined ? String(name).trim() || existing.name : existing.name;
     const cleanNextHome = nextType === 'CORE' ? String(nextHome).trim() : '';
+    const nextRate = getLevelBenchmark(nextExpLevel).benchmarkRate;
+    const nextEngActive =
+      isActive !== undefined && ['admin', 'hr'].includes(req.user!.role)
+        ? isActive
+          ? 1
+          : 0
+        : Number(existing.is_active ?? 1);
+
+    if (isActive !== undefined && ['admin', 'hr'].includes(req.user!.role)) {
+      const linkedUsers = db
+        .prepare(`SELECT id, username, role, is_active FROM users WHERE engineer_id = ?`)
+        .all(id) as { id: number; username: string; role: string; is_active: number }[];
+      if (req.user!.role !== 'admin') {
+        const nonEng = linkedUsers.find((u) => u.role !== 'engineer');
+        if (nonEng) {
+          res.status(403).json({
+            error: `无权通过工程师档案停用/修改管理角色账号「${nonEng.username} (${nonEng.role})」，请联系系统管理员处理`,
+          });
+          return;
+        }
+      }
+      if (nextEngActive === 0) {
+        if (linkedUsers.some((u) => u.id === req.user!.userId)) {
+          res.status(400).json({ error: '不可通过工程师档案停用当前正在登录的账号' });
+          return;
+        }
+        const activeAdmins = linkedUsers.filter((u) => u.role === 'admin' && Number(u.is_active) === 1);
+        if (activeAdmins.length > 0) {
+          const linkedIds = new Set(linkedUsers.map((u) => u.id));
+          const allActiveAdmins = db
+            .prepare(`SELECT id FROM users WHERE role = 'admin' AND is_active = 1`)
+            .all() as { id: number }[];
+          const remaining = allActiveAdmins.filter((a) => !linkedIds.has(a.id));
+          if (remaining.length === 0) {
+            res.status(400).json({
+              error: '操作被拒绝：必须保留至少 1 个启用状态的系统管理员账号',
+            });
+            return;
+          }
+        }
+      }
+    }
+
     db.exec('BEGIN');
     try {
       if (nextType === 'CORE' && cleanNextHome) {
@@ -1621,7 +2031,7 @@ authAndMasterRouter.put(
         `UPDATE engineers
          SET name = ?, job_role = ?, exp_level = ?, resource_type = ?, home_business = ?,
              core_warning_threshold = ?, skill_tags = ?, standard_rate = ?, status = ?,
-             hire_date = ?, contact = ?, notes = ?
+             hire_date = ?, contact = ?, notes = ?, is_active = ?
          WHERE id = ?`
       ).run(
         nextEngName,
@@ -1631,13 +2041,23 @@ authAndMasterRouter.put(
         cleanNextHome,
         coreWarningThreshold ?? existing.core_warning_threshold,
         skillTags ? JSON.stringify(skillTags) : existing.skill_tags,
-        standardRate !== undefined ? Number(standardRate) : existing.standard_rate,
+        nextRate,
         cleanPutStatus ?? existing.status,
         hireDate ?? existing.hire_date,
         contact ?? existing.contact,
         notes ?? existing.notes,
+        nextEngActive,
         id
       );
+      if (isActive !== undefined && ['admin', 'hr'].includes(req.user!.role)) {
+        if (nextEngActive === 0) {
+          db.prepare(
+            `UPDATE users SET is_active = 0, token_version = COALESCE(token_version, 1) + 1 WHERE engineer_id = ?`
+          ).run(id);
+        } else {
+          db.prepare(`UPDATE users SET is_active = 1 WHERE engineer_id = ?`).run(id);
+        }
+      }
       if (nextEngName !== existing.name) {
         db.prepare(`UPDATE users SET display_name = ? WHERE engineer_id = ?`).run(nextEngName, id);
       }
@@ -1660,6 +2080,93 @@ authAndMasterRouter.put(
       operatorRole: req.user!.role,
     });
     res.json({ ok: true });
+  }
+);
+
+authAndMasterRouter.delete(
+  '/engineers/:id',
+  requireAuth,
+  requireRoles('admin'),
+  (req, res) => {
+    const id = Number(req.params.id);
+    const existing = db
+      .prepare(`SELECT * FROM engineers WHERE id = ?`)
+      .get(id) as Record<string, any> | undefined;
+    if (!existing) {
+      res.status(404).json({ error: '工程师档案不存在' });
+      return;
+    }
+
+    const linkedUsers = db
+      .prepare(`SELECT id, username, role, is_active FROM users WHERE engineer_id = ?`)
+      .all(id) as { id: number; username: string; role: string; is_active: number }[];
+    if (linkedUsers.some((u) => u.id === req.user!.userId)) {
+      res.status(400).json({ error: '不可删除当前正在登录账号所关联的工程师档案' });
+      return;
+    }
+    const nonEngUser = linkedUsers.find((u) => u.role !== 'engineer');
+    if (nonEngUser) {
+      res.status(400).json({
+        error: `该档案关联了非工程师角色账号「${nonEngUser.username} (${nonEngUser.role})」，请先在「账号与权限管理」解除关联或停用后再操作`,
+      });
+      return;
+    }
+    for (const u of linkedUsers) {
+      const pmProj = db
+        .prepare(`SELECT COUNT(*) as cnt FROM projects WHERE pm_user_id = ?`)
+        .get(u.id) as { cnt: number };
+      if (Number(pmProj?.cnt || 0) > 0) {
+        res.status(400).json({
+          error: `关联账号「${u.username}」仍负责 ${pmProj.cnt} 个项目，禁止删除，请改用「停用」处理`,
+          canDeactivate: true,
+        });
+        return;
+      }
+    }
+
+    const blockers = getEngineerDeleteBlockers(id);
+    if (blockers.length > 0) {
+      const summary = blockers.map((b) => `${b.label} ${b.count} 条`).join('、');
+      res.status(400).json({
+        error: `该工程师存在历史业务数据（${summary}），为保障财务核算与审计溯源完整，禁止物理删除，请改用「停用」处理！`,
+        blockers,
+        canDeactivate: true,
+      });
+      return;
+    }
+
+    const deletedUsernames = linkedUsers.map((u) => u.username);
+    db.exec('BEGIN');
+    try {
+      if (linkedUsers.length > 0) {
+        db.prepare(`DELETE FROM users WHERE engineer_id = ? AND role = 'engineer'`).run(id);
+      }
+      db.prepare(`DELETE FROM engineers WHERE id = ?`).run(id);
+      writeAuditLog({
+        module: '工程师档案',
+        action: '安全物理删除',
+        targetCode: existing.engineer_code,
+        detail: `管理员安全物理删除无业务数据工程师 ${existing.name}（${existing.engineer_code}）${
+          deletedUsernames.length > 0 ? `及关联登录账号 ${deletedUsernames.join('、')}` : ''
+        }（仅清理本系统数据，不影响企业微信）`,
+        operatorName: req.user!.displayName,
+        operatorRole: req.user!.role,
+      });
+      db.exec('COMMIT');
+      res.json({
+        ok: true,
+        deletedEngineerCode: existing.engineer_code,
+        deletedEngineerName: existing.name,
+        deletedUsernames,
+      });
+    } catch (err: any) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      res.status(400).json({ error: err?.message || '删除工程师档案失败' });
+    }
   }
 );
 
@@ -1852,14 +2359,12 @@ authAndMasterRouter.get(
   requireRoles('admin', 'dispatcher', 'pm', 'hr'),
   (_req, res) => {
     const headers = [
-      '工程师编号(留空自动生成)',
+      '工号*(账号与企微匹配键,留空按姓名查企微)',
       '姓名*',
       '主岗位*',
       '经验等级*',
       '资源类型(CORE/FLOAT)*',
       '归属业务线(CORE必填)',
-      '越界阈值(0-1)',
-      '个人标准单价',
       '技能标签(分号分隔)',
       '当前状态',
       '入职日期(YYYY-MM-DD)',
@@ -1867,14 +2372,12 @@ authAndMasterRouter.get(
       '备注',
     ];
     const sample1 = [
-      'ENG-101',
+      '800101',
       '张示例',
       '机械',
       '高级工程师',
       'CORE',
       '新能源锂电产线',
-      '0.3',
-      '420',
       '非标机械;机构仿真',
       '在岗',
       '2025-03-01',
@@ -1882,14 +2385,12 @@ authAndMasterRouter.get(
       '示例Core工程师',
     ];
     const sample2 = [
-      '',
+      '800102',
       '李浮动',
       '软件',
       '工程师',
       'FLOAT',
       '',
-      '0.3',
-      '350',
       '上位机软件;机器视觉',
       '待派中',
       '2025-06-15',
@@ -1910,7 +2411,7 @@ authAndMasterRouter.post(
   '/engineers/import-csv',
   requireAuth,
   requireRoles('admin', 'dispatcher', 'pm', 'hr'),
-  (req, res) => {
+  async (req, res) => {
     const { csvText, autoCreateAccount } = req.body || {};
     if (!csvText || typeof csvText !== 'string') {
       res.status(400).json({ error: '请提供 CSV 文件内容' });
@@ -1934,9 +2435,19 @@ authAndMasterRouter.post(
     let inserted = 0;
     let updated = 0;
     let accountsCreated = 0;
+    let wecomBoundCount = 0;
+    const wecomUnmatchedNames: string[] = [];
     const errors: string[] = [];
 
     const today = getLocalDateStr();
+    const nowStr = getLocalDateTimeStr();
+    const wecomDir = await getWecomDirectoryIndex().catch(() => null);
+    const headerCols = parseCsvRow(lines[0]);
+    const hasThresholdCol = headerCols.some((h) => h.includes('阈值'));
+    const hasLegacyRateCol = headerCols.some((h) => h.includes('单价'));
+    const thresholdIdx = hasThresholdCol ? 6 : -1;
+    const rateIdx = hasLegacyRateCol ? (hasThresholdCol ? 7 : 6) : -1;
+    const tailStart = 6 + (hasThresholdCol ? 1 : 0) + (hasLegacyRateCol ? 1 : 0);
 
     db.exec('BEGIN');
     try {
@@ -1955,17 +2466,20 @@ authAndMasterRouter.post(
               ? 'FLOAT'
               : '';
         const homeBusiness = cols[5] || '';
-        const rawThreshold = cols[6] !== undefined && cols[6] !== '' ? Number(cols[6]) : 0.3;
-        const rateRaw = cols[7] !== undefined ? cols[7].trim() : '';
+        const rawThreshold =
+          thresholdIdx >= 0 && cols[thresholdIdx] !== undefined && cols[thresholdIdx] !== ''
+            ? Number(cols[thresholdIdx])
+            : 0.3;
+        const rateRaw = rateIdx >= 0 && cols[rateIdx] !== undefined ? cols[rateIdx].trim() : '';
         const rateInput = rateRaw !== '' ? Number(rateRaw) : null;
-        const skillTags = (cols[8] || '')
+        const skillTags = (cols[tailStart] || '')
           .split(/[;；,、]/)
           .map((s) => s.trim())
           .filter(Boolean);
-        const status = validStatuses.has(cols[9]) ? cols[9] : '在岗';
-        const hireDate = (cols[10] || '').trim() || today;
-        const contact = cols[11] || '';
-        const notes = cols[12] || '';
+        const status = validStatuses.has(cols[tailStart + 1]) ? cols[tailStart + 1] : '在岗';
+        const hireDate = (cols[tailStart + 2] || '').trim() || today;
+        const contact = cols[tailStart + 3] || '';
+        const notes = cols[tailStart + 4] || '';
 
         if (!name || !jobRole || !rawLevel || !resourceType) {
           errors.push(`第 ${i + 1} 行：姓名、主岗位、经验等级、资源类型(CORE/FLOAT)为必填`);
@@ -2005,8 +2519,17 @@ authAndMasterRouter.post(
         }
 
         const bench = getLevelBenchmark(expLevel);
-        const finalRate = rateInput !== null ? rateInput : bench.benchmarkRate;
+        const finalRate = bench.benchmarkRate;
         const threshold = rawThreshold;
+
+        const wecomMatch = matchWecomMember(wecomDir, { empNo: rawCode, name });
+        let resolvedWecomCode = '';
+        if (!rawCode && wecomMatch?.member.empNo) {
+          const dupEmp = db
+            .prepare(`SELECT id FROM engineers WHERE LOWER(engineer_code) = LOWER(?)`)
+            .get(wecomMatch.member.empNo);
+          if (!dupEmp) resolvedWecomCode = wecomMatch.member.empNo;
+        }
 
         const existing = rawCode
           ? (db
@@ -2058,7 +2581,7 @@ authAndMasterRouter.post(
               `INSERT OR IGNORE INTO business_lines (name, description, is_active, sort_order) VALUES (?, '导入自动补充', 1, 99)`
             ).run(homeBusiness);
           }
-          finalCode = rawCode || nextCode('ENG', 'engineers', 'engineer_code');
+          finalCode = rawCode || resolvedWecomCode || nextCode('ENG', 'engineers', 'engineer_code');
           const ins = db
             .prepare(
               `INSERT INTO engineers
@@ -2085,30 +2608,57 @@ authAndMasterRouter.post(
           inserted++;
         }
 
-        if (autoCreateAccount) {
-          const hasUser = db
-            .prepare(`SELECT id FROM users WHERE engineer_id = ?`)
-            .get(targetEngId);
-          if (!hasUser) {
-            let uname = finalCode.toLowerCase().replace(/[^a-z0-9_-]/g, '');
-            if (!uname) uname = `eng_${targetEngId}`;
-            let suffix = 1;
-            let candidate = uname;
-            while (db.prepare(`SELECT id FROM users WHERE LOWER(username) = LOWER(?)`).get(candidate)) {
-              candidate = `${uname}_${suffix++}`;
-            }
-            db.prepare(
-              `INSERT INTO users (username, password_hash, display_name, role, engineer_id, department, is_active)
-               VALUES (?, ?, ?, 'engineer', ?, ?, 1)`
-            ).run(
-              candidate,
-              hashPassword('Erp@2026'),
-              name,
-              targetEngId,
-              resourceType === 'CORE' ? homeBusiness : '弹性资源池'
-            );
-            accountsCreated++;
+        let boundWecomUid = '';
+        if (wecomMatch) {
+          const taken = db
+            .prepare(`SELECT id FROM users WHERE LOWER(wecom_userid) = LOWER(?)`)
+            .get(wecomMatch.member.userid);
+          if (!taken) boundWecomUid = wecomMatch.member.userid;
+        } else if (wecomDir?.ready && wecomUnmatchedNames.length < 20) {
+          wecomUnmatchedNames.push(name);
+        }
+        const deptPathVal =
+          (wecomMatch?.deptPath || '') ||
+          (resourceType === 'CORE' ? homeBusiness : '弹性资源池');
+        const deptIdsJsonVal = wecomMatch ? JSON.stringify(wecomMatch.deptIds || []) : '[]';
+
+        const hasUser = db
+          .prepare(`SELECT id, wecom_userid FROM users WHERE engineer_id = ?`)
+          .get(targetEngId) as { id: number; wecom_userid: string | null } | undefined;
+
+        if (autoCreateAccount && !hasUser) {
+          let uname = finalCode.toLowerCase().replace(/[^a-z0-9_-]/g, '');
+          if (!uname) uname = `eng_${targetEngId}`;
+          let suffix = 1;
+          let candidate = uname;
+          while (db.prepare(`SELECT id FROM users WHERE LOWER(username) = LOWER(?)`).get(candidate)) {
+            candidate = `${uname}_${suffix++}`;
           }
+          db.prepare(
+            `INSERT INTO users (username, password_hash, display_name, role, engineer_id, department, is_active, wecom_userid, wecom_bound_at, wecom_dept_ids)
+             VALUES (?, ?, ?, 'engineer', ?, ?, 1, ?, ?, ?)`
+          ).run(
+            candidate,
+            hashPassword(DEFAULT_INITIAL_PASSWORD),
+            name,
+            targetEngId,
+            deptPathVal,
+            boundWecomUid || null,
+            boundWecomUid ? nowStr : '',
+            deptIdsJsonVal
+          );
+          accountsCreated++;
+          if (boundWecomUid) wecomBoundCount++;
+        } else if (hasUser && boundWecomUid && (!hasUser.wecom_userid || !hasUser.wecom_userid.trim())) {
+          db.prepare(
+            `UPDATE users
+             SET wecom_userid = ?,
+                 wecom_bound_at = ?,
+                 wecom_dept_ids = ?,
+                 department = CASE WHEN TRIM(?) != '' THEN ? ELSE department END
+             WHERE id = ?`
+          ).run(boundWecomUid, nowStr, deptIdsJsonVal, wecomMatch?.deptPath || '', wecomMatch?.deptPath || '', hasUser.id);
+          wecomBoundCount++;
         }
       }
       db.exec('COMMIT');
@@ -2122,12 +2672,12 @@ authAndMasterRouter.post(
       module: '工程师档案',
       action: '批量导入工程师档案',
       targetCode: `INS:${inserted}/UPD:${updated}`,
-      detail: `CSV 批量导入工程师档案：新增 ${inserted} 人、更新 ${updated} 人、自动开户 ${accountsCreated} 个`,
+      detail: `CSV 批量导入工程师档案：新增 ${inserted} 人、更新 ${updated} 人、自动开户 ${accountsCreated} 个、自动绑企微 ${wecomBoundCount} 人`,
       operatorName: req.user!.displayName,
       operatorRole: req.user!.role,
     });
 
-    res.json({ inserted, updated, accountsCreated, errors });
+    res.json({ inserted, updated, accountsCreated, wecomBoundCount, wecomUnmatchedNames, errors });
   }
 );
 
@@ -2284,18 +2834,129 @@ authAndMasterRouter.delete(
 authAndMasterRouter.get('/stage-templates', requireAuth, (_req, res) => {
   const rows = db
     .prepare(`SELECT * FROM stage_templates ORDER BY project_category ASC, stage_order ASC`)
-    .all();
-  res.json({ stageTemplates: rows });
+    .all() as Record<string, any>[];
+
+  const catNames = getValidProjectCategories();
+  const stageCounts = new Map<string, number>();
+  for (const r of rows) {
+    const c = String(r.project_category || '');
+    stageCounts.set(c, (stageCounts.get(c) || 0) + 1);
+  }
+  const projCounts = new Map<string, number>();
+  for (const r of db
+    .prepare(`SELECT project_category, COUNT(*) as cnt FROM projects GROUP BY project_category`)
+    .all() as { project_category: string; cnt: number }[]) {
+    projCounts.set(r.project_category, Number(r.cnt || 0));
+  }
+  const tplSetCounts = new Map<string, number>();
+  for (const r of db
+    .prepare(`SELECT default_project_category, COUNT(*) as cnt FROM template_sets GROUP BY default_project_category`)
+    .all() as { default_project_category: string; cnt: number }[]) {
+    tplSetCounts.set(r.default_project_category, Number(r.cnt || 0));
+  }
+
+  const categories = catNames.map((name) => ({
+    name,
+    stageCount: stageCounts.get(name) || 0,
+    projectCount: projCounts.get(name) || 0,
+    templateSetCount: tplSetCounts.get(name) || 0,
+    isBuiltin: (PROJECT_CATEGORIES as readonly string[]).includes(name),
+  }));
+
+  res.json({ stageTemplates: rows, categories });
 });
+
+authAndMasterRouter.post(
+  '/stage-templates/categories',
+  requireAuth,
+  requireRoles('admin'),
+  (req, res) => {
+    const name = String(req.body?.name || '').trim();
+    const copyFrom = String(req.body?.copyFrom || '').trim();
+    const rawStages = Array.isArray(req.body?.stages) ? req.body.stages : null;
+
+    if (!name || name.length > 40) {
+      res.status(400).json({ error: '阶段模板分类名称不能为空且不超过 40 个字符' });
+      return;
+    }
+    if (getValidProjectCategories().includes(name)) {
+      res.status(400).json({ error: `阶段模板分类「${name}」已存在` });
+      return;
+    }
+
+    let cleaned: { stageName: string; notes: string }[] = [];
+    if (copyFrom) {
+      const srcRows = db
+        .prepare(`SELECT stage_name, notes FROM stage_templates WHERE project_category = ? ORDER BY stage_order ASC`)
+        .all(copyFrom) as { stage_name: string; notes: string }[];
+      if (srcRows.length > 0) {
+        cleaned = srcRows.map((r) => ({ stageName: r.stage_name, notes: r.notes || '' }));
+      } else if (STAGE_CHAINS[copyFrom]) {
+        cleaned = STAGE_CHAINS[copyFrom].map((stageName) => ({ stageName, notes: '复制默认模板' }));
+      } else {
+        res.status(400).json({ error: `来源分类「${copyFrom}」不存在或无阶段数据` });
+        return;
+      }
+    } else if (rawStages && rawStages.length > 0) {
+      cleaned = rawStages
+        .map((s: any) => ({
+          stageName: String(typeof s === 'string' ? s : s?.stageName || '').trim(),
+          notes: String(typeof s === 'string' ? '' : s?.notes || '').trim(),
+        }))
+        .filter((s: { stageName: string }) => s.stageName.length > 0);
+    } else {
+      cleaned = [
+        { stageName: '方案与立项', notes: '默认初始阶段' },
+        { stageName: '设计与研发', notes: '默认初始阶段' },
+        { stageName: '调试与验证', notes: '默认初始阶段' },
+        { stageName: '验收与归档', notes: '默认初始阶段' },
+      ];
+    }
+
+    if (cleaned.length === 0) {
+      res.status(400).json({ error: '至少需要 1 个有效阶段' });
+      return;
+    }
+    const uniqueNames = new Set(cleaned.map((s) => s.stageName));
+    if (uniqueNames.size !== cleaned.length) {
+      res.status(400).json({ error: '同一分类下阶段名称不可重复' });
+      return;
+    }
+
+    db.exec('BEGIN');
+    try {
+      const stmt = db.prepare(
+        `INSERT INTO stage_templates (project_category, stage_order, stage_name, notes) VALUES (?, ?, ?, ?)`
+      );
+      cleaned.forEach((s, idx) => {
+        stmt.run(name, idx + 1, s.stageName, s.notes);
+      });
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+
+    writeAuditLog({
+      module: '阶段模板',
+      action: '新增阶段模板分类',
+      targetCode: name,
+      detail: `新增阶段模板分类「${name}」（共 ${cleaned.length} 个阶段${copyFrom ? `，复制自 ${copyFrom}` : ''}）`,
+      operatorName: req.user!.displayName,
+      operatorRole: req.user!.role,
+    });
+    res.status(201).json({ ok: true, category: name, count: cleaned.length });
+  }
+);
 
 authAndMasterRouter.put(
   '/stage-templates/:category',
   requireAuth,
   requireRoles('admin'),
   (req, res) => {
-    const category = decodeURIComponent(String(req.params.category || ''));
-    if (category !== '技术研发类' && category !== '产品设计类') {
-      res.status(400).json({ error: '项目大类必须为 技术研发类 或 产品设计类' });
+    const category = decodeURIComponent(String(req.params.category || '')).trim();
+    if (!category || category.length > 40) {
+      res.status(400).json({ error: '项目大类名称不能为空且不超过 40 个字符' });
       return;
     }
     const stages = Array.isArray(req.body?.stages) ? req.body.stages : [];
@@ -2339,5 +3000,101 @@ authAndMasterRouter.put(
       operatorRole: req.user!.role,
     });
     res.json({ ok: true, count: cleaned.length });
+  }
+);
+
+authAndMasterRouter.patch(
+  '/stage-templates/:category/rename',
+  requireAuth,
+  requireRoles('admin'),
+  (req, res) => {
+    const oldName = decodeURIComponent(String(req.params.category || '')).trim();
+    const newName = String(req.body?.newName || '').trim();
+    if ((PROJECT_CATEGORIES as readonly string[]).includes(oldName)) {
+      res.status(400).json({ error: '内置项目大类不支持重命名' });
+      return;
+    }
+    if (!newName || newName.length > 40) {
+      res.status(400).json({ error: '新分类名称不能为空且不超过 40 个字符' });
+      return;
+    }
+    const existingRows = db
+      .prepare(`SELECT COUNT(*) as cnt FROM stage_templates WHERE project_category = ?`)
+      .get(oldName) as { cnt: number };
+    if (Number(existingRows.cnt || 0) === 0) {
+      res.status(404).json({ error: `阶段模板分类「${oldName}」不存在` });
+      return;
+    }
+    if (newName !== oldName && getValidProjectCategories().includes(newName)) {
+      res.status(400).json({ error: `阶段模板分类「${newName}」已存在` });
+      return;
+    }
+
+    db.exec('BEGIN');
+    try {
+      db.prepare(`UPDATE stage_templates SET project_category = ? WHERE project_category = ?`).run(newName, oldName);
+      db.prepare(`UPDATE projects SET project_category = ? WHERE project_category = ?`).run(newName, oldName);
+      db.prepare(`UPDATE template_sets SET default_project_category = ? WHERE default_project_category = ?`).run(newName, oldName);
+      db.prepare(`UPDATE role_templates SET project_category = ? WHERE project_category = ?`).run(newName, oldName);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+
+    writeAuditLog({
+      module: '阶段模板',
+      action: '重命名阶段模板分类',
+      targetCode: newName,
+      detail: `将阶段模板分类「${oldName}」重命名为「${newName}」（已同步关联项目与岗位模板）`,
+      operatorName: req.user!.displayName,
+      operatorRole: req.user!.role,
+    });
+    res.json({ ok: true, oldName, newName });
+  }
+);
+
+authAndMasterRouter.delete(
+  '/stage-templates/:category',
+  requireAuth,
+  requireRoles('admin'),
+  (req, res) => {
+    const category = decodeURIComponent(String(req.params.category || '')).trim();
+    if ((PROJECT_CATEGORIES as readonly string[]).includes(category)) {
+      res.status(400).json({ error: '系统内置默认阶段模板分类不可删除' });
+      return;
+    }
+    const existingRows = db
+      .prepare(`SELECT COUNT(*) as cnt FROM stage_templates WHERE project_category = ?`)
+      .get(category) as { cnt: number };
+    if (Number(existingRows.cnt || 0) === 0) {
+      res.status(404).json({ error: `阶段模板分类「${category}」不存在` });
+      return;
+    }
+    const projCnt = (
+      db.prepare(`SELECT COUNT(*) as cnt FROM projects WHERE project_category = ?`).get(category) as { cnt: number }
+    ).cnt;
+    if (projCnt > 0) {
+      res.status(400).json({ error: `该阶段模板分类下已有 ${projCnt} 个关联项目，不可删除` });
+      return;
+    }
+    const setCnt = (
+      db.prepare(`SELECT COUNT(*) as cnt FROM template_sets WHERE default_project_category = ?`).get(category) as { cnt: number }
+    ).cnt;
+    if (setCnt > 0) {
+      res.status(400).json({ error: `该分类仍被 ${setCnt} 套岗位模板设为默认大类，请先调整岗位模板大类` });
+      return;
+    }
+
+    db.prepare(`DELETE FROM stage_templates WHERE project_category = ?`).run(category);
+    writeAuditLog({
+      module: '阶段模板',
+      action: '删除阶段模板分类',
+      targetCode: category,
+      detail: `删除自定义阶段模板分类「${category}」`,
+      operatorName: req.user!.displayName,
+      operatorRole: req.user!.role,
+    });
+    res.json({ ok: true });
   }
 );

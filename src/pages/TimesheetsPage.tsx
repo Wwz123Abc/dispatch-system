@@ -15,6 +15,7 @@ import { apiFetch, fmtPct, type CurrentUser } from '../api';
 import {
   WORK_CATEGORIES,
   dateStrToWeekCode,
+  getCurrentMonthCode,
   getCurrentWeekCode,
   formatWeekCodeRange,
   getLocalDateStr,
@@ -46,6 +47,7 @@ interface TimesheetsPageProps {
 
 export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
   const [weekCode, setWeekCode] = useState(getCurrentWeekCode);
+  const [ledgerMonth, setLedgerMonth] = useState(getCurrentMonthCode);
   const [submitting, setSubmitting] = useState(false);
   const [batchSubmitting, setBatchSubmitting] = useState(false);
   const [otSubmitting, setOtSubmitting] = useState(false);
@@ -126,20 +128,36 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
   }, [selectedEngId, isDispatcherProxyOther, isPmProxyOther]);
 
   const load = async () => {
+    const tsQuery = ledgerMonth ? `/api/timesheets?monthCode=${ledgerMonth}&limit=500` : '/api/timesheets?limit=500';
     if (isReadOnlyHr) {
-      const tsRes = await apiFetch('/api/timesheets');
+      const tsRes = await apiFetch(tsQuery);
       setTimesheets(tsRes.timesheets || []);
       return;
     }
-    const [tsRes, repRes] = await Promise.all([
-      apiFetch('/api/timesheets'),
+    const [tsRes, pendingRes, repRes] = await Promise.all([
+      apiFetch(tsQuery),
+      canReview && ledgerMonth
+        ? apiFetch('/api/timesheets?status=待审&limit=200').catch(() => ({ timesheets: [] }))
+        : Promise.resolve({ timesheets: [] }),
       apiFetch(
         `/api/timesheets/reportable-dispatches?weekCode=${weekCode}${
           selectedEngId ? `&engineerId=${selectedEngId}` : ''
         }`
       ),
     ]);
-    setTimesheets(tsRes.timesheets || []);
+    const monthList: any[] = tsRes.timesheets || [];
+    const pendingList: any[] = pendingRes.timesheets || [];
+    if (pendingList.length > 0) {
+      const seen = new Set(monthList.map((r) => Number(r.id)));
+      const merged = [...monthList];
+      for (const p of pendingList) {
+        if (!seen.has(Number(p.id))) merged.push(p);
+      }
+      merged.sort((a, b) => Number(b.id) - Number(a.id));
+      setTimesheets(merged);
+    } else {
+      setTimesheets(monthList);
+    }
     const repList = repRes.dispatches || [];
     setReportable(repList);
     setActiveProjects(repRes.activeProjects || []);
@@ -266,7 +284,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
     if (showBatchModal && batchProjectId) {
       void loadBatchDispatches(batchProjectId);
     }
-  }, [weekCode, selectedEngId]);
+  }, [weekCode, selectedEngId, ledgerMonth]);
 
   const handleSubmitTimesheet = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -295,7 +313,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
             ? `报工单 ${res.timesheetCode} 在合理工时内，已免审自动通过！`
             : form.workCategory !== '项目有效工时'
             ? `报工单 ${res.timesheetCode} 已提交进入待审（${res.approvalTriggerReason}），等待资源调度岗 / 管理员审批`
-            : `报工单 ${res.timesheetCode} 已提交进入待审（${res.approvalTriggerReason}），等待项目经理审批`,
+            : `报工单 ${res.timesheetCode} 已提交进入待审（${res.approvalTriggerReason}），等待 PM 审批`,
       });
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '报工提交失败' });
@@ -329,7 +347,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
       await load();
       setToast({
         type: 'ok',
-        text: `周六/周日加班申请已提交（${weekCode}），已路由对应项目经理（PM）审批`,
+        text: `周六/周日加班申请已提交（${weekCode}），已路由对应 PM 审批`,
       });
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '加班申请提交失败' });
@@ -664,6 +682,10 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                     if (nextWk && nextWk !== weekCode) {
                       setWeekCode(nextWk);
                     }
+                    const nextMonth = nextDate ? nextDate.slice(0, 7) : '';
+                    if (/^\d{4}-\d{2}$/.test(nextMonth) && ledgerMonth && nextMonth !== ledgerMonth) {
+                      setLedgerMonth(nextMonth);
+                    }
                   }}
                   className="w-full px-2.5 py-2 border border-slate-300 rounded-lg"
                 />
@@ -994,6 +1016,30 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                 <option key={c} value={c}>{c}</option>
               ))}
             </select>
+            <div className="inline-flex items-center gap-1">
+              <input
+                type="month"
+                value={ledgerMonth}
+                onChange={(e) => {
+                  setLedgerMonth(e.target.value);
+                  setTsPage(0);
+                }}
+                className="px-2 py-1 border border-slate-300 rounded-md bg-white text-xs"
+                title="按月份筛选报工台账"
+              />
+              {ledgerMonth && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLedgerMonth('');
+                    setTsPage(0);
+                  }}
+                  className="px-2 py-1 border border-slate-300 rounded-md bg-slate-50 hover:bg-slate-100 text-slate-600 cursor-pointer"
+                >
+                  全部月份
+                </button>
+              )}
+            </div>
             {canReview && (
               <button
                 onClick={() => {

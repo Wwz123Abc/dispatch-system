@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { db, initSchema } from './db.js';
 import { hashPassword } from './auth.js';
 import { STAGE_CHAINS } from '../src/shared/domain.js';
@@ -9,6 +11,26 @@ import { STAGE_CHAINS } from '../src/shared/domain.js';
  */
 function initProduction() {
   initSchema();
+
+  const projCnt = (db.prepare(`SELECT COUNT(*) as c FROM projects`).get() as { c: number }).c;
+  const tsCnt = (db.prepare(`SELECT COUNT(*) as c FROM timesheets`).get() as { c: number }).c;
+  const dispCnt = (db.prepare(`SELECT COUNT(*) as c FROM dispatches`).get() as { c: number }).c;
+  if (projCnt + tsCnt + dispCnt > 0) {
+    if (process.env.ALLOW_WIPE_PROD_DB !== '1' || !process.argv.includes('--force')) {
+      console.error(
+        `❌ 拒绝执行 init:prod：检测到非空业务库（projects=${projCnt}, timesheets=${tsCnt}, dispatches=${dispCnt}）。` +
+          `如确需清库重置，请显式设置环境变量 ALLOW_WIPE_PROD_DB=1 并附带 --force 参数。`
+      );
+      process.exit(1);
+    }
+    const backupDir = path.resolve(process.cwd(), 'data', 'backups');
+    fs.mkdirSync(backupDir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const preBak = path.join(backupDir, `ers_pre_initprod_${stamp}.sqlite`);
+    db.exec(`PRAGMA wal_checkpoint(TRUNCATE);`);
+    db.exec(`VACUUM INTO '${preBak.replace(/'/g, "''")}';`);
+    console.log(`▶ 已自动留存清库前备份：${preBak}`);
+  }
 
   db.exec(`
     PRAGMA foreign_keys = OFF;
