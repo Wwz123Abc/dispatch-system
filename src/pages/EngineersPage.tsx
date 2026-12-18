@@ -42,8 +42,11 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
   const [typeFilter, setTypeFilter] = useState<'ALL' | 'CORE' | 'FLOAT'>('ALL');
   const [roleFilter, setRoleFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
+  const [tagFilter, setTagFilter] = useState('');
   const [selectedDept, setSelectedDept] = useState<'ALL' | 'UNBOUND' | number>('ALL');
-  const [showDeptTree, setShowDeptTree] = useState(true);
+  const [showDeptTree, setShowDeptTree] = useState<boolean>(
+    () => localStorage.getItem('ers_eng_dept_tree_open') !== '0'
+  );
   const [orgDepts, setOrgDepts] = useState<WecomDeptItem[]>([]);
   const [orgEngineerDeptMap, setOrgEngineerDeptMap] = useState<Record<number, number[]>>({});
   const [orgSource, setOrgSource] = useState('');
@@ -481,6 +484,17 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
   const matchesSearchAndAttrs = (e: any) => {
     if (typeFilter !== 'ALL' && e.resource_type !== typeFilter) return false;
     if (roleFilter && e.job_role !== roleFilter) return false;
+    if (tagFilter) {
+      const engTags: string[] = Array.isArray(e.skill_tags) ? e.skill_tags : [];
+      if (tagFilter.startsWith('GROUP:')) {
+        const gName = tagFilter.slice(6);
+        const hasInGroup = engTags.some((t) => (tagCategoryMap.get(t) || '') === gName);
+        if (!hasInGroup) return false;
+      } else if (tagFilter.startsWith('TAG:')) {
+        const tName = tagFilter.slice(4);
+        if (!engTags.includes(tName)) return false;
+      }
+    }
     if (search.trim()) {
       const q = search.trim().toLowerCase();
       const dPath = deptInfo.engDeptPathMap.get(Number(e.id)) || '';
@@ -797,7 +811,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
           </div>
         )
       ) : (
-      <div className={showDeptTree ? 'grid grid-cols-1 lg:grid-cols-[276px_minmax(0,1fr)] gap-4 items-start' : 'space-y-4'}>
+      <div className={showDeptTree ? 'grid grid-cols-1 xl:grid-cols-[276px_minmax(0,1fr)] gap-4 items-start' : 'space-y-4'}>
         {showDeptTree && (
           <EngineerDeptTreeSidebar
             engineers={sidebarEngineers}
@@ -815,353 +829,432 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
           />
         )}
         <div className="min-w-0 space-y-4">
-      <div className="flex flex-wrap items-center gap-3 bg-white p-3.5 rounded-xl border border-slate-200">
-          <div className="relative flex-1 min-w-[200px]">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                setEngPage(0);
-              }}
-              placeholder="搜索姓名、编号、部门、岗位或归属业务..."
-              className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg"
-            />
-          </div>
-          <select
-            value={roleFilter}
-            onChange={(e) => {
-              setRoleFilter(e.target.value);
-              setEngPage(0);
-            }}
-            className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-          >
-            <option value="">全部岗位</option>
-            {JOB_ROLES.map((r) => (
-              <option key={r} value={r}>{r}</option>
-            ))}
-          </select>
-          <select
-            value={statusFilter}
-            onChange={(e) => {
-              setStatusFilter(e.target.value);
-              setEngPage(0);
-            }}
-            className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-          >
-            <option value="">全部状态 ({baseFiltered.length})</option>
-            {ENGINEER_STATUSES.map((s) => (
-              <option key={s} value={s}>
-                {s} ({statusCounts[s] ?? 0})
-              </option>
-            ))}
-          </select>
-          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg text-xs font-medium">
-            {(['ALL', 'CORE', 'FLOAT'] as const).map((t) => (
-              <button
-                key={t}
-                onClick={() => {
-                  setTypeFilter(t);
+          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
+                    setEngPage(0);
+                  }}
+                  placeholder="搜索姓名、工号、部门、岗位、业务线或标签..."
+                  className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <select
+                value={roleFilter}
+                onChange={(e) => {
+                  setRoleFilter(e.target.value);
                   setEngPage(0);
                 }}
-                className={`px-3 py-1.5 rounded-md cursor-pointer ${
-                  typeFilter === t
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+                className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
               >
-                {t === 'ALL' ? '全部人员' : t === 'CORE' ? 'Core 核心资源' : '浮动弹性资源'}
+                <option value="">全部岗位</option>
+                {JOB_ROLES.map((r) => (
+                  <option key={r} value={r}>{r}</option>
+                ))}
+              </select>
+              <select
+                value={statusFilter}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                  setEngPage(0);
+                }}
+                className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="">全部状态 ({baseFiltered.length})</option>
+                {ENGINEER_STATUSES.map((s) => (
+                  <option key={s} value={s}>
+                    {s} ({statusCounts[s] ?? 0})
+                  </option>
+                ))}
+              </select>
+              {(tagGroups.length > 0 || engineerTags.length > 0) && (
+                <select
+                  value={tagFilter}
+                  onChange={(e) => {
+                    setTagFilter(e.target.value);
+                    setEngPage(0);
+                  }}
+                  className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white max-w-[180px]"
+                >
+                  <option value="">全部标签</option>
+                  {tagGroups.map((g) => (
+                    <optgroup key={g.id} label={g.name}>
+                      <option value={`GROUP:${g.name}`}>【全组】{g.name}</option>
+                      {g.tags.map((t) => (
+                        <option key={t.id} value={`TAG:${t.name}`}>
+                          {t.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  setShowDeptTree((prev) => {
+                    const next = !prev;
+                    localStorage.setItem('ers_eng_dept_tree_open', next ? '1' : '0');
+                    return next;
+                  })
+                }
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
+                  showDeptTree
+                    ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                }`}
+                title="展开或收起左侧企微组织架构部门树"
+              >
+                <Building2 className="w-3.5 h-3.5" />
+                <span>企微部门树</span>
               </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            onClick={() => setShowDeptTree((prev) => !prev)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
-              showDeptTree
-                ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-            }`}
-            title="展开或收起左侧企微组织架构部门树"
-          >
-            <Building2 className="w-3.5 h-3.5" />
-            <span>企微部门树</span>
-          </button>
-        </div>
-
-        {selectedDept !== 'ALL' && (
-          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-indigo-50/70 border border-indigo-200 text-xs text-indigo-900">
-            <div className="flex items-center gap-2 min-w-0">
-              <Building2 className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
-              <span className="font-medium shrink-0">当前部门筛选：</span>
-              <span className="truncate font-semibold">
-                {selectedDept === 'UNBOUND'
-                  ? '未关联企微部门 / 其他'
-                  : deptInfo.nodeMap.get(selectedDept)?.breadcrumb.join(' / ') || `部门 #${selectedDept}`}
-              </span>
-              <span className="px-1.5 py-0.5 rounded-full bg-indigo-100 text-indigo-700 font-mono text-[10px] shrink-0">
-                {filtered.length} 人
-              </span>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedDept('ALL');
-                setEngPage(0);
-              }}
-              className="text-indigo-700 hover:underline font-medium cursor-pointer shrink-0"
-            >
-              清除部门筛选
-            </button>
-          </div>
-        )}
 
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
-        <table className="w-full min-w-[820px] text-sm text-left">
-          <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
-            <tr>
-              <th className="px-4 py-3 font-medium">编号 / 姓名</th>
-              <th className="px-4 py-3 font-medium">资源属性 / 归属业务</th>
-              <th className="px-4 py-3 font-medium">岗位 / 等级</th>
-              <th className="px-4 py-3 font-medium">等级工价</th>
-              <th className="px-4 py-3 font-medium">在手项目</th>
-              <th className="px-4 py-3 font-medium">近3月盈亏 / 利用率</th>
-              <th className="px-4 py-3 font-medium">质量与D3回写</th>
-              <th className="px-4 py-3 font-medium text-right">操作</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {loading ? (
-              <tr>
-                <td colSpan={8} className="px-4 py-8 text-center text-slate-400">
-                  加载中...
-                </td>
-              </tr>
-            ) : pagedEngineers.length === 0 ? (
-              <tr>
-                <td colSpan={8} className="px-4 py-8 text-center text-slate-400">
-                  暂无匹配的工程师档案
-                </td>
-              </tr>
-            ) : (
-              pagedEngineers.map((e) => (
-                <tr key={e.id} className="hover:bg-slate-50/70">
-                  <td className="px-4 py-3">
-                    <div className="font-medium text-slate-900 flex items-center gap-1.5">
-                      <span>{e.name}</span>
-                      {Number(e.is_active ?? 1) === 0 && (
-                        <span className="px-1.5 py-0.5 rounded text-[10px] bg-rose-100 text-rose-700 font-normal">
-                          已停用
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-xs text-slate-500 font-mono">{e.engineer_code}</div>
-                    {(deptInfo.engDeptShortPathMap.get(Number(e.id)) || e.department) && (
-                      <div
-                        className="text-[11px] text-slate-400 truncate max-w-[190px] mt-0.5"
-                        title={deptInfo.engDeptPathMap.get(Number(e.id)) || e.department}
-                      >
-                        {deptInfo.engDeptShortPathMap.get(Number(e.id)) || e.department}
-                      </div>
-                    )}
-                  </td>
-                  <td className="px-4 py-3">
-                    {(() => {
-                      const live = resolveEngineerLiveStatus(e);
-                      return (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-xs font-medium ${
-                              e.resource_type === 'CORE'
-                                ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
-                                : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                            }`}
-                          >
-                            {e.resource_type === 'CORE' ? 'Core 核心' : '浮动资源'}
-                          </span>
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-xs ${
-                              live.attendance === '出差'
-                                ? 'bg-sky-50 text-sky-700 border border-sky-200'
-                                : live.attendance === '休假'
-                                  ? 'bg-amber-50 text-amber-700 border border-amber-200'
-                                  : live.attendance === '已停用'
-                                    ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                                    : 'bg-slate-100 text-slate-700'
-                            }`}
-                          >
-                            {live.attendance}
-                          </span>
-                          {live.isActive && live.attendance !== '休假' && (
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-xs font-medium ${
-                                live.occupancy === '项目占用中'
-                                  ? 'bg-violet-50 text-violet-700 border border-violet-200'
-                                  : 'bg-teal-50 text-teal-700 border border-teal-200'
-                              }`}
-                            >
-                              {live.occupancy}
-                            </span>
-                          )}
-                        </div>
-                      );
-                    })()}
-                    {e.home_business && (
-                      <div className="text-xs text-slate-500 mt-1">
-                        归属：{e.home_business}
-                        {e.isCoreCrossOverWarning && (
-                          <span className="ml-1.5 inline-flex items-center gap-0.5 text-rose-600 font-medium">
-                            <AlertTriangle className="w-3 h-3" /> 越界 {fmtPct(e.nonHomeRatio)}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="text-slate-800">
-                      {e.job_role} · {e.exp_level}
-                    </div>
-                    <div className="flex flex-wrap gap-1 mt-1">
-                      {(e.skill_tags || []).slice(0, 4).map((tag: string) => {
-                        const cat = tagCategoryMap.get(tag);
-                        return (
-                          <span
-                            key={tag}
-                            title={cat ? `${cat} · ${tag}` : tag}
-                            className="text-[11px] px-1.5 py-0.5 bg-slate-100 text-slate-600 rounded"
-                          >
-                            {tag}
-                          </span>
-                        );
-                      })}
-                      {(e.skill_tags || []).length > 4 && (
-                        <span className="text-[11px] px-1.5 py-0.5 bg-slate-50 text-slate-400 rounded">
-                          +{(e.skill_tags || []).length - 4}
-                        </span>
-                      )}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 font-medium tabular-nums">
-                    {fmtMoney(e.standard_rate)}/h
-                  </td>
-                  <td className="px-4 py-3 text-xs">
-                    {(() => {
-                      const live = resolveEngineerLiveStatus(e);
-                      const weekDispatchH = Number(e.currentWeekDispatchHours || 0);
-                      if ((e.activeProjects || []).length > 0) {
-                        return (
-                          <div className="space-y-0.5">
-                            {e.activeProjects.map((p: any) => (
-                              <div key={p.project_id} className="text-slate-700 truncate max-w-[160px]">
-                                • {p.project_name}
-                              </div>
-                            ))}
-                            {weekDispatchH > 0 && (
-                              <div className="text-[11px] text-indigo-600">本周派工 {weekDispatchH}h</div>
-                            )}
-                          </div>
-                        );
-                      }
-                      if (weekDispatchH > 0) {
-                        return <span className="text-indigo-600 font-medium">本周已派工 {weekDispatchH}h</span>;
-                      }
-                      if (live.attendance === '已停用') return <span className="text-rose-500">已停用</span>;
-                      if (live.attendance === '休假') return <span className="text-amber-600">休假中</span>;
-                      if (live.attendance === '出差') return <span className="text-sky-600">出差中（暂无在组项目）</span>;
-                      return <span className="text-slate-400">待派空闲</span>;
-                    })()}
-                  </td>
-                  <td className="px-4 py-3 tabular-nums">
-                    {e.recentThreeMonthProfit === undefined && e.avgUtilization === undefined ? (
-                      <div className="text-xs text-slate-400">权限已脱敏</div>
-                    ) : (
-                      <>
-                        <div
-                          className={`font-semibold ${
-                            (e.recentThreeMonthProfit ?? 0) >= 0 ? 'text-emerald-600' : 'text-rose-600'
-                          }`}
-                        >
-                          {e.recentThreeMonthProfit === undefined
-                            ? '—'
-                            : fmtMoney(e.recentThreeMonthProfit)}
-                        </div>
-                        <div className="text-xs text-slate-500">
-                          利用率 {e.avgUtilization === undefined ? '—' : fmtPct(e.avgUtilization)}
-                        </div>
-                      </>
-                    )}
-                  </td>
-                  <td className="px-4 py-3 text-xs text-slate-600">
-                    <div>
-                      D3达成 {e.d3AchievementRate === null || e.d3AchievementRate === undefined ? '-' : fmtPct(e.d3AchievementRate)} · 节点{' '}
-                      {e.stageNodeTotalCount > 0
-                        ? `${fmtPct(e.stageNodeOnTimeRate ?? 0)}(${e.stageNodeOnTimeCount}/${e.stageNodeTotalCount})`
-                        : '-'}{' '}
-                      · 投诉 {e.complaintCount}
-                    </div>
-                    <div className="text-slate-400">
-                      LOP {e.repeatLopCount + e.lowLopCount} · DCN {e.dcnCount} · 返工 {e.reworkCount ?? 0} · 偏差 {e.avgDeliveryDeviationDays ?? 0}天
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg text-xs font-medium">
+                  {(['ALL', 'CORE', 'FLOAT'] as const).map((t) => (
                     <button
-                      onClick={() => openDossier(e.id)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-md cursor-pointer"
+                      key={t}
+                      onClick={() => {
+                        setTypeFilter(t);
+                        setEngPage(0);
+                      }}
+                      className={`px-2.5 py-1 rounded-md cursor-pointer ${
+                        typeFilter === t
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
                     >
-                      <FileText className="w-3.5 h-3.5" />
-                      能力履历
+                      {t === 'ALL' ? '全部人员' : t === 'CORE' ? 'Core 核心' : '浮动弹性'}
                     </button>
-                    {canEdit && (
-                      <button
-                        onClick={() => openEdit(e)}
-                        className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md cursor-pointer"
-                      >
-                        编辑
-                      </button>
-                    )}
-                    {(user.role === 'admin' || user.role === 'hr') && Number(e.is_active ?? 1) === 0 && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          setPageErr('');
-                          try {
-                            await apiFetch(`/api/engineers/${e.id}`, {
-                              method: 'PUT',
-                              body: JSON.stringify({ isActive: true }),
-                            });
-                            setPageNotice(`已恢复启用工程师「${e.name}（${e.engineer_code}）」及其关联账号。`);
-                            await load();
-                          } catch (err: any) {
-                            setPageErr(err?.message || '恢复启用失败');
-                          }
-                        }}
-                        className="px-2.5 py-1 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md cursor-pointer"
-                      >
-                        恢复启用
-                      </button>
-                    )}
-                    {user.role === 'admin' && (
+                  ))}
+                </div>
+                <span className="text-xs text-slate-500 tabular-nums">
+                  共 <strong className="text-slate-800">{filtered.length}</strong> 人
+                </span>
+              </div>
+
+              {(selectedDept !== 'ALL' || tagFilter || search || roleFilter || statusFilter || typeFilter !== 'ALL') && (
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  {selectedDept !== 'ALL' && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200">
+                      <Building2 className="w-3 h-3 text-indigo-600" />
+                      <span className="max-w-[180px] truncate">
+                        {selectedDept === 'UNBOUND'
+                          ? '未关联企微部门'
+                          : deptInfo.nodeMap.get(selectedDept)?.name || `部门 #${selectedDept}`}
+                      </span>
                       <button
                         type="button"
                         onClick={() => {
-                          setDeleteTarget(e);
-                          setDeleteErr('');
-                          setDeleteBlockers([]);
+                          setSelectedDept('ALL');
+                          setEngPage(0);
                         }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-md cursor-pointer"
-                        title="仅管理员可用：若无历史业务数据可安全物理删除（不影响企微）"
+                        className="hover:text-indigo-500 cursor-pointer"
+                        title="清除部门筛选"
                       >
-                        <Trash2 className="w-3 h-3" />
-                        删除
+                        <X className="w-3 h-3" />
                       </button>
-                    )}
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+                    </span>
+                  )}
+                  {tagFilter && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-50 text-sky-800 border border-sky-200">
+                      <Tag className="w-3 h-3 text-sky-600" />
+                      <span>
+                        {tagFilter.startsWith('GROUP:') ? `组:${tagFilter.slice(6)}` : tagFilter.slice(4)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTagFilter('');
+                          setEngPage(0);
+                        }}
+                        className="hover:text-sky-500 cursor-pointer"
+                        title="清除标签筛选"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearch('');
+                      setRoleFilter('');
+                      setStatusFilter('');
+                      setTagFilter('');
+                      setTypeFilter('ALL');
+                      setSelectedDept('ALL');
+                      setEngPage(0);
+                    }}
+                    className="px-2 py-0.5 text-slate-500 hover:text-slate-800 hover:underline cursor-pointer"
+                  >
+                    重置筛选
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+      <div className="bg-white rounded-xl border border-slate-200 shadow-sm divide-y divide-slate-100">
+        {loading ? (
+          <div className="px-5 py-10 text-center text-sm text-slate-400">加载中...</div>
+        ) : pagedEngineers.length === 0 ? (
+          <div className="px-5 py-10 text-center text-sm text-slate-400">暂无匹配的工程师档案</div>
+        ) : (
+          pagedEngineers.map((e) => {
+            const live = resolveEngineerLiveStatus(e);
+            const weekDispatchH = Number(e.currentWeekDispatchHours || 0);
+            const deptPathFull = deptInfo.engDeptPathMap.get(Number(e.id)) || e.department || '';
+            const deptPathShort = deptInfo.engDeptShortPathMap.get(Number(e.id)) || e.department || '';
+            const engTags: string[] = Array.isArray(e.skill_tags) ? e.skill_tags : [];
+
+            return (
+              <div key={e.id} className="p-4 sm:px-5 sm:py-4 hover:bg-slate-50/60 transition-colors space-y-3">
+                {/* 第一行：核心档案、状态、指标与操作 */}
+                <div
+                  className={`flex flex-col ${
+                    showDeptTree ? '2xl:flex-row 2xl:items-center' : 'xl:flex-row xl:items-center'
+                  } justify-between gap-3`}
+                >
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[15px] font-semibold text-slate-900">{e.name}</span>
+                      <span className="text-xs font-mono px-2 py-0.5 rounded bg-slate-100 text-slate-600">
+                        {e.engineer_code}
+                      </span>
+                      {Number(e.is_active ?? 1) === 0 && (
+                        <span className="px-2 py-0.5 rounded text-[11px] bg-rose-100 text-rose-700 font-medium">
+                          已停用
+                        </span>
+                      )}
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                          e.resource_type === 'CORE'
+                            ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                            : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        }`}
+                      >
+                        {e.resource_type === 'CORE' ? 'Core 核心' : '浮动资源'}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] ${
+                          live.attendance === '出差'
+                            ? 'bg-sky-50 text-sky-700 border border-sky-200'
+                            : live.attendance === '休假'
+                              ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                              : live.attendance === '已停用'
+                                ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                : 'bg-slate-100 text-slate-700'
+                        }`}
+                      >
+                        {live.attendance}
+                      </span>
+                      {live.isActive && live.attendance !== '休假' && (
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                            live.occupancy === '项目占用中'
+                              ? 'bg-violet-50 text-violet-700 border border-violet-200'
+                              : 'bg-teal-50 text-teal-700 border border-teal-200'
+                          }`}
+                        >
+                          {live.occupancy}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-slate-500">
+                      <span className="font-medium text-slate-700">
+                        {e.job_role} · {e.exp_level}
+                      </span>
+                      <span className="tabular-nums font-medium text-slate-700">
+                        {fmtMoney(e.standard_rate)}/h
+                      </span>
+                      {e.home_business && (
+                        <span>
+                          归属：<strong className="font-medium text-slate-700">{e.home_business}</strong>
+                          {e.isCoreCrossOverWarning && (
+                            <span className="ml-1.5 inline-flex items-center gap-0.5 text-rose-600 font-medium">
+                              <AlertTriangle className="w-3 h-3" /> 越界 {fmtPct(e.nonHomeRatio)}
+                            </span>
+                          )}
+                        </span>
+                      )}
+                      {deptPathShort && (
+                        <span className="truncate max-w-[240px]" title={deptPathFull}>
+                          部门：{deptPathShort}
+                        </span>
+                      )}
+                      <span>
+                        在手：
+                        {(e.activeProjects || []).length > 0 ? (
+                          <span className="text-slate-700 font-medium">
+                            {e.activeProjects.map((p: any) => p.project_name).join('、')}
+                            {weekDispatchH > 0 ? `（本周 ${weekDispatchH}h）` : ''}
+                          </span>
+                        ) : weekDispatchH > 0 ? (
+                          <span className="text-indigo-600 font-medium">本周已派工 {weekDispatchH}h</span>
+                        ) : live.attendance === '已停用' ? (
+                          <span className="text-rose-500">已停用</span>
+                        ) : live.attendance === '休假' ? (
+                          <span className="text-amber-600">休假中</span>
+                        ) : live.attendance === '出差' ? (
+                          <span className="text-sky-600">出差中（暂无在组项目）</span>
+                        ) : (
+                          <span className="text-slate-400">待派空闲</span>
+                        )}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* 右侧：经营/质量指标与操作按钮 */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
+                    <div
+                      className={`flex flex-wrap items-center gap-4 text-xs border-slate-200 ${
+                        showDeptTree ? '2xl:border-l 2xl:pl-4' : 'xl:border-l xl:pl-4'
+                      }`}
+                    >
+                      <div className="tabular-nums min-w-[92px]">
+                        <div className="text-[11px] text-slate-400">近3月盈亏 / 利用率</div>
+                        {e.recentThreeMonthProfit === undefined && e.avgUtilization === undefined ? (
+                          <div className="text-slate-400 mt-0.5">权限已脱敏</div>
+                        ) : (
+                          <div className="mt-0.5 flex items-baseline gap-1.5">
+                            <span
+                              className={`font-semibold ${
+                                (e.recentThreeMonthProfit ?? 0) >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                              }`}
+                            >
+                              {e.recentThreeMonthProfit === undefined ? '—' : fmtMoney(e.recentThreeMonthProfit)}
+                            </span>
+                            <span className="text-slate-500">
+                              {e.avgUtilization === undefined ? '—' : fmtPct(e.avgUtilization)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="tabular-nums min-w-[155px]">
+                        <div className="text-[11px] text-slate-400">
+                          D3 {e.d3AchievementRate === null || e.d3AchievementRate === undefined ? '-' : fmtPct(e.d3AchievementRate)} · 节点{' '}
+                          {e.stageNodeTotalCount > 0
+                            ? `${fmtPct(e.stageNodeOnTimeRate ?? 0)}(${e.stageNodeOnTimeCount}/${e.stageNodeTotalCount})`
+                            : '-'}
+                        </div>
+                        <div className="text-slate-500 mt-0.5">
+                          投诉 {e.complaintCount} · LOP {e.repeatLopCount + e.lowLopCount} · DCN {e.dcnCount} · 返工 {e.reworkCount ?? 0}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        onClick={() => openDossier(e.id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg cursor-pointer"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        能力履历
+                      </button>
+                      {canEdit && (
+                        <button
+                          onClick={() => openEdit(e)}
+                          className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                        >
+                          编辑
+                        </button>
+                      )}
+                      {(user.role === 'admin' || user.role === 'hr') && Number(e.is_active ?? 1) === 0 && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setPageErr('');
+                            try {
+                              await apiFetch(`/api/engineers/${e.id}`, {
+                                method: 'PUT',
+                                body: JSON.stringify({ isActive: true }),
+                              });
+                              setPageNotice(`已恢复启用工程师「${e.name}（${e.engineer_code}）」及其关联账号。`);
+                              await load();
+                            } catch (err: any) {
+                              setPageErr(err?.message || '恢复启用失败');
+                            }
+                          }}
+                          className="px-2.5 py-1.5 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg cursor-pointer"
+                        >
+                          恢复启用
+                        </button>
+                      )}
+                      {user.role === 'admin' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDeleteTarget(e);
+                            setDeleteErr('');
+                            setDeleteBlockers([]);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg cursor-pointer"
+                          title="仅管理员可用：若无历史业务数据可安全物理删除（不影响企微）"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          删除
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 第二行：独立宽幅「标签」栏 */}
+                <div className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-slate-100">
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 shrink-0">
+                    <Tag className="w-3.5 h-3.5 text-slate-400" />
+                    标签：
+                  </span>
+                  {engTags.length > 0 ? (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {engTags.map((tag: string) => {
+                        const cat = tagCategoryMap.get(tag);
+                        return (
+                          <button
+                            key={tag}
+                            type="button"
+                            onClick={() => {
+                              setTagFilter(`TAG:${tag}`);
+                              setEngPage(0);
+                            }}
+                            title="点击按此标签筛选"
+                            className="inline-flex items-center gap-1 text-xs px-2.5 py-0.5 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-800 border border-indigo-200/80 rounded-full cursor-pointer transition-colors"
+                          >
+                            {cat && <span className="text-indigo-400">{cat}:</span>}
+                            <span>{tag}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs text-slate-400">暂无标签</span>
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => openEdit(e)}
+                          className="text-xs text-indigo-600 hover:underline font-medium cursor-pointer"
+                        >
+                          + 添加标签
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })
+        )}
         {filtered.length > ENG_PAGE_SIZE && (
           <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-t border-slate-100 text-xs">
             <span className="text-slate-500">共 {filtered.length} 名工程师</span>
@@ -1589,6 +1682,22 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                   入职日期：{dossier.engineer.hire_date} · 联系信息：{dossier.engineer.contact || '-'}
                   {dossier.engineer.notes ? ` · 备注：${dossier.engineer.notes}` : ''}
                 </p>
+                {Array.isArray(dossier.engineer.skill_tags) && dossier.engineer.skill_tags.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {dossier.engineer.skill_tags.map((tag: string) => {
+                      const cat = tagCategoryMap.get(tag);
+                      return (
+                        <span
+                          key={tag}
+                          className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200"
+                        >
+                          {cat && <span className="text-indigo-400">{cat}:</span>}
+                          <span>{tag}</span>
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
               <button
                 onClick={() => setDossier(null)}

@@ -15,6 +15,8 @@ import {
   KeyRound,
   X,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
 import { apiFetch, getToken, setToken, type CurrentUser } from './api';
 import { ROLE_LABELS, type UserRole } from './shared/domain';
@@ -164,6 +166,16 @@ export default function App() {
   };
   const [showPwdModal, setShowPwdModal] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
+    () => localStorage.getItem('ers_sidebar_collapsed') === '1'
+  );
+  const toggleSidebarCollapsed = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      localStorage.setItem('ers_sidebar_collapsed', next ? '1' : '0');
+      return next;
+    });
+  };
   const [wecomError, setWecomError] = useState('');
   const [sysInfo, setSysInfo] = useState<{ envLabel: string; demoMode: boolean; version: string }>({
     envLabel: '',
@@ -415,31 +427,49 @@ export default function App() {
         />
       )}
 
-      {/* 左侧导航栏（桌面端常驻 + 移动端滑出抽屉） */}
+      {/* 左侧导航栏（桌面端可收起 + 移动端滑出抽屉） */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-64 lg:w-60 lg:static bg-slate-900 text-slate-200 flex flex-col shrink-0 transition-transform duration-200 ${
+        className={`fixed inset-y-0 left-0 z-50 w-64 ${
+          sidebarCollapsed ? 'lg:w-16' : 'lg:w-52'
+        } lg:static bg-slate-900 text-slate-200 flex flex-col shrink-0 transition-all duration-200 ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
         }`}
       >
-        <div className="px-5 py-5 border-b border-slate-800 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center shrink-0">
-              <ShieldCheck className="w-5 h-5 text-indigo-300" />
+        <div
+          className={`border-b border-slate-800 flex items-center ${
+            sidebarCollapsed ? 'lg:justify-center lg:px-2 lg:py-3.5 px-4 py-4' : 'justify-between gap-2 px-3 py-3.5'
+          }`}
+        >
+          <div className={`flex items-center gap-2 min-w-0 ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
+            <div className="w-7 h-7 rounded-lg bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-4 h-4 text-indigo-300" />
             </div>
             <div className="min-w-0">
-              <div className="text-sm font-semibold text-white truncate">
+              <div className="text-[13px] font-semibold text-white truncate">
                 工程资源结算平台
               </div>
-              <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
+              <div className="text-[10px] text-slate-400 flex flex-wrap items-center gap-1 mt-0.5">
                 <span>{sysInfo.version || 'v2.6.3'}</span>
                 {sysInfo.envLabel && (
-                  <span className="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 text-[10px]">
+                  <span className="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 text-[10px] leading-tight">
                     {sysInfo.envLabel}
                   </span>
                 )}
               </div>
             </div>
           </div>
+          <button
+            type="button"
+            onClick={toggleSidebarCollapsed}
+            className={`hidden lg:inline-flex items-center justify-center rounded-lg cursor-pointer shrink-0 transition-colors ${
+              sidebarCollapsed
+                ? 'w-9 h-9 bg-slate-800/90 text-slate-200 hover:text-white hover:bg-slate-700'
+                : 'p-1.5 text-slate-400 hover:text-white hover:bg-slate-800'
+            }`}
+            title={sidebarCollapsed ? '展开导航栏' : '收起侧边栏'}
+          >
+            {sidebarCollapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+          </button>
           <button
             type="button"
             onClick={() => setMobileMenuOpen(false)}
@@ -449,7 +479,7 @@ export default function App() {
           </button>
         </div>
 
-        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+        <nav className={`flex-1 space-y-1 overflow-y-auto ${sidebarCollapsed ? 'lg:p-2 p-3' : 'p-2.5'}`}>
           {allowedNavs.map((item) => {
             const Icon = item.icon;
             const active = currentTab === item.key;
@@ -460,53 +490,72 @@ export default function App() {
                   setActiveTab(item.key);
                   setMobileMenuOpen(false);
                 }}
-                className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                title={sidebarCollapsed ? item.label : undefined}
+                className={`w-full flex items-center ${
+                  sidebarCollapsed
+                    ? 'lg:w-10 lg:h-10 lg:mx-auto lg:p-0 lg:justify-center px-3 py-2.5'
+                    : 'gap-2.5 px-3 py-2.5'
+                } rounded-lg text-[13px] font-medium transition-colors cursor-pointer ${
                   active
                     ? 'bg-indigo-600 text-white shadow-sm'
                     : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
-                <span className="truncate">{item.label}</span>
+                <span className={`truncate ${sidebarCollapsed ? 'lg:hidden' : ''}`}>{item.label}</span>
               </button>
             );
           })}
         </nav>
 
-        <div className="p-4 pb-safe border-t border-slate-800 space-y-3">
-          <div className="text-xs">
+        <div className={`pb-safe border-t border-slate-800 space-y-2.5 ${sidebarCollapsed ? 'lg:p-2 p-3.5' : 'p-3.5'}`}>
+          {sidebarCollapsed && (
+            <div
+              className="hidden lg:flex w-8 h-8 mx-auto rounded-full bg-indigo-500/20 border border-indigo-400/30 text-indigo-200 text-xs font-semibold items-center justify-center select-none"
+              title={`${user.displayName} · ${ROLE_LABELS[user.role]} (${user.username})`}
+            >
+              {(user.displayName || user.username || '?').slice(0, 1)}
+            </div>
+          )}
+          <div className={`text-xs ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
             <div className="font-medium text-white truncate">{user.displayName}</div>
             <div className="text-slate-400 mt-0.5 flex items-center justify-between">
               <span>{ROLE_LABELS[user.role]}</span>
               <span className="font-mono text-[11px]">{user.username}</span>
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-2">
+          <div className={sidebarCollapsed ? 'lg:flex lg:flex-col lg:gap-1.5 grid grid-cols-2 gap-2' : 'grid grid-cols-2 gap-2'}>
             <button
               onClick={() => {
                 setMobileMenuOpen(false);
                 setPwdMsg(null);
                 setShowPwdModal(true);
               }}
-              className="flex items-center justify-center gap-1 py-2 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium cursor-pointer transition-colors"
+              title="改密码"
+              className={`flex items-center justify-center gap-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium cursor-pointer transition-colors ${
+                sidebarCollapsed ? 'lg:w-10 lg:h-9 lg:mx-auto lg:p-0 py-2 px-2' : 'py-2 px-2'
+              }`}
             >
-              <KeyRound className="w-3.5 h-3.5" />
-              改密码
+              <KeyRound className="w-3.5 h-3.5 shrink-0" />
+              <span className={sidebarCollapsed ? 'lg:hidden' : ''}>改密码</span>
             </button>
             <button
               onClick={handleLogout}
-              className="flex items-center justify-center gap-1 py-2 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium cursor-pointer transition-colors"
+              title="退出"
+              className={`flex items-center justify-center gap-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium cursor-pointer transition-colors ${
+                sidebarCollapsed ? 'lg:w-10 lg:h-9 lg:mx-auto lg:p-0 py-2 px-2' : 'py-2 px-2'
+              }`}
             >
-              <LogOut className="w-3.5 h-3.5" />
-              退出
+              <LogOut className="w-3.5 h-3.5 shrink-0" />
+              <span className={sidebarCollapsed ? 'lg:hidden' : ''}>退出</span>
             </button>
           </div>
         </div>
       </aside>
 
       {/* 主内容区 */}
-      <main className="flex-1 min-w-0 overflow-y-auto p-3.5 pb-24 sm:p-6 sm:pb-24 lg:p-8 lg:pb-8">
-        <div className="max-w-7xl mx-auto">
+      <main className="flex-1 min-w-0 overflow-y-auto p-3.5 pb-24 sm:p-5 sm:pb-24 lg:p-5 xl:p-6 lg:pb-6">
+        <div className={`${sidebarCollapsed ? 'max-w-[1680px]' : 'max-w-[1520px]'} mx-auto transition-all duration-200`}>
           <Suspense
             fallback={
               <div className="py-16 text-center text-sm text-slate-400">正在加载模块...</div>
