@@ -407,7 +407,7 @@ export const WecomPendingImportTable: React.FC<WecomPendingImportTableProps> = (
               <th className="px-2.5 py-2">姓名 / 企微账号 / 部门</th>
               <th className="px-2.5 py-2">系统角色</th>
               <th className="px-2.5 py-2">主岗位</th>
-              <th className="px-2.5 py-2">经验等级</th>
+              <th className="px-2.5 py-2">职级</th>
               <th className="px-2.5 py-2">资源类型 / 归属业务线</th>
               <th className="px-2.5 py-2 w-28">标准单价(元/h)</th>
             </tr>

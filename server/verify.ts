@@ -10400,14 +10400,15 @@ async function run() {
     const tplHeader47 = tplText47.replace(/^\uFEFF/, '').split(/\r?\n/)[0] || '';
     assert.ok(!tplHeader47.includes('个人标准单价'), '47: HR 导入模板应已移除个人标准单价列');
     assert.ok(!tplHeader47.includes('越界阈值'), '47: HR 导入模板应已移除越界阈值列');
+    assert.ok(!tplHeader47.includes('当前状态'), '47: HR 导入模板应已移除当前状态列');
 
-    const csv11Col47 = [
+    const csv10Col47 = [
       tplHeader47,
-      '809701,等级单价测试47,软件,高级工程师,FLOAT,,上位机;视觉,在岗,2026-02-01,13900008097,11列模板导入',
+      '809701,等级单价测试47,软件,高级工程师,FLOAT,,上位机;视觉,2026-02-01,13900008097,10列模板导入',
     ].join('\n');
     const imp12Res47 = await req(
       '/api/engineers/import-csv',
-      { method: 'POST', body: JSON.stringify({ csvText: csv11Col47, autoCreateAccount: true }) },
+      { method: 'POST', body: JSON.stringify({ csvText: csv10Col47, autoCreateAccount: true }) },
       hrToken
     );
     assert.equal(imp12Res47.status, 200);
@@ -10745,8 +10746,8 @@ async function run() {
 
     // 49b: CSV 导入缺少工号拦截
     const csvNoCode49 = [
-      '工号*(必填),姓名*,主岗位*,经验等级*,资源类型(CORE/FLOAT)*,归属业务线,技能标签,当前状态,入职日期,联系信息,备注',
-      ',缺工号CSV49,软件,工程师,FLOAT,,上位机软件,在岗,2026-01-10,13900008099,缺工号',
+      '工程师工号*(必填),姓名*(必填),主岗位*,经验等级*,资源类型*,归属业务线,技能标签,入职日期,联系信息,备注',
+      ',缺工号CSV49,软件,工程师,FLOAT,,上位机软件,2026-01-10,13900008099,缺工号',
     ].join('\n');
     const csvRes49 = await req(
       '/api/engineers/import-csv',
@@ -10760,23 +10761,49 @@ async function run() {
       '49b: 缺工号 CSV 应返回明确错误行提示'
     );
 
-    // 49c: 自定义分类标签库 CRUD + 改名级联 + 在用禁删 + 无引用删除
-    const tagList49 = await req('/api/engineer-tags', {}, hrToken);
-    assert.equal(tagList49.status, 200);
-    assert.ok((tagList49.data.tags || []).length >= 10, '49c: 默认应预置至少 10 个分类标签');
-    assert.ok((tagList49.data.categories || []).includes('机械设计'), '49c: 默认应包含机械设计分类');
+    // 49c: 零默认标签库 + 标签组 CRUD + 标签增删改移组 + 在用禁删
+    const { initSchema: initSchema49 } = await import('./db.js');
+    const memDb49 = new DatabaseSync(':memory:');
+    initSchema49(memDb49);
+    const initGrpCnt49 = (memDb49.prepare(`SELECT COUNT(*) as cnt FROM engineer_tag_groups`).get() as { cnt: number }).cnt;
+    const initTagCnt49 = (memDb49.prepare(`SELECT COUNT(*) as cnt FROM engineer_tags`).get() as { cnt: number }).cnt;
+    memDb49.close();
+    assert.equal(initGrpCnt49, 0, '49c: 初始库不得预置默认标签组');
+    assert.equal(initTagCnt49, 0, '49c: 初始库不得预置默认标签');
+
+    const grp49A = await req(
+      '/api/engineer-tag-groups',
+      { method: 'POST', body: JSON.stringify({ name: '工艺专长49' }) },
+      hrToken
+    );
+    assert.equal(grp49A.status, 201, '49c: HR 应可创建空白标签组');
+    const grp49AId = Number(grp49A.data.id);
+
+    const grpList49 = await req('/api/engineer-tags', {}, hrToken);
+    assert.ok(
+      (grpList49.data.groups || []).some((g: any) => Number(g.id) === grp49AId && g.name === '工艺专长49' && g.tags.length === 0),
+      '49c: 新建的空白标签组应立即展示在标签库中'
+    );
 
     const newTag49 = await req(
       '/api/engineer-tags',
-      { method: 'POST', body: JSON.stringify({ category: '视觉算法49', name: '3D点云49' }) },
+      { method: 'POST', body: JSON.stringify({ groupId: grp49AId, name: '3D点云49' }) },
       hrToken
     );
-    assert.equal(newTag49.status, 201, '49c: 应支持新建自定义分类与标签名称');
+    assert.equal(newTag49.status, 201, '49c: 应支持在指定标签组下创建标签名称');
     const tag49Id = Number(newTag49.data.id);
+
+    const autoGrpTag49 = await req(
+      '/api/engineer-tags',
+      { method: 'POST', body: JSON.stringify({ category: '视觉算法49', name: '缺陷检测49' }) },
+      hrToken
+    );
+    assert.equal(autoGrpTag49.status, 201, '49c: 通过新组名创建标签应自动新建对应标签组');
+    const grp49BId = Number(autoGrpTag49.data.groupId);
 
     const dupTag49 = await req(
       '/api/engineer-tags',
-      { method: 'POST', body: JSON.stringify({ category: '其他', name: '3d点云49' }) },
+      { method: 'POST', body: JSON.stringify({ groupId: grp49BId, name: '3d点云49' }) },
       hrToken
     );
     assert.equal(dupTag49.status, 400, '49c: 重复标签名称应拦截');
@@ -10785,22 +10812,32 @@ async function run() {
       (
         await req(
           `/api/engineers/${eng49Id}`,
-          { method: 'PUT', body: JSON.stringify({ skillTags: ['3D点云49', '非标机械'] }) },
+          { method: 'PUT', body: JSON.stringify({ skillTags: ['3D点云49'] }) },
           hrToken
         )
       ).status,
       200
     );
 
+    const delUsedGrp49 = await req(`/api/engineer-tag-groups/${grp49AId}`, { method: 'DELETE' }, hrToken);
+    assert.equal(delUsedGrp49.status, 400, '49c: 含在用标签的标签组应拦截删除');
+
     const delUsedTag49 = await req(`/api/engineer-tags/${tag49Id}`, { method: 'DELETE' }, hrToken);
     assert.equal(delUsedTag49.status, 400, '49c: 已被工程师使用的标签应拦截删除');
 
-    const renameTag49 = await req(
-      `/api/engineer-tags/${tag49Id}`,
-      { method: 'PATCH', body: JSON.stringify({ category: 'AI视觉49', name: '激光点云49' }) },
+    const renameGrp49 = await req(
+      `/api/engineer-tag-groups/${grp49BId}`,
+      { method: 'PATCH', body: JSON.stringify({ name: 'AI视觉49' }) },
       hrToken
     );
-    assert.equal(renameTag49.status, 200, '49c: 修改标签分类与名称应成功');
+    assert.equal(renameGrp49.status, 200, '49c: 重命名标签组应成功');
+
+    const renameTag49 = await req(
+      `/api/engineer-tags/${tag49Id}`,
+      { method: 'PATCH', body: JSON.stringify({ groupId: grp49BId, name: '激光点云49' }) },
+      hrToken
+    );
+    assert.equal(renameTag49.status, 200, '49c: 修改标签所属组与名称应成功');
 
     const eng49AfterRename = (await req('/api/engineers', {}, hrToken)).data.engineers.find(
       (e: any) => Number(e.id) === eng49Id
@@ -10822,8 +10859,72 @@ async function run() {
     );
     const delFreeTag49 = await req(`/api/engineer-tags/${tag49Id}`, { method: 'DELETE' }, hrToken);
     assert.equal(delFreeTag49.status, 200, '49c: 解除引用后应允许删除标签');
+    const delFreeGrp49 = await req(`/api/engineer-tag-groups/${grp49AId}`, { method: 'DELETE' }, hrToken);
+    assert.equal(delFreeGrp49.status, 200, '49c: 空标签组应允许删除');
 
-    console.log('✅ Test 49 (工号必填 + 建档默认待派 + 工程师自定义分类标签库) 验证通过');
+    // 49d: 方案 B 动态标签组模板下载 + 动态分列导入 + 单列回退兼容
+    const dynTplRes49 = await fetch(`${baseUrl}/api/engineers/import-template`, {
+      headers: { Authorization: `Bearer ${hrToken}` },
+    });
+    assert.equal(dynTplRes49.status, 200);
+    const dynTplHeader49 = (await dynTplRes49.text()).replace(/^\uFEFF/, '').split(/\r?\n/)[0] || '';
+    assert.ok(
+      dynTplHeader49.includes('标签-AI视觉49(分号分隔·可选)'),
+      '49d: 已有标签组时下载模板应自动按「标签-组名」分列'
+    );
+
+    const csvDyn49 = [
+      '工程师工号*(必填),姓名*(必填),主岗位*,职级*,资源类型*,归属业务线,标签-AI视觉49(分号分隔·可选),标签-行业经验49,入职日期,联系信息,备注',
+      'EXAMPLE-01,张示例(请删除示例行),机械,高级工程师,CORE,新能源锂电产线,缺陷检测49,锂电49,2025-03-01,13900001111,示例行',
+      '809902,Excel动态导入49,电气,工程师,浮动,,3D视觉49,新能源49;半导体49,2026/3/5,13900008092,动态分列测试',
+    ].join('\n');
+    const imp49d = await req(
+      '/api/engineers/import-csv',
+      { method: 'POST', body: JSON.stringify({ csvText: csvDyn49, autoCreateAccount: true }) },
+      hrToken
+    );
+    assert.equal(imp49d.status, 200);
+    assert.equal(imp49d.data.skippedExamples, 1, '49d: 应自动跳过 EXAMPLE-01 示例行');
+    assert.equal(imp49d.data.inserted, 1, '49d: 应成功导入 1 名正式员工');
+    const eng49dRow = db
+      .prepare(`SELECT hire_date, resource_type, skill_tags FROM engineers WHERE engineer_code = '809902'`)
+      .get() as { hire_date: string; resource_type: string; skill_tags: string };
+    assert.equal(eng49dRow.hire_date, '2026-03-05', '49d: Excel 日期 2026/3/5 应归一化为 2026-03-05');
+    assert.equal(eng49dRow.resource_type, 'FLOAT', '49d: 中文「浮动」应识别为 FLOAT');
+    assert.ok(
+      eng49dRow.skill_tags.includes('3D视觉49') && eng49dRow.skill_tags.includes('新能源49'),
+      '49d: 动态标签组列应正确写入工程师 skill_tags'
+    );
+    const autoGrp49d = db
+      .prepare(`SELECT id, name FROM engineer_tag_groups WHERE name = '行业经验49'`)
+      .get() as { id: number; name: string } | undefined;
+    assert.ok(autoGrp49d, '49d: Excel 手工新增的「标签-行业经验49」列应自动建组');
+    const autoTag49d = db
+      .prepare(`SELECT group_id, category, name FROM engineer_tags WHERE name = '新能源49'`)
+      .get() as { group_id: number; category: string; name: string } | undefined;
+    assert.equal(autoTag49d?.group_id, autoGrp49d?.id, '49d: 动态列下的新标签应归属对应标签组');
+
+    const csvFallback49 = [
+      '工程师工号*(必填),姓名*(必填),主岗位*,职级*,资源类型*,归属业务线,标签(可选·格式:标签组:标签名),入职日期,联系信息,备注',
+      '809903,单列回退49,软件,工程师,FLOAT,,自动化控制:伺服调试49;未分组纯标签49,2026-03-06,13900008093,单列兼容',
+    ].join('\n');
+    const imp49Fallback = await req(
+      '/api/engineers/import-csv',
+      { method: 'POST', body: JSON.stringify({ csvText: csvFallback49, autoCreateAccount: true }) },
+      hrToken
+    );
+    assert.equal(imp49Fallback.status, 200);
+    assert.equal(imp49Fallback.data.inserted, 1);
+    const tagFallbackA = db
+      .prepare(`SELECT category FROM engineer_tags WHERE name = '伺服调试49'`)
+      .get() as { category: string } | undefined;
+    const tagFallbackB = db
+      .prepare(`SELECT category FROM engineer_tags WHERE name = '未分组纯标签49'`)
+      .get() as { category: string } | undefined;
+    assert.equal(tagFallbackA?.category, '自动化控制');
+    assert.equal(tagFallbackB?.category, '未分组');
+
+    console.log('✅ Test 49 (工号必填 + 默认待派 + 零默认标签组库 + 方案B动态标签分列导入) 验证通过');
 
     console.log('✅ 全部 49 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
   } finally {

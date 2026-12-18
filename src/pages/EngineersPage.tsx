@@ -8,7 +8,6 @@ import {
   EXP_LEVELS,
   ENGINEER_STATUSES,
   ENGINEER_ATTENDANCE_STATUSES,
-  DEFAULT_ENGINEER_TAGS,
   DEFAULT_LEVEL_CONFIG,
   calcStandardRate,
   getLocalDateStr,
@@ -17,11 +16,19 @@ import {
 
 interface EngineerTagItem {
   id: number;
+  group_id?: number | null;
   category: string;
   name: string;
   sort_order: number;
   is_active: number;
   inUseCount?: number;
+}
+
+interface EngineerTagGroupItem {
+  id: number;
+  name: string;
+  sort_order: number;
+  tags: EngineerTagItem[];
 }
 
 interface EngineersPageProps {
@@ -77,6 +84,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
   const [deleteErr, setDeleteErr] = useState('');
   const [deleteBlockers, setDeleteBlockers] = useState<{ label: string; count: number }[]>([]);
 
+  const [tagGroups, setTagGroups] = useState<EngineerTagGroupItem[]>([]);
   const [engineerTags, setEngineerTags] = useState<EngineerTagItem[]>([]);
   const [tagCategories, setTagCategories] = useState<string[]>([]);
   const [showTagModal, setShowTagModal] = useState(false);
@@ -84,12 +92,14 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
   const [inlineTagName, setInlineTagName] = useState('');
   const [inlineTagBusy, setInlineTagBusy] = useState(false);
   const [inlineTagErr, setInlineTagErr] = useState('');
-  const [tagLibCat, setTagLibCat] = useState('');
-  const [tagLibName, setTagLibName] = useState('');
+  const [newGroupName, setNewGroupName] = useState('');
+  const [groupTagDrafts, setGroupTagDrafts] = useState<Record<number, string>>({});
   const [tagLibBusy, setTagLibBusy] = useState(false);
   const [tagLibErr, setTagLibErr] = useState('');
+  const [editingGroupId, setEditingGroupId] = useState<number | null>(null);
+  const [editingGroupName, setEditingGroupName] = useState('');
   const [editingTagId, setEditingTagId] = useState<number | null>(null);
-  const [editingTagCat, setEditingTagCat] = useState('');
+  const [editingTagGroupId, setEditingTagGroupId] = useState<number>(0);
   const [editingTagName, setEditingTagName] = useState('');
 
   const canCreate = user.role !== 'engineer';
@@ -117,25 +127,13 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
         canCreate
           ? apiFetch('/api/wecom/org-tree').catch(() => ({ departments: [], engineerDeptMap: {}, source: 'empty', updatedAt: '' }))
           : Promise.resolve({ departments: [], engineerDeptMap: {}, source: '', updatedAt: '' }),
-        apiFetch('/api/engineer-tags').catch(() => ({ tags: [], categories: [] })),
+        apiFetch('/api/engineer-tags').catch(() => ({ groups: [], tags: [], categories: [] })),
       ]);
       setEngineers(res.engineers || []);
       setBusinessLines(blRes.businessLines || []);
-      const fetchedTags: EngineerTagItem[] = Array.isArray(tagRes.tags) && tagRes.tags.length > 0
-        ? tagRes.tags
-        : DEFAULT_ENGINEER_TAGS.map((t, i) => ({
-            id: -(i + 1),
-            category: t.category,
-            name: t.name,
-            sort_order: i + 1,
-            is_active: 1,
-            inUseCount: 0,
-          }));
-      const fetchedCats: string[] = Array.isArray(tagRes.categories) && tagRes.categories.length > 0
-        ? tagRes.categories
-        : Array.from(new Set(fetchedTags.map((t) => t.category)));
-      setEngineerTags(fetchedTags);
-      setTagCategories(fetchedCats);
+      setTagGroups(Array.isArray(tagRes.groups) ? tagRes.groups : []);
+      setEngineerTags(Array.isArray(tagRes.tags) ? tagRes.tags : []);
+      setTagCategories(Array.isArray(tagRes.categories) ? tagRes.categories : []);
       if (canCreate) {
         setOrgDepts(orgRes.departments || []);
         setOrgEngineerDeptMap(orgRes.engineerDeptMap || {});
@@ -181,6 +179,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
   const reloadTags = async () => {
     try {
       const tagRes = await apiFetch('/api/engineer-tags');
+      setTagGroups(tagRes.groups || []);
       setEngineerTags(tagRes.tags || []);
       setTagCategories(tagRes.categories || []);
     } catch {
@@ -194,21 +193,11 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
     return m;
   }, [engineerTags]);
 
-  const tagsByCategory = useMemo(() => {
-    const groups = new Map<string, EngineerTagItem[]>();
-    for (const t of engineerTags) {
-      if (Number(t.is_active ?? 1) === 0) continue;
-      if (!groups.has(t.category)) groups.set(t.category, []);
-      groups.get(t.category)!.push(t);
-    }
-    return Array.from(groups.entries());
-  }, [engineerTags]);
-
   const handleQuickCreateTag = async () => {
     const cat = inlineTagCat.trim();
     const nm = inlineTagName.trim();
     if (!cat || !nm) {
-      setInlineTagErr('请填写标签分类和标签名称');
+      setInlineTagErr('请填写标签组名称和标签名称');
       return;
     }
     setInlineTagBusy(true);
@@ -231,12 +220,68 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
     }
   };
 
-  const handleCreateTagInLib = async (e: React.FormEvent) => {
+  const handleCreateTagGroup = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cat = tagLibCat.trim();
-    const nm = tagLibName.trim();
-    if (!cat || !nm) {
-      setTagLibErr('请填写标签分类和标签名称');
+    const nm = newGroupName.trim();
+    if (!nm) {
+      setTagLibErr('请填写标签组名称');
+      return;
+    }
+    setTagLibBusy(true);
+    setTagLibErr('');
+    try {
+      await apiFetch('/api/engineer-tag-groups', {
+        method: 'POST',
+        body: JSON.stringify({ name: nm }),
+      });
+      setNewGroupName('');
+      await reloadTags();
+    } catch (err: any) {
+      setTagLibErr(err?.message || '新增标签组失败');
+    } finally {
+      setTagLibBusy(false);
+    }
+  };
+
+  const handleSaveEditGroup = async (groupId: number) => {
+    const nm = editingGroupName.trim();
+    if (!nm) {
+      setTagLibErr('标签组名称不能为空');
+      return;
+    }
+    setTagLibBusy(true);
+    setTagLibErr('');
+    try {
+      await apiFetch(`/api/engineer-tag-groups/${groupId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ name: nm }),
+      });
+      setEditingGroupId(null);
+      await load();
+    } catch (err: any) {
+      setTagLibErr(err?.message || '更新标签组失败');
+    } finally {
+      setTagLibBusy(false);
+    }
+  };
+
+  const handleDeleteGroup = async (g: EngineerTagGroupItem) => {
+    setTagLibBusy(true);
+    setTagLibErr('');
+    try {
+      await apiFetch(`/api/engineer-tag-groups/${g.id}`, { method: 'DELETE' });
+      await reloadTags();
+    } catch (err: any) {
+      setTagLibErr(err?.message || '删除标签组失败');
+    } finally {
+      setTagLibBusy(false);
+    }
+  };
+
+  const handleAddTagUnderGroup = async (groupId: number) => {
+    const nm = (groupTagDrafts[groupId] || '').trim();
+    if (!nm) {
+      setTagLibErr('请填写标签名称');
       return;
     }
     setTagLibBusy(true);
@@ -244,9 +289,9 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
     try {
       await apiFetch('/api/engineer-tags', {
         method: 'POST',
-        body: JSON.stringify({ category: cat, name: nm }),
+        body: JSON.stringify({ groupId, name: nm }),
       });
-      setTagLibName('');
+      setGroupTagDrafts((prev) => ({ ...prev, [groupId]: '' }));
       await reloadTags();
     } catch (err: any) {
       setTagLibErr(err?.message || '新增标签失败');
@@ -256,10 +301,9 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
   };
 
   const handleSaveEditTag = async (id: number) => {
-    const cat = editingTagCat.trim();
     const nm = editingTagName.trim();
-    if (!cat || !nm) {
-      setTagLibErr('标签分类与名称不能为空');
+    if (!nm) {
+      setTagLibErr('标签名称不能为空');
       return;
     }
     setTagLibBusy(true);
@@ -267,7 +311,10 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
     try {
       await apiFetch(`/api/engineer-tags/${id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ category: cat, name: nm }),
+        body: JSON.stringify({
+          groupId: editingTagGroupId > 0 ? editingTagGroupId : undefined,
+          name: nm,
+        }),
       });
       setEditingTagId(null);
       await load();
@@ -295,7 +342,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
     setEditing(null);
     setErrMsg('');
     setInlineTagErr('');
-    setInlineTagCat(tagCategories[0] || '机械设计');
+    setInlineTagCat(tagCategories[0] || '');
     setInlineTagName('');
     setForm({
       engineerCode: '',
@@ -319,7 +366,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
     setEditing(eng);
     setErrMsg('');
     setInlineTagErr('');
-    setInlineTagCat(tagCategories[0] || '机械设计');
+    setInlineTagCat(tagCategories[0] || '');
     setInlineTagName('');
     setForm({
       engineerCode: eng.engineer_code || '',
@@ -525,8 +572,8 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
               type="button"
               onClick={() => {
                 setTagLibErr('');
-                setTagLibCat(tagCategories[0] || '机械设计');
-                setTagLibName('');
+                setNewGroupName('');
+                setEditingGroupId(null);
                 setEditingTagId(null);
                 setShowTagModal(true);
               }}
@@ -1227,7 +1274,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">经验等级 *</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">职级 *</label>
                   <select
                     value={form.expLevel}
                     onChange={(e) => {
@@ -1260,7 +1307,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                 </div>
                 <div className={editing ? '' : 'sm:col-span-2'}>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    等级工价 (元/h · 按经验等级统一)
+                    等级工价 (元/h · 按职级统一)
                   </label>
                   <div className="w-full px-3 py-2 border border-slate-200 rounded-lg bg-slate-50 text-slate-700 font-semibold tabular-nums flex items-center justify-between gap-2">
                     <span>¥{benchmarkMap[form.expLevel] ?? DEFAULT_LEVEL_CONFIG[form.expLevel].benchmarkRate}/h</span>
@@ -1269,7 +1316,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-400 mt-1">
-                    统一按经验等级取值（含目标利用率折算），可在「系统设置 → 等级工价基准」调整
+                    统一按职级取值（含目标利用率折算），可在「系统设置 → 等级工价基准」调整
                   </p>
                 </div>
               </div>
@@ -1326,15 +1373,15 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                     type="button"
                     onClick={() => {
                       setTagLibErr('');
-                      setTagLibCat(tagCategories[0] || '机械设计');
-                      setTagLibName('');
+                      setNewGroupName('');
+                      setEditingGroupId(null);
                       setEditingTagId(null);
                       setShowTagModal(true);
                     }}
                     className="inline-flex items-center gap-1 text-[11px] text-indigo-600 hover:underline font-medium cursor-pointer"
                   >
                     <Tag className="w-3 h-3" />
-                    管理标签库
+                    管理标签组与标签
                   </button>
                 </div>
 
@@ -1365,37 +1412,49 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                 )}
 
                 <div className="space-y-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/60 max-h-52 overflow-y-auto">
-                  {tagsByCategory.map(([cat, list]) => (
-                    <div key={cat} className="space-y-1">
-                      <div className="text-[11px] font-semibold text-slate-500">{cat}</div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {list.map((t) => {
-                          const active = form.skillTags.includes(t.name);
-                          return (
-                            <button
-                              key={t.id}
-                              type="button"
-                              onClick={() =>
-                                setForm({
-                                  ...form,
-                                  skillTags: active
-                                    ? form.skillTags.filter((x) => x !== t.name)
-                                    : [...form.skillTags, t.name],
-                                })
-                              }
-                              className={`px-2.5 py-0.5 rounded-full text-xs border cursor-pointer transition-colors ${
-                                active
-                                  ? 'bg-indigo-600 text-white border-indigo-600'
-                                  : 'bg-white text-slate-600 border-slate-300 hover:border-indigo-300'
-                              }`}
-                            >
-                              {t.name}
-                            </button>
-                          );
-                        })}
-                      </div>
+                  {tagGroups.length === 0 ? (
+                    <div className="text-center py-3 text-xs text-slate-400">
+                      当前暂无标签组，请在下方直接输入标签组与标签名称添加，或点击右上角「管理标签组与标签」创建。
                     </div>
-                  ))}
+                  ) : (
+                    tagGroups.map((g) => (
+                      <div key={g.id} className="space-y-1">
+                        <div className="text-[11px] font-semibold text-slate-500">{g.name}</div>
+                        {g.tags.length === 0 ? (
+                          <div className="text-[11px] text-slate-400 italic">（该组暂无标签，可在标签库或下方添加）</div>
+                        ) : (
+                          <div className="flex flex-wrap gap-1.5">
+                            {g.tags
+                              .filter((t) => Number(t.is_active ?? 1) !== 0)
+                              .map((t) => {
+                                const active = form.skillTags.includes(t.name);
+                                return (
+                                  <button
+                                    key={t.id}
+                                    type="button"
+                                    onClick={() =>
+                                      setForm({
+                                        ...form,
+                                        skillTags: active
+                                          ? form.skillTags.filter((x) => x !== t.name)
+                                          : [...form.skillTags, t.name],
+                                      })
+                                    }
+                                    className={`px-2.5 py-0.5 rounded-full text-xs border cursor-pointer transition-colors ${
+                                      active
+                                        ? 'bg-indigo-600 text-white border-indigo-600'
+                                        : 'bg-white text-slate-600 border-slate-300 hover:border-indigo-300'
+                                    }`}
+                                  >
+                                    {t.name}
+                                  </button>
+                                );
+                              })}
+                          </div>
+                        )}
+                      </div>
+                    ))
+                  )}
                   {(() => {
                     const extraTags = form.skillTags.filter((t) => !tagCategoryMap.has(t));
                     if (extraTags.length === 0) return null;
@@ -1426,17 +1485,17 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
 
                 {/* 内联快速新建标签 */}
                 <div className="p-2.5 rounded-lg border border-dashed border-slate-300 bg-white space-y-1.5">
-                  <div className="text-[11px] font-medium text-slate-600">+ 新建自定义标签（可选择已有分类或输入新分类）</div>
+                  <div className="text-[11px] font-medium text-slate-600">+ 快速新建标签（选已有标签组或直接输入新标签组）</div>
                   <div className="flex flex-wrap items-center gap-2">
                     <input
                       type="text"
-                      list="eng-tag-categories-inline"
+                      list="eng-tag-groups-inline"
                       value={inlineTagCat}
                       onChange={(e) => setInlineTagCat(e.target.value)}
-                      placeholder="标签分类（如 视觉算法）"
+                      placeholder="标签组名称（如 软件技能）"
                       className="flex-1 min-w-[130px] px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
                     />
-                    <datalist id="eng-tag-categories-inline">
+                    <datalist id="eng-tag-groups-inline">
                       {tagCategories.map((c) => (
                         <option key={c} value={c} />
                       ))}
@@ -1672,9 +1731,10 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
               </button>
             </div>
             <div className="p-6 space-y-4 text-xs">
-              <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 text-slate-600 leading-relaxed">
-                1. 请先点击顶部 <strong>「下载导入模板」</strong>，用 Excel 填好后保存为 CSV（UTF-8）格式上传。<br />
-                2. <strong>工程师工号为必填项</strong>；工号已存在时自动更新档案，新工号自动新增入库并开通账号。
+              <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 text-slate-600 leading-relaxed space-y-1">
+                <div>1. 建议先在 <strong>「标签库管理」</strong> 建好标签组，再点 <strong>「下载导入模板」</strong>——系统会自动为每个标签组生成独立列（<code className="font-mono">标签-组名</code>）；若未建组则自动生成单列「标签」（支持 <code className="font-mono">标签组:标签名</code>）。</div>
+                <div>2. <strong>工程师工号为必填项</strong>；工号已存在时更新档案，新工号自动新增入库（默认「在岗 · 待派中」）并开通账号。</div>
+                <div>3. 模板中的 <code className="font-mono">EXAMPLE-*</code> 示例行会自动跳过；兼容 Excel <code className="font-mono">YYYY/M/D</code> 日期格式，也可在 Excel 中直接新增 <code className="font-mono">标签-新组名</code> 列批量建组。</div>
               </div>
               <div>
                 <label className="block font-medium text-slate-700 mb-1.5">选择 CSV 文件 *</label>
@@ -1720,6 +1780,9 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                         {importResult.accountsCreated} 个
                         {Number(importResult.wecomBoundCount || 0) > 0
                           ? `、自动关联企微 ${importResult.wecomBoundCount} 人`
+                          : ''}
+                        {Number(importResult.skippedExamples || 0) > 0
+                          ? `（已自动跳过 ${importResult.skippedExamples} 行模板示例）`
                           : ''}
                       </div>
                       {importResult.wecomUnmatchedNames?.length > 0 && (
@@ -1927,137 +1990,220 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
               )}
 
               <form
-                onSubmit={handleCreateTagInLib}
-                className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5"
+                onSubmit={handleCreateTagGroup}
+                className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2"
               >
-                <div className="font-semibold text-slate-700">新增标签（支持选择已有分类或输入新分类）</div>
+                <div className="font-semibold text-slate-700">第一步：创建标签组（零预置数据，按团队需要自由分组）</div>
                 <div className="flex flex-wrap items-center gap-2">
                   <input
                     type="text"
-                    list="eng-tag-categories-lib"
-                    value={tagLibCat}
-                    onChange={(e) => setTagLibCat(e.target.value)}
-                    placeholder="标签分类，如 机械设计"
-                    className="flex-1 min-w-[150px] px-3 py-2 bg-white border border-slate-300 rounded-lg"
-                  />
-                  <datalist id="eng-tag-categories-lib">
-                    {tagCategories.map((c) => (
-                      <option key={c} value={c} />
-                    ))}
-                  </datalist>
-                  <input
-                    type="text"
-                    value={tagLibName}
-                    onChange={(e) => setTagLibName(e.target.value)}
-                    placeholder="标签名称，如 3D点云"
-                    className="flex-1 min-w-[150px] px-3 py-2 bg-white border border-slate-300 rounded-lg"
+                    value={newGroupName}
+                    onChange={(e) => setNewGroupName(e.target.value)}
+                    placeholder="输入新标签组名称（如：工艺专长 / 软件能力 / 行业经验）"
+                    className="flex-1 min-w-[200px] px-3 py-2 bg-white border border-slate-300 rounded-lg"
                   />
                   <button
                     type="submit"
                     disabled={tagLibBusy}
                     className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg cursor-pointer disabled:opacity-50"
                   >
-                    {tagLibBusy ? '提交中...' : '新增标签'}
+                    {tagLibBusy ? '创建中...' : '+ 新建标签组'}
                   </button>
                 </div>
               </form>
 
               <div className="space-y-3">
-                {tagsByCategory.length === 0 ? (
-                  <div className="text-center py-6 text-slate-400">暂无标签，请先在上方添加</div>
+                {tagGroups.length === 0 ? (
+                  <div className="text-center py-8 rounded-xl border border-dashed border-slate-200 text-slate-400">
+                    当前暂无任何标签组与标签，请先在上方创建一个「标签组」，再在组下添加标签名称。
+                  </div>
                 ) : (
-                  tagsByCategory.map(([cat, list]) => (
-                    <div key={cat} className="border border-slate-200 rounded-xl overflow-hidden">
-                      <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-                        <span className="font-semibold text-slate-800">{cat}</span>
-                        <span className="text-[11px] text-slate-500">{list.length} 个标签</span>
-                      </div>
-                      <div className="divide-y divide-slate-100">
-                        {list.map((t) => {
-                          const isEditingRow = editingTagId === t.id;
-                          return (
-                            <div
-                              key={t.id}
-                              className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
-                            >
-                              {isEditingRow ? (
-                                <div className="flex flex-wrap items-center gap-2 flex-1">
-                                  <input
-                                    type="text"
-                                    list="eng-tag-categories-lib"
-                                    value={editingTagCat}
-                                    onChange={(e) => setEditingTagCat(e.target.value)}
-                                    className="w-36 px-2.5 py-1 border border-indigo-300 rounded-md"
-                                    placeholder="分类"
-                                  />
-                                  <input
-                                    type="text"
-                                    value={editingTagName}
-                                    onChange={(e) => setEditingTagName(e.target.value)}
-                                    className="w-40 px-2.5 py-1 border border-indigo-300 rounded-md"
-                                    placeholder="标签名称"
-                                  />
+                  tagGroups.map((g) => {
+                    const isEditingGrp = editingGroupId === g.id;
+                    return (
+                      <div key={g.id} className="border border-slate-200 rounded-xl overflow-hidden">
+                        <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                          {isEditingGrp ? (
+                            <div className="flex items-center gap-2 flex-1">
+                              <input
+                                type="text"
+                                value={editingGroupName}
+                                onChange={(e) => setEditingGroupName(e.target.value)}
+                                className="flex-1 max-w-xs px-2.5 py-1 bg-white border border-indigo-300 rounded-md"
+                                placeholder="标签组名称"
+                              />
+                              <button
+                                type="button"
+                                disabled={tagLibBusy}
+                                onClick={() => void handleSaveEditGroup(g.id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 bg-indigo-600 text-white rounded-md cursor-pointer"
+                              >
+                                <Check className="w-3 h-3" />
+                                保存
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingGroupId(null)}
+                                className="px-2.5 py-1 text-slate-600 hover:bg-slate-200/70 rounded-md cursor-pointer"
+                              >
+                                取消
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              <div className="flex items-center gap-2">
+                                <span className="font-semibold text-slate-800">{g.name}</span>
+                                <span className="text-[11px] text-slate-500">({g.tags.length} 个标签)</span>
+                              </div>
+                              {canEdit && (
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setTagLibErr('');
+                                      setEditingGroupId(g.id);
+                                      setEditingGroupName(g.name);
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2 py-1 text-slate-600 hover:bg-slate-200/60 rounded cursor-pointer"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                    重命名组
+                                  </button>
                                   <button
                                     type="button"
                                     disabled={tagLibBusy}
-                                    onClick={() => void handleSaveEditTag(t.id)}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 bg-indigo-600 text-white rounded-md cursor-pointer"
+                                    onClick={() => void handleDeleteGroup(g)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 text-rose-600 hover:bg-rose-50 rounded cursor-pointer disabled:opacity-50"
                                   >
-                                    <Check className="w-3 h-3" />
-                                    保存
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setEditingTagId(null)}
-                                    className="px-2.5 py-1 text-slate-600 hover:bg-slate-100 rounded-md cursor-pointer"
-                                  >
-                                    取消
+                                    <Trash2 className="w-3 h-3" />
+                                    删除组
                                   </button>
                                 </div>
-                              ) : (
-                                <>
-                                  <div className="flex items-center gap-2">
-                                    <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 font-medium">
-                                      {t.name}
-                                    </span>
-                                    <span className="text-[11px] text-slate-400 tabular-nums">
-                                      {t.inUseCount ?? 0} 人使用
-                                    </span>
-                                  </div>
-                                  {canEdit && (
-                                    <div className="flex items-center gap-2">
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setTagLibErr('');
-                                          setEditingTagId(t.id);
-                                          setEditingTagCat(t.category);
-                                          setEditingTagName(t.name);
-                                        }}
-                                        className="inline-flex items-center gap-1 px-2 py-1 text-slate-600 hover:bg-slate-100 rounded cursor-pointer"
+                              )}
+                            </>
+                          )}
+                        </div>
+
+                        <div className="divide-y divide-slate-100">
+                          {g.tags.length === 0 ? (
+                            <div className="px-3.5 py-3 text-slate-400 text-[11px]">
+                              该标签组下暂无标签，请在下方输入标签名称添加
+                            </div>
+                          ) : (
+                            g.tags.map((t) => {
+                              const isEditingRow = editingTagId === t.id;
+                              return (
+                                <div
+                                  key={t.id}
+                                  className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                                >
+                                  {isEditingRow ? (
+                                    <div className="flex flex-wrap items-center gap-2 flex-1">
+                                      <select
+                                        value={editingTagGroupId}
+                                        onChange={(e) => setEditingTagGroupId(Number(e.target.value))}
+                                        className="px-2.5 py-1 border border-indigo-300 rounded-md bg-white"
                                       >
-                                        <Pencil className="w-3 h-3" />
-                                        编辑
-                                      </button>
+                                        {tagGroups.map((opt) => (
+                                          <option key={opt.id} value={opt.id}>{opt.name}</option>
+                                        ))}
+                                      </select>
+                                      <input
+                                        type="text"
+                                        value={editingTagName}
+                                        onChange={(e) => setEditingTagName(e.target.value)}
+                                        className="w-40 px-2.5 py-1 border border-indigo-300 rounded-md"
+                                        placeholder="标签名称"
+                                      />
                                       <button
                                         type="button"
                                         disabled={tagLibBusy}
-                                        onClick={() => void handleDeleteTagInLib(t)}
-                                        className="inline-flex items-center gap-1 px-2 py-1 text-rose-600 hover:bg-rose-50 rounded cursor-pointer disabled:opacity-50"
+                                        onClick={() => void handleSaveEditTag(t.id)}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 bg-indigo-600 text-white rounded-md cursor-pointer"
                                       >
-                                        <Trash2 className="w-3 h-3" />
-                                        删除
+                                        <Check className="w-3 h-3" />
+                                        保存
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditingTagId(null)}
+                                        className="px-2.5 py-1 text-slate-600 hover:bg-slate-100 rounded-md cursor-pointer"
+                                      >
+                                        取消
                                       </button>
                                     </div>
+                                  ) : (
+                                    <>
+                                      <div className="flex items-center gap-2">
+                                        <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 font-medium">
+                                          {t.name}
+                                        </span>
+                                        <span className="text-[11px] text-slate-400 tabular-nums">
+                                          {t.inUseCount ?? 0} 人使用
+                                        </span>
+                                      </div>
+                                      {canEdit && (
+                                        <div className="flex items-center gap-2">
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setTagLibErr('');
+                                              setEditingTagId(t.id);
+                                              setEditingTagGroupId(g.id);
+                                              setEditingTagName(t.name);
+                                            }}
+                                            className="inline-flex items-center gap-1 px-2 py-1 text-slate-600 hover:bg-slate-100 rounded cursor-pointer"
+                                          >
+                                            <Pencil className="w-3 h-3" />
+                                            编辑
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={tagLibBusy}
+                                            onClick={() => void handleDeleteTagInLib(t)}
+                                            className="inline-flex items-center gap-1 px-2 py-1 text-rose-600 hover:bg-rose-50 rounded cursor-pointer disabled:opacity-50"
+                                          >
+                                            <Trash2 className="w-3 h-3" />
+                                            删除
+                                          </button>
+                                        </div>
+                                      )}
+                                    </>
                                   )}
-                                </>
-                              )}
-                            </div>
-                          );
-                        })}
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+
+                        <div className="px-3.5 py-2 bg-slate-50/70 border-t border-slate-100 flex items-center gap-2">
+                          <input
+                            type="text"
+                            value={groupTagDrafts[g.id] || ''}
+                            onChange={(e) =>
+                              setGroupTagDrafts((prev) => ({ ...prev, [g.id]: e.target.value }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleAddTagUnderGroup(g.id);
+                              }
+                            }}
+                            placeholder={`在「${g.name}」下新增标签名称...`}
+                            className="flex-1 px-2.5 py-1.5 bg-white border border-slate-300 rounded-md"
+                          />
+                          <button
+                            type="button"
+                            disabled={tagLibBusy}
+                            onClick={() => void handleAddTagUnderGroup(g.id)}
+                            className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-medium rounded-md cursor-pointer disabled:opacity-50 shrink-0"
+                          >
+                            + 添加标签
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>

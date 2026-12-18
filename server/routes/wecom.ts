@@ -711,7 +711,7 @@ wecomRouter.post(
             ? normalizeExpLevel(imp.expLevel)
             : '工程师';
         if (willCreateEngineer && !expLevel) {
-          throw new Error(`新成员 ${name} 的经验等级「${imp.expLevel}」无效`);
+          throw new Error(`新成员 ${name} 的职级「${imp.expLevel}」无效`);
         }
         const resourceType = imp.resourceType === 'CORE' ? 'CORE' : 'FLOAT';
         const homeBusiness = resourceType === 'CORE' ? String(imp.homeBusiness || '').trim() : '';

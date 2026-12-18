@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { DEFAULT_ENGINEER_TAGS, getRoleSeries, isDefaultKeyRole } from '../src/shared/domain.js';
+import { getRoleSeries, isDefaultKeyRole } from '../src/shared/domain.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, '..', 'data');
@@ -991,9 +991,17 @@ export function initSchema(targetDb: DatabaseSync = db): void {
       updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
     );
 
-    -- 28. 工程师自定义技能标签库（支持分类与名称）
+    -- 28. 工程师自定义技能标签组与标签库（零默认预置，由 HR/管理员按需自由创建）
+    CREATE TABLE IF NOT EXISTS engineer_tag_groups (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
     CREATE TABLE IF NOT EXISTS engineer_tags (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
+      group_id INTEGER DEFAULT NULL REFERENCES engineer_tag_groups(id) ON DELETE CASCADE,
       category TEXT NOT NULL,
       name TEXT NOT NULL UNIQUE,
       sort_order INTEGER NOT NULL DEFAULT 0,
@@ -1002,14 +1010,29 @@ export function initSchema(targetDb: DatabaseSync = db): void {
     );
   `);
   targetDb.prepare(`INSERT OR IGNORE INTO wecom_config (id) VALUES (1)`).run();
-  const tagCountRow = targetDb.prepare(`SELECT COUNT(*) as cnt FROM engineer_tags`).get() as { cnt: number };
-  if (Number(tagCountRow?.cnt || 0) === 0) {
-    const insTag = targetDb.prepare(
-      `INSERT OR IGNORE INTO engineer_tags (category, name, sort_order, is_active) VALUES (?, ?, ?, 1)`
+
+  const engTagCols = targetDb.prepare(`PRAGMA table_info(engineer_tags)`).all() as { name: string }[];
+  if (!engTagCols.some((c) => c.name === 'group_id')) {
+    targetDb.exec(
+      `ALTER TABLE engineer_tags ADD COLUMN group_id INTEGER DEFAULT NULL REFERENCES engineer_tag_groups(id) ON DELETE CASCADE;`
     );
-    DEFAULT_ENGINEER_TAGS.forEach((t, idx) => {
-      insTag.run(t.category, t.name, idx + 1);
-    });
+  }
+  const orphanTagCats = targetDb
+    .prepare(`SELECT DISTINCT category FROM engineer_tags WHERE group_id IS NULL AND TRIM(category) != ''`)
+    .all() as { category: string }[];
+  if (orphanTagCats.length > 0) {
+    const insGrp = targetDb.prepare(
+      `INSERT OR IGNORE INTO engineer_tag_groups (name, sort_order) VALUES (?, COALESCE((SELECT MAX(sort_order) FROM engineer_tag_groups), 0) + 1)`
+    );
+    const getGrp = targetDb.prepare(`SELECT id FROM engineer_tag_groups WHERE LOWER(name) = LOWER(?)`);
+    const linkTag = targetDb.prepare(`UPDATE engineer_tags SET group_id = ? WHERE group_id IS NULL AND category = ?`);
+    for (const oc of orphanTagCats) {
+      const cat = String(oc.category || '').trim();
+      if (!cat) continue;
+      insGrp.run(cat);
+      const grp = getGrp.get(cat) as { id: number } | undefined;
+      if (grp) linkTag.run(grp.id, oc.category);
+    }
   }
   targetDb
     .prepare(

@@ -704,7 +704,7 @@ authAndMasterRouter.put(
       for (const item of items) {
         const normLvl = normalizeExpLevel(item.exp_level);
         if (!normLvl) {
-          throw new Error(`无效经验等级：${item.exp_level || ''}`);
+          throw new Error(`无效职级：${item.exp_level || ''}`);
         }
         const nextRateVal = Number(item.benchmark_rate);
         stmt.run(
@@ -1054,7 +1054,7 @@ authAndMasterRouter.post(
     }
     const normLevel = normalizeExpLevel(expLevel);
     if (!normLevel) {
-      res.status(400).json({ error: '经验等级必须为：助理工程师 / 工程师 / 高级工程师 / 资深工程师' });
+      res.status(400).json({ error: '职级必须为：助理工程师 / 工程师 / 高级工程师 / 资深工程师' });
       return;
     }
     const cleanCat = String(templateCategory).trim();
@@ -1139,7 +1139,7 @@ authAndMasterRouter.patch(
         : Number(existing.standard_hours);
     const nextNotes = req.body?.notes !== undefined ? String(req.body.notes) : existing.notes || '';
     if (!nextJobRole || !nextExpLevel) {
-      res.status(400).json({ error: '岗位不能为空，且经验等级必须为：助理工程师 / 工程师 / 高级工程师 / 资深工程师' });
+      res.status(400).json({ error: '岗位不能为空，且职级必须为：助理工程师 / 工程师 / 高级工程师 / 资深工程师' });
       return;
     }
     if (!Number.isFinite(hcVal) || hcVal < 1) {
@@ -1754,7 +1754,7 @@ authAndMasterRouter.post(
     }
     const normExpLevel = normalizeExpLevel(expLevel);
     if (!normExpLevel) {
-      res.status(400).json({ error: '经验等级必须为：助理工程师 / 工程师 / 高级工程师 / 资深工程师' });
+      res.status(400).json({ error: '职级必须为：助理工程师 / 工程师 / 高级工程师 / 资深工程师' });
       return;
     }
     if (!['CORE', 'FLOAT'].includes(resourceType)) {
@@ -1983,7 +1983,7 @@ authAndMasterRouter.put(
     const nextExpLevel =
       expLevel !== undefined ? normalizeExpLevel(expLevel) : existing.exp_level;
     if (!nextExpLevel) {
-      res.status(400).json({ error: '经验等级必须为：助理工程师 / 工程师 / 高级工程师 / 资深工程师' });
+      res.status(400).json({ error: '职级必须为：助理工程师 / 工程师 / 高级工程师 / 资深工程师' });
       return;
     }
 
@@ -2375,49 +2375,90 @@ function parseCsvRow(line: string): string[] {
 }
 
 // ==================== 8. 工程师资源档案一键导入 ====================
+function normalizeImportDate(raw: string): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const m = s.match(/^(\d{4})[\/.\-年](\d{1,2})[\/.\-月](\d{1,2})日?$/);
+  if (m) {
+    return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  }
+  return s;
+}
+
 authAndMasterRouter.get(
   '/engineers/import-template',
   requireAuth,
   requireRoles('admin', 'dispatcher', 'pm', 'hr'),
   (_req, res) => {
+    const firstBl = db
+      .prepare(`SELECT name FROM business_lines WHERE is_active = 1 ORDER BY sort_order ASC, id ASC LIMIT 1`)
+      .get() as { name: string } | undefined;
+    const sampleBl = firstBl?.name || '新能源锂电产线';
+
+    const tagGroups = db
+      .prepare(`SELECT id, name FROM engineer_tag_groups ORDER BY sort_order ASC, id ASC`)
+      .all() as { id: number; name: string }[];
+    const activeTags = db
+      .prepare(`SELECT group_id, name FROM engineer_tags WHERE is_active = 1 ORDER BY sort_order ASC, id ASC`)
+      .all() as { group_id: number | null; name: string }[];
+    const tagsByGrp = new Map<number, string[]>();
+    for (const t of activeTags) {
+      if (t.group_id == null) continue;
+      if (!tagsByGrp.has(t.group_id)) tagsByGrp.set(t.group_id, []);
+      tagsByGrp.get(t.group_id)!.push(t.name);
+    }
+
+    const tagHeaders: string[] = [];
+    const tagSample1: string[] = [];
+    const tagSample2: string[] = [];
+    if (tagGroups.length > 0) {
+      for (const g of tagGroups) {
+        const gTags = tagsByGrp.get(g.id) || [];
+        tagHeaders.push(`标签-${g.name}(分号分隔·可选)`);
+        tagSample1.push(gTags.slice(0, 2).join(';') || '示例标签1');
+        tagSample2.push(gTags[2] || gTags[0] || '');
+      }
+    } else {
+      tagHeaders.push('标签(可选·格式:标签组:标签名·分号分隔)');
+      tagSample1.push('软件技能:SolidWorks;行业经验:锂电');
+      tagSample2.push('工艺方向:视觉调试');
+    }
+
     const headers = [
-      '工号*(必填,同时作为登录账号与企微匹配键)',
-      '姓名*',
-      '主岗位*',
-      '经验等级*',
-      '资源类型(CORE/FLOAT)*',
+      '工程师工号*(必填)',
+      '姓名*(必填)',
+      '主岗位*(机械/电气/软件/系统工程师/项目工程师/维保调试)',
+      '职级*(助理工程师/工程师/高级工程师/资深工程师)',
+      '资源类型*(CORE核心/FLOAT浮动)',
       '归属业务线(CORE必填)',
-      '技能标签(分号分隔)',
-      '当前状态',
-      '入职日期(YYYY-MM-DD)',
-      '联系信息',
-      '备注',
+      ...tagHeaders,
+      '入职日期(YYYY-MM-DD·可选)',
+      '联系信息(可选)',
+      '备注(可选)',
     ];
     const sample1 = [
-      '800101',
-      '张示例',
+      'EXAMPLE-01',
+      '张示例(请删除示例行)',
       '机械',
       '高级工程师',
       'CORE',
-      '新能源锂电产线',
-      '非标机械;机构仿真',
-      '在岗',
+      sampleBl,
+      ...tagSample1,
       '2025-03-01',
       '13900001111',
-      '示例Core工程师',
+      '示例Core工程师(导入时可删或保留自动跳过)',
     ];
     const sample2 = [
-      '800102',
-      '李浮动',
+      'EXAMPLE-02',
+      '李示例(请删除示例行)',
       '软件',
       '工程师',
       'FLOAT',
       '',
-      '上位机软件;机器视觉',
-      '待派中',
+      ...tagSample2,
       '2025-06-15',
       '13900002222',
-      '示例浮动工程师',
+      '示例浮动工程师(新入库默认在岗待派)',
     ];
     const body = [headers, sample1, sample2]
       .map((r) => r.map(escapeCsvCell).join(','))
@@ -2458,6 +2499,7 @@ authAndMasterRouter.post(
     let updated = 0;
     let accountsCreated = 0;
     let wecomBoundCount = 0;
+    let skippedExamples = 0;
     const wecomUnmatchedNames: string[] = [];
     const errors: string[] = [];
 
@@ -2465,43 +2507,133 @@ authAndMasterRouter.post(
     const nowStr = getLocalDateTimeStr();
     const wecomDir = await getWecomDirectoryIndex().catch(() => null);
     const headerCols = parseCsvRow(lines[0]);
-    const hasThresholdCol = headerCols.some((h) => h.includes('阈值'));
-    const hasLegacyRateCol = headerCols.some((h) => h.includes('单价'));
-    const thresholdIdx = hasThresholdCol ? 6 : -1;
-    const rateIdx = hasLegacyRateCol ? (hasThresholdCol ? 7 : 6) : -1;
-    const tailStart = 6 + (hasThresholdCol ? 1 : 0) + (hasLegacyRateCol ? 1 : 0);
+    const dynamicTagCols: { idx: number; groupName: string }[] = [];
+    let singleTagIdx = -1;
+    let thresholdIdx = -1;
+    let rateIdx = -1;
+    let statusIdx = -1;
+    let hireDateIdx = -1;
+    let contactIdx = -1;
+    let notesIdx = -1;
+
+    for (let idx = 6; idx < headerCols.length; idx++) {
+      const h = headerCols[idx].trim();
+      const dynMatch = h.match(/^标签[-－—_:：](.+)$/);
+      if (dynMatch) {
+        const cleanGroupName = dynMatch[1].replace(/[（(][^（）()]*[）)]/g, '').trim();
+        if (cleanGroupName) {
+          dynamicTagCols.push({ idx, groupName: cleanGroupName });
+          continue;
+        }
+      }
+      if (h.includes('阈值')) {
+        thresholdIdx = idx;
+      } else if (h.includes('单价')) {
+        rateIdx = idx;
+      } else if (h.includes('状态')) {
+        statusIdx = idx;
+      } else if (h.includes('入职') || h.includes('日期')) {
+        hireDateIdx = idx;
+      } else if (h.includes('联系')) {
+        contactIdx = idx;
+      } else if (h.includes('备注')) {
+        notesIdx = idx;
+      } else if ((h.includes('标签') || h.includes('技能')) && singleTagIdx < 0) {
+        singleTagIdx = idx;
+      }
+    }
+
+    if (dynamicTagCols.length === 0 && singleTagIdx < 0) {
+      const fallbackTagStart = 6 + (thresholdIdx >= 0 ? 1 : 0) + (rateIdx >= 0 ? 1 : 0);
+      singleTagIdx = fallbackTagStart;
+    }
 
     db.exec('BEGIN');
     try {
       for (let i = 1; i < lines.length; i++) {
         const cols = parseCsvRow(lines[i]);
-        const rawCode = cols[0] || '';
-        const name = cols[1] || '';
-        const jobRole = cols[2] || '';
-        const rawLevel = cols[3] || '';
+        const rawCode = (cols[0] || '').trim();
+        const name = (cols[1] || '').trim();
+        if (
+          rawCode.toUpperCase().startsWith('EXAMPLE-') ||
+          name.includes('请删除示例行')
+        ) {
+          skippedExamples++;
+          continue;
+        }
+        const jobRole = (cols[2] || '').trim();
+        const rawLevel = (cols[3] || '').trim();
         const expLevel = normalizeExpLevel(rawLevel) || '';
-        const rawResType = (cols[4] || '').toUpperCase();
+        const rawResStr = (cols[4] || '').trim();
+        const rawResUpper = rawResStr.toUpperCase();
+        const rawResCompact = rawResStr.replace(/\s+/g, '');
         const resourceType =
-          rawResType === 'CORE' || cols[4] === 'Core核心'
+          rawResUpper === 'CORE' || ['CORE核心', '核心', '核心资源'].includes(rawResCompact)
             ? 'CORE'
-            : rawResType === 'FLOAT' || cols[4] === '浮动资源'
+            : rawResUpper === 'FLOAT' || ['FLOAT浮动', '浮动', '浮动资源', '弹性', '弹性资源'].includes(rawResCompact)
               ? 'FLOAT'
               : '';
-        const homeBusiness = cols[5] || '';
+        const homeBusiness = (cols[5] || '').trim();
         const rawThreshold =
           thresholdIdx >= 0 && cols[thresholdIdx] !== undefined && cols[thresholdIdx] !== ''
             ? Number(cols[thresholdIdx])
             : 0.3;
         const rateRaw = rateIdx >= 0 && cols[rateIdx] !== undefined ? cols[rateIdx].trim() : '';
         const rateInput = rateRaw !== '' ? Number(rateRaw) : null;
-        const skillTags = (cols[tailStart] || '')
-          .split(/[;；,、]/)
-          .map((s) => s.trim())
-          .filter(Boolean);
-        const status = validStatuses.has(cols[tailStart + 1]) ? cols[tailStart + 1] : '在岗';
-        const hireDate = (cols[tailStart + 2] || '').trim() || today;
-        const contact = cols[tailStart + 3] || '';
-        const notes = cols[tailStart + 4] || '';
+
+        const skillTags: string[] = [];
+        const seenEngTags = new Set<string>();
+        const registerImportTag = (groupName: string, rawTagName: string, preferExistingGroup: boolean) => {
+          const cleanName = rawTagName.trim();
+          if (!cleanName || cleanName.length > 30) return;
+          const dupTag = db
+            .prepare(`SELECT id, name FROM engineer_tags WHERE LOWER(name) = LOWER(?)`)
+            .get(cleanName) as { id: number; name: string } | undefined;
+          const canonicalName = dupTag ? dupTag.name : cleanName;
+          if (!dupTag) {
+            const targetGrpName = preferExistingGroup ? groupName : (groupName || '未分组');
+            const grpId = resolveOrCreateTagGroup(targetGrpName).id;
+            const maxTagOrder = (
+              db.prepare(`SELECT COALESCE(MAX(sort_order), 0) as m FROM engineer_tags`).get() as { m: number }
+            ).m;
+            db.prepare(
+              `INSERT OR IGNORE INTO engineer_tags (group_id, category, name, sort_order, is_active) VALUES (?, ?, ?, ?, 1)`
+            ).run(grpId, targetGrpName, canonicalName, maxTagOrder + 1);
+          }
+          if (!seenEngTags.has(canonicalName)) {
+            seenEngTags.add(canonicalName);
+            skillTags.push(canonicalName);
+          }
+        };
+
+        if (dynamicTagCols.length > 0) {
+          for (const dc of dynamicTagCols) {
+            const cell = cols[dc.idx] || '';
+            const items = cell.split(/[;；,、]/).map((s) => s.trim()).filter(Boolean);
+            for (const item of items) {
+              registerImportTag(dc.groupName, item, true);
+            }
+          }
+        } else if (singleTagIdx >= 0) {
+          const parsedTagEntries = (cols[singleTagIdx] || '')
+            .split(/[;；,、]/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+          for (const entry of parsedTagEntries) {
+            const colonMatch = entry.match(/^([^:：]{1,30})[:：](.{1,30})$/);
+            if (colonMatch) {
+              registerImportTag(colonMatch[1].trim(), colonMatch[2].trim(), true);
+            } else {
+              registerImportTag('未分组', entry, false);
+            }
+          }
+        }
+
+        const status = statusIdx >= 0 && validStatuses.has(cols[statusIdx]) ? cols[statusIdx] : '在岗';
+        const hireDate =
+          (hireDateIdx >= 0 ? normalizeImportDate(cols[hireDateIdx] || '') : '') || today;
+        const contact = contactIdx >= 0 ? (cols[contactIdx] || '').trim() : '';
+        const notes = notesIdx >= 0 ? (cols[notesIdx] || '').trim() : '';
 
         if (!rawCode.trim()) {
           errors.push(`第 ${i + 1} 行：工程师工号为必填项`);
@@ -2512,7 +2644,7 @@ authAndMasterRouter.post(
           continue;
         }
         if (!name || !jobRole || !rawLevel || !resourceType) {
-          errors.push(`第 ${i + 1} 行：姓名、主岗位、经验等级、资源类型(CORE/FLOAT)为必填`);
+          errors.push(`第 ${i + 1} 行：姓名、主岗位、职级、资源类型(CORE/FLOAT)为必填`);
           continue;
         }
         if (!validRoles.has(jobRole)) {
@@ -2520,7 +2652,7 @@ authAndMasterRouter.post(
           continue;
         }
         if (!expLevel) {
-          errors.push(`第 ${i + 1} 行：经验等级「${rawLevel}」无效（应为：助理工程师/工程师/高级工程师/资深工程师）`);
+          errors.push(`第 ${i + 1} 行：职级「${rawLevel}」无效（应为：助理工程师/工程师/高级工程师/资深工程师）`);
           continue;
         }
         if (resourceType === 'CORE' && !homeBusiness) {
@@ -2563,8 +2695,8 @@ authAndMasterRouter.post(
 
         const existing = rawCode
           ? (db
-              .prepare(`SELECT id, engineer_code FROM engineers WHERE engineer_code = ?`)
-              .get(rawCode) as { id: number; engineer_code: string } | undefined)
+              .prepare(`SELECT id, engineer_code, status FROM engineers WHERE LOWER(engineer_code) = LOWER(?)`)
+              .get(rawCode) as { id: number; engineer_code: string; status: string } | undefined)
           : undefined;
 
         let targetEngId: number;
@@ -2580,6 +2712,8 @@ authAndMasterRouter.post(
               `INSERT OR IGNORE INTO business_lines (name, description, is_active, sort_order) VALUES (?, '导入自动补充', 1, 99)`
             ).run(homeBusiness);
           }
+          const nextUpdateStatus =
+            statusIdx >= 0 && validStatuses.has(cols[statusIdx]) ? cols[statusIdx] : existing.status;
           db.prepare(
             `UPDATE engineers
              SET name = ?, job_role = ?, exp_level = ?, resource_type = ?, home_business = ?,
@@ -2595,7 +2729,7 @@ authAndMasterRouter.post(
             Number.isNaN(threshold) ? 0.3 : threshold,
             JSON.stringify(skillTags),
             finalRate,
-            status,
+            nextUpdateStatus,
             hireDate,
             contact,
             notes,
@@ -2707,7 +2841,7 @@ authAndMasterRouter.post(
       operatorRole: req.user!.role,
     });
 
-    res.json({ inserted, updated, accountsCreated, wecomBoundCount, wecomUnmatchedNames, errors });
+    res.json({ inserted, updated, accountsCreated, wecomBoundCount, skippedExamples, wecomUnmatchedNames, errors });
   }
 );
 
@@ -2860,7 +2994,7 @@ authAndMasterRouter.delete(
   }
 );
 
-// ==================== 9b. 工程师自定义技能标签库管理 ====================
+// ==================== 9b. 工程师自定义标签组与标签库管理 ====================
 function computeTagUsageMap(): Map<string, number> {
   const usage = new Map<string, number>();
   const rows = db.prepare(`SELECT skill_tags FROM engineers`).all() as { skill_tags: string | null }[];
@@ -2877,59 +3011,236 @@ function computeTagUsageMap(): Map<string, number> {
   return usage;
 }
 
+function resolveOrCreateTagGroup(groupName: string): { id: number; name: string } {
+  const cleanName = String(groupName || '').trim();
+  const existing = db
+    .prepare(`SELECT id, name FROM engineer_tag_groups WHERE LOWER(name) = LOWER(?)`)
+    .get(cleanName) as { id: number; name: string } | undefined;
+  if (existing) return existing;
+  const maxOrder = (
+    db.prepare(`SELECT COALESCE(MAX(sort_order), 0) as m FROM engineer_tag_groups`).get() as { m: number }
+  ).m;
+  const r = db
+    .prepare(`INSERT INTO engineer_tag_groups (name, sort_order) VALUES (?, ?)`)
+    .run(cleanName, maxOrder + 1);
+  return { id: Number(r.lastInsertRowid), name: cleanName };
+}
+
 authAndMasterRouter.get('/engineer-tags', requireAuth, (req, res) => {
   const activeOnly = req.query.activeOnly === '1';
-  const rows = db
+  const groupRows = db
     .prepare(
-      `SELECT id, category, name, sort_order, is_active, created_at
-       FROM engineer_tags
-       ${activeOnly ? 'WHERE is_active = 1' : ''}
+      `SELECT id, name, sort_order, created_at
+       FROM engineer_tag_groups
        ORDER BY sort_order ASC, id ASC`
+    )
+    .all() as { id: number; name: string; sort_order: number; created_at: string }[];
+
+  const tagRows = db
+    .prepare(
+      `SELECT t.id, t.group_id, COALESCE(g.name, t.category) as category, t.name, t.sort_order, t.is_active, t.created_at
+       FROM engineer_tags t
+       LEFT JOIN engineer_tag_groups g ON g.id = t.group_id
+       ${activeOnly ? 'WHERE t.is_active = 1' : ''}
+       ORDER BY t.sort_order ASC, t.id ASC`
     )
     .all() as {
       id: number;
+      group_id: number | null;
       category: string;
       name: string;
       sort_order: number;
       is_active: number;
       created_at: string;
     }[];
+
   const usageMap = computeTagUsageMap();
-  const categories: string[] = [];
-  const catSet = new Set<string>();
-  const tags = rows.map((r) => {
-    if (!catSet.has(r.category)) {
-      catSet.add(r.category);
-      categories.push(r.category);
+  const tags = tagRows.map((r) => ({
+    ...r,
+    inUseCount: usageMap.get(r.name) || 0,
+  }));
+
+  const tagsByGroupId = new Map<number, typeof tags>();
+  for (const t of tags) {
+    if (t.group_id != null) {
+      if (!tagsByGroupId.has(t.group_id)) tagsByGroupId.set(t.group_id, []);
+      tagsByGroupId.get(t.group_id)!.push(t);
     }
-    return {
-      ...r,
-      inUseCount: usageMap.get(r.name) || 0,
-    };
-  });
-  res.json({ tags, categories });
+  }
+
+  const groups = groupRows.map((g) => ({
+    ...g,
+    tags: tagsByGroupId.get(g.id) || [],
+  }));
+  const categories = groupRows.map((g) => g.name);
+  res.json({ groups, tags, categories });
 });
+
+authAndMasterRouter.post(
+  '/engineer-tag-groups',
+  requireAuth,
+  requireRoles('admin', 'dispatcher', 'pm', 'hr'),
+  (req, res) => {
+    const name = String(req.body?.name || '').trim();
+    if (!name || name.length > 30) {
+      res.status(400).json({ error: '标签组名称不能为空且不超过 30 个字符' });
+      return;
+    }
+    const dup = db
+      .prepare(`SELECT id, name FROM engineer_tag_groups WHERE LOWER(name) = LOWER(?)`)
+      .get(name) as { id: number; name: string } | undefined;
+    if (dup) {
+      res.status(400).json({ error: `标签组「${dup.name}」已存在` });
+      return;
+    }
+    const maxOrder = (
+      db.prepare(`SELECT COALESCE(MAX(sort_order), 0) as m FROM engineer_tag_groups`).get() as { m: number }
+    ).m;
+    const r = db
+      .prepare(`INSERT INTO engineer_tag_groups (name, sort_order) VALUES (?, ?)`)
+      .run(name, maxOrder + 1);
+    writeAuditLog({
+      module: '标签库',
+      action: '新增标签组',
+      targetCode: name,
+      detail: `新增工程师技能标签组：${name}`,
+      operatorName: req.user!.displayName,
+      operatorRole: req.user!.role,
+    });
+    res.status(201).json({ id: Number(r.lastInsertRowid), name });
+  }
+);
+
+authAndMasterRouter.patch(
+  '/engineer-tag-groups/:id',
+  requireAuth,
+  requireRoles('admin', 'dispatcher', 'hr'),
+  (req, res) => {
+    const id = Number(req.params.id);
+    const existing = db
+      .prepare(`SELECT id, name, sort_order FROM engineer_tag_groups WHERE id = ?`)
+      .get(id) as { id: number; name: string; sort_order: number } | undefined;
+    if (!existing) {
+      res.status(404).json({ error: '标签组不存在' });
+      return;
+    }
+    const nextName =
+      req.body?.name !== undefined ? String(req.body.name || '').trim() : existing.name;
+    if (!nextName || nextName.length > 30) {
+      res.status(400).json({ error: '标签组名称不能为空且不超过 30 个字符' });
+      return;
+    }
+    const dup = db
+      .prepare(`SELECT id FROM engineer_tag_groups WHERE LOWER(name) = LOWER(?) AND id != ?`)
+      .get(nextName, id);
+    if (dup) {
+      res.status(400).json({ error: `标签组「${nextName}」已存在` });
+      return;
+    }
+    const nextOrder =
+      req.body?.sortOrder !== undefined ? Number(req.body.sortOrder) : existing.sort_order;
+
+    db.exec('BEGIN');
+    try {
+      db.prepare(`UPDATE engineer_tag_groups SET name = ?, sort_order = ? WHERE id = ?`).run(
+        nextName,
+        nextOrder,
+        id
+      );
+      db.prepare(`UPDATE engineer_tags SET category = ? WHERE group_id = ?`).run(nextName, id);
+      writeAuditLog({
+        module: '标签库',
+        action: '更新标签组',
+        targetCode: nextName,
+        detail: `更新标签组：${existing.name} -> ${nextName}`,
+        operatorName: req.user!.displayName,
+        operatorRole: req.user!.role,
+      });
+      db.exec('COMMIT');
+      res.json({ ok: true, id, name: nextName });
+    } catch (err: any) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      res.status(400).json({ error: err?.message || '更新标签组失败' });
+    }
+  }
+);
+
+authAndMasterRouter.delete(
+  '/engineer-tag-groups/:id',
+  requireAuth,
+  requireRoles('admin', 'dispatcher', 'hr'),
+  (req, res) => {
+    const id = Number(req.params.id);
+    const existing = db
+      .prepare(`SELECT id, name FROM engineer_tag_groups WHERE id = ?`)
+      .get(id) as { id: number; name: string } | undefined;
+    if (!existing) {
+      res.status(404).json({ error: '标签组不存在' });
+      return;
+    }
+    const childTags = db
+      .prepare(`SELECT id, name FROM engineer_tags WHERE group_id = ?`)
+      .all(id) as { id: number; name: string }[];
+    const usageMap = computeTagUsageMap();
+    const usedNames = childTags.filter((t) => (usageMap.get(t.name) || 0) > 0).map((t) => t.name);
+    if (usedNames.length > 0) {
+      res.status(400).json({
+        error: `标签组「${existing.name}」下的标签（${usedNames.join('、')}）正在被工程师使用，请先取消勾选或移出后再删组`,
+      });
+      return;
+    }
+    db.prepare(`DELETE FROM engineer_tag_groups WHERE id = ?`).run(id);
+    writeAuditLog({
+      module: '标签库',
+      action: '删除标签组',
+      targetCode: existing.name,
+      detail: `删除标签组 ${existing.name}（含 ${childTags.length} 个未引用子标签）`,
+      operatorName: req.user!.displayName,
+      operatorRole: req.user!.role,
+    });
+    res.json({ ok: true });
+  }
+);
 
 authAndMasterRouter.post(
   '/engineer-tags',
   requireAuth,
   requireRoles('admin', 'dispatcher', 'pm', 'hr'),
   (req, res) => {
-    const category = String(req.body?.category || '').trim();
+    const rawGroupId = req.body?.groupId !== undefined ? Number(req.body.groupId) : null;
+    const rawCategory = String(req.body?.category || '').trim();
     const name = String(req.body?.name || '').trim();
-    if (!category || category.length > 30) {
-      res.status(400).json({ error: '标签分类不能为空且不超过 30 个字符' });
-      return;
-    }
     if (!name || name.length > 30) {
       res.status(400).json({ error: '标签名称不能为空且不超过 30 个字符' });
       return;
     }
+
+    let targetGroup: { id: number; name: string } | undefined;
+    if (rawGroupId && Number.isFinite(rawGroupId)) {
+      targetGroup = db
+        .prepare(`SELECT id, name FROM engineer_tag_groups WHERE id = ?`)
+        .get(rawGroupId) as { id: number; name: string } | undefined;
+      if (!targetGroup) {
+        res.status(404).json({ error: '指定的标签组不存在' });
+        return;
+      }
+    } else {
+      if (!rawCategory || rawCategory.length > 30) {
+        res.status(400).json({ error: '请选择或填写标签组名称（不超过 30 个字符）' });
+        return;
+      }
+      targetGroup = resolveOrCreateTagGroup(rawCategory);
+    }
+
     const dup = db
       .prepare(`SELECT id, category, name FROM engineer_tags WHERE LOWER(name) = LOWER(?)`)
       .get(name) as { id: number; category: string; name: string } | undefined;
     if (dup) {
-      res.status(400).json({ error: `标签「${dup.name}」已存在于分类「${dup.category}」中` });
+      res.status(400).json({ error: `标签「${dup.name}」已存在于标签组「${dup.category}」中` });
       return;
     }
     const maxOrder = (
@@ -2937,18 +3248,23 @@ authAndMasterRouter.post(
     ).m;
     const r = db
       .prepare(
-        `INSERT INTO engineer_tags (category, name, sort_order, is_active) VALUES (?, ?, ?, 1)`
+        `INSERT INTO engineer_tags (group_id, category, name, sort_order, is_active) VALUES (?, ?, ?, ?, 1)`
       )
-      .run(category, name, maxOrder + 1);
+      .run(targetGroup.id, targetGroup.name, name, maxOrder + 1);
     writeAuditLog({
       module: '标签库',
       action: '新增标签',
       targetCode: name,
-      detail: `新增工程师技能标签：${category} / ${name}`,
+      detail: `新增工程师技能标签：${targetGroup.name} / ${name}`,
       operatorName: req.user!.displayName,
       operatorRole: req.user!.role,
     });
-    res.status(201).json({ id: Number(r.lastInsertRowid), category, name });
+    res.status(201).json({
+      id: Number(r.lastInsertRowid),
+      groupId: targetGroup.id,
+      category: targetGroup.name,
+      name,
+    });
   }
 );
 
@@ -2961,20 +3277,38 @@ authAndMasterRouter.patch(
     const existing = db
       .prepare(`SELECT * FROM engineer_tags WHERE id = ?`)
       .get(id) as
-      | { id: number; category: string; name: string; sort_order: number; is_active: number }
+      | { id: number; group_id: number | null; category: string; name: string; sort_order: number; is_active: number }
       | undefined;
     if (!existing) {
       res.status(404).json({ error: '标签不存在' });
       return;
     }
-    const nextCategory =
-      req.body?.category !== undefined ? String(req.body.category || '').trim() : existing.category;
+
+    let nextGroupId = existing.group_id;
+    let nextCategory = existing.category;
+    if (req.body?.groupId !== undefined && Number(req.body.groupId) > 0) {
+      const targetGrp = db
+        .prepare(`SELECT id, name FROM engineer_tag_groups WHERE id = ?`)
+        .get(Number(req.body.groupId)) as { id: number; name: string } | undefined;
+      if (!targetGrp) {
+        res.status(404).json({ error: '目标标签组不存在' });
+        return;
+      }
+      nextGroupId = targetGrp.id;
+      nextCategory = targetGrp.name;
+    } else if (req.body?.category !== undefined) {
+      const cleanCat = String(req.body.category || '').trim();
+      if (!cleanCat || cleanCat.length > 30) {
+        res.status(400).json({ error: '标签组名称不能为空且不超过 30 个字符' });
+        return;
+      }
+      const grp = resolveOrCreateTagGroup(cleanCat);
+      nextGroupId = grp.id;
+      nextCategory = grp.name;
+    }
+
     const nextName =
       req.body?.name !== undefined ? String(req.body.name || '').trim() : existing.name;
-    if (!nextCategory || nextCategory.length > 30) {
-      res.status(400).json({ error: '标签分类不能为空且不超过 30 个字符' });
-      return;
-    }
     if (!nextName || nextName.length > 30) {
       res.status(400).json({ error: '标签名称不能为空且不超过 30 个字符' });
       return;
@@ -2994,8 +3328,8 @@ authAndMasterRouter.patch(
     db.exec('BEGIN');
     try {
       db.prepare(
-        `UPDATE engineer_tags SET category = ?, name = ?, is_active = ?, sort_order = ? WHERE id = ?`
-      ).run(nextCategory, nextName, nextActive, nextOrder, id);
+        `UPDATE engineer_tags SET group_id = ?, category = ?, name = ?, is_active = ?, sort_order = ? WHERE id = ?`
+      ).run(nextGroupId, nextCategory, nextName, nextActive, nextOrder, id);
 
       if (nextName !== existing.name) {
         const engRows = db
@@ -3021,7 +3355,7 @@ authAndMasterRouter.patch(
         operatorRole: req.user!.role,
       });
       db.exec('COMMIT');
-      res.json({ ok: true, id, category: nextCategory, name: nextName });
+      res.json({ ok: true, id, groupId: nextGroupId, category: nextCategory, name: nextName });
     } catch (err: any) {
       try {
         db.exec('ROLLBACK');

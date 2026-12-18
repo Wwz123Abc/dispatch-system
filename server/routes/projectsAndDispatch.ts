@@ -1219,7 +1219,7 @@ projectsAndDispatchRouter.post(
         }
         const normLvl = normalizeExpLevel(row.expLevel);
         if (!normLvl) {
-          res.status(400).json({ error: `岗位配置明细中的经验等级无效：${row.expLevel}` });
+          res.status(400).json({ error: `岗位配置明细中的职级无效：${row.expLevel}` });
           return;
         }
         const hc = Number(row.demandHeadcount);
@@ -2165,7 +2165,7 @@ projectsAndDispatchRouter.post(
         }
         const normLvl = normalizeExpLevel(row.expLevel);
         if (!normLvl) {
-          res.status(400).json({ error: `岗位配置明细中的经验等级无效：${row.expLevel}` });
+          res.status(400).json({ error: `岗位配置明细中的职级无效：${row.expLevel}` });
           return;
         }
         const hc = Number(row.demandHeadcount);
@@ -3696,7 +3696,7 @@ projectsAndDispatchRouter.post(
     } = req.body || {};
 
     if (!jobRole || !expLevel) {
-      res.status(400).json({ error: '岗位和经验等级必须分开填写且不能为空' });
+      res.status(400).json({ error: '岗位和职级必须分开填写且不能为空' });
       return;
     }
     const cleanStart = String(planStartDate || '').trim();
@@ -3711,7 +3711,7 @@ projectsAndDispatchRouter.post(
     }
     const normExpLevel = normalizeExpLevel(expLevel);
     if (!normExpLevel) {
-      res.status(400).json({ error: `无效的经验等级：${expLevel}` });
+      res.status(400).json({ error: `无效的职级：${expLevel}` });
       return;
     }
     const hcVal = demandHeadcount !== undefined ? Number(demandHeadcount) : 1;
@@ -3848,7 +3848,7 @@ projectsAndDispatchRouter.patch(
     if (expLevel !== undefined) {
       const norm = normalizeExpLevel(expLevel);
       if (!norm) {
-        res.status(400).json({ error: `无效的经验等级：${expLevel}` });
+        res.status(400).json({ error: `无效的职级：${expLevel}` });
         return;
       }
       nextExpLevel = norm;
@@ -5374,7 +5374,7 @@ function insertSingleDispatchInTx(
   if (expLevel !== undefined && String(expLevel).trim() !== '') {
     const norm = normalizeExpLevel(expLevel);
     if (!norm) {
-      throw new Error(`无效的经验等级：${expLevel}`);
+      throw new Error(`无效的职级：${expLevel}`);
     }
     resolvedExpLevel = norm;
   }
@@ -6185,7 +6185,7 @@ projectsAndDispatchRouter.post(
     }
     const normExp = normalizeExpLevel(resolvedExp);
     if (!normExp) {
-      res.status(400).json({ error: `无效的经验等级：${resolvedExp}` });
+      res.status(400).json({ error: `无效的职级：${resolvedExp}` });
       return;
     }
 
