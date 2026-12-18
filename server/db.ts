@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { getRoleSeries, isDefaultKeyRole } from '../src/shared/domain.js';
+import { DEFAULT_ENGINEER_TAGS, getRoleSeries, isDefaultKeyRole } from '../src/shared/domain.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, '..', 'data');
@@ -990,8 +990,27 @@ export function initSchema(targetDb: DatabaseSync = db): void {
       sort_order INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
     );
+
+    -- 28. 工程师自定义技能标签库（支持分类与名称）
+    CREATE TABLE IF NOT EXISTS engineer_tags (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      category TEXT NOT NULL,
+      name TEXT NOT NULL UNIQUE,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
   `);
   targetDb.prepare(`INSERT OR IGNORE INTO wecom_config (id) VALUES (1)`).run();
+  const tagCountRow = targetDb.prepare(`SELECT COUNT(*) as cnt FROM engineer_tags`).get() as { cnt: number };
+  if (Number(tagCountRow?.cnt || 0) === 0) {
+    const insTag = targetDb.prepare(
+      `INSERT OR IGNORE INTO engineer_tags (category, name, sort_order, is_active) VALUES (?, ?, ?, 1)`
+    );
+    DEFAULT_ENGINEER_TAGS.forEach((t, idx) => {
+      insTag.run(t.category, t.name, idx + 1);
+    });
+  }
   targetDb
     .prepare(
       `UPDATE wecom_config SET base_url = 'https://dispatch.colibri.com.cn:15081'

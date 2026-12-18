@@ -163,6 +163,19 @@ export const ENGINEER_STATUSES = [
   '休假',
 ] as const;
 
+export const DEFAULT_ENGINEER_TAGS: { category: string; name: string }[] = [
+  { category: '机械设计', name: '非标机械' },
+  { category: '机械设计', name: '机构仿真' },
+  { category: '电气控制', name: '电气PLC' },
+  { category: '电气控制', name: '运动控制' },
+  { category: '软件算法', name: '上位机软件' },
+  { category: '软件算法', name: '机器视觉' },
+  { category: '现场交付', name: '现场调试' },
+  { category: '现场交付', name: '维保返修' },
+  { category: '系统与管理', name: '系统架构' },
+  { category: '系统与管理', name: '项目管理' },
+];
+
 export const SKILL_TAG_OPTIONS = [
   '非标机械',
   '机构仿真',

@@ -1727,8 +1727,24 @@ authAndMasterRouter.post(
       accountPassword,
     } = req.body || {};
 
+    const cleanCode = String(engineerCode || '').trim();
+    if (!cleanCode) {
+      res.status(400).json({ error: '工程师工号为必填项' });
+      return;
+    }
+    if (/\s/.test(cleanCode)) {
+      res.status(400).json({ error: '工程师工号不可包含空白字符' });
+      return;
+    }
     if (!name || !jobRole || !expLevel || !resourceType) {
-      res.status(400).json({ error: '姓名、岗位、等级、资源类型为必填项' });
+      res.status(400).json({ error: '工号、姓名、岗位、等级、资源类型为必填项' });
+      return;
+    }
+    const dupEngCode = db
+      .prepare(`SELECT id FROM engineers WHERE LOWER(engineer_code) = LOWER(?)`)
+      .get(cleanCode);
+    if (dupEngCode) {
+      res.status(400).json({ error: `工程师工号「${cleanCode}」已存在，请勿重复录入` });
       return;
     }
     const cleanJobRole = String(jobRole).trim();
@@ -1763,21 +1779,17 @@ authAndMasterRouter.post(
 
     const wecomDir = await getWecomDirectoryIndex().catch(() => null);
     const wecomMatch = matchWecomMember(wecomDir, {
-      empNo: String(engineerCode || '').trim(),
+      empNo: cleanCode,
       name: String(name || '').trim(),
     });
-    let resolvedWecomCode = '';
-    if (!String(engineerCode || '').trim() && wecomMatch?.member.empNo) {
-      const dupEmp = db
-        .prepare(`SELECT id FROM engineers WHERE LOWER(engineer_code) = LOWER(?)`)
-        .get(wecomMatch.member.empNo);
-      if (!dupEmp) resolvedWecomCode = wecomMatch.member.empNo;
-    }
-
-    const code =
-      String(engineerCode || '').trim() ||
-      resolvedWecomCode ||
-      nextCode('ENG', 'engineers', 'engineer_code');
+    const code = cleanCode;
+    const cleanSkillTags = Array.from(
+      new Set(
+        (Array.isArray(skillTags) ? skillTags : [])
+          .map((t: any) => String(t || '').trim())
+          .filter(Boolean)
+      )
+    );
     const benchmark = getLevelBenchmark(normExpLevel);
     if (standardRate !== undefined && standardRate !== null && String(standardRate).trim() !== '') {
       const checkRate = Number(standardRate);
@@ -1837,7 +1849,7 @@ authAndMasterRouter.post(
           resourceType,
           cleanHomeBusiness,
           warnThr,
-          JSON.stringify(Array.isArray(skillTags) ? skillTags : []),
+          JSON.stringify(cleanSkillTags),
           rate,
           cleanEngStatus,
           hireDate || getLocalDateStr(),
@@ -2040,7 +2052,17 @@ authAndMasterRouter.put(
         nextType,
         cleanNextHome,
         coreWarningThreshold ?? existing.core_warning_threshold,
-        skillTags ? JSON.stringify(skillTags) : existing.skill_tags,
+        skillTags
+          ? JSON.stringify(
+              Array.from(
+                new Set(
+                  (Array.isArray(skillTags) ? skillTags : [])
+                    .map((t: any) => String(t || '').trim())
+                    .filter(Boolean)
+                )
+              )
+            )
+          : existing.skill_tags,
         nextRate,
         cleanPutStatus ?? existing.status,
         hireDate ?? existing.hire_date,
@@ -2359,7 +2381,7 @@ authAndMasterRouter.get(
   requireRoles('admin', 'dispatcher', 'pm', 'hr'),
   (_req, res) => {
     const headers = [
-      '工号*(账号与企微匹配键,留空按姓名查企微)',
+      '工号*(必填,同时作为登录账号与企微匹配键)',
       '姓名*',
       '主岗位*',
       '经验等级*',
@@ -2481,6 +2503,14 @@ authAndMasterRouter.post(
         const contact = cols[tailStart + 3] || '';
         const notes = cols[tailStart + 4] || '';
 
+        if (!rawCode.trim()) {
+          errors.push(`第 ${i + 1} 行：工程师工号为必填项`);
+          continue;
+        }
+        if (/\s/.test(rawCode.trim())) {
+          errors.push(`第 ${i + 1} 行：工程师工号「${rawCode}」不可包含空白字符`);
+          continue;
+        }
         if (!name || !jobRole || !rawLevel || !resourceType) {
           errors.push(`第 ${i + 1} 行：姓名、主岗位、经验等级、资源类型(CORE/FLOAT)为必填`);
           continue;
@@ -2823,6 +2853,213 @@ authAndMasterRouter.delete(
       action: '删除业务线',
       targetCode: existing.name,
       detail: `删除未被引用的业务线 ${existing.name}`,
+      operatorName: req.user!.displayName,
+      operatorRole: req.user!.role,
+    });
+    res.json({ ok: true });
+  }
+);
+
+// ==================== 9b. 工程师自定义技能标签库管理 ====================
+function computeTagUsageMap(): Map<string, number> {
+  const usage = new Map<string, number>();
+  const rows = db.prepare(`SELECT skill_tags FROM engineers`).all() as { skill_tags: string | null }[];
+  for (const r of rows) {
+    const tags = safeParseJsonArray(r.skill_tags);
+    const seenInEng = new Set<string>();
+    for (const raw of tags) {
+      const t = String(raw || '').trim();
+      if (!t || seenInEng.has(t)) continue;
+      seenInEng.add(t);
+      usage.set(t, (usage.get(t) || 0) + 1);
+    }
+  }
+  return usage;
+}
+
+authAndMasterRouter.get('/engineer-tags', requireAuth, (req, res) => {
+  const activeOnly = req.query.activeOnly === '1';
+  const rows = db
+    .prepare(
+      `SELECT id, category, name, sort_order, is_active, created_at
+       FROM engineer_tags
+       ${activeOnly ? 'WHERE is_active = 1' : ''}
+       ORDER BY sort_order ASC, id ASC`
+    )
+    .all() as {
+      id: number;
+      category: string;
+      name: string;
+      sort_order: number;
+      is_active: number;
+      created_at: string;
+    }[];
+  const usageMap = computeTagUsageMap();
+  const categories: string[] = [];
+  const catSet = new Set<string>();
+  const tags = rows.map((r) => {
+    if (!catSet.has(r.category)) {
+      catSet.add(r.category);
+      categories.push(r.category);
+    }
+    return {
+      ...r,
+      inUseCount: usageMap.get(r.name) || 0,
+    };
+  });
+  res.json({ tags, categories });
+});
+
+authAndMasterRouter.post(
+  '/engineer-tags',
+  requireAuth,
+  requireRoles('admin', 'dispatcher', 'pm', 'hr'),
+  (req, res) => {
+    const category = String(req.body?.category || '').trim();
+    const name = String(req.body?.name || '').trim();
+    if (!category || category.length > 30) {
+      res.status(400).json({ error: '标签分类不能为空且不超过 30 个字符' });
+      return;
+    }
+    if (!name || name.length > 30) {
+      res.status(400).json({ error: '标签名称不能为空且不超过 30 个字符' });
+      return;
+    }
+    const dup = db
+      .prepare(`SELECT id, category, name FROM engineer_tags WHERE LOWER(name) = LOWER(?)`)
+      .get(name) as { id: number; category: string; name: string } | undefined;
+    if (dup) {
+      res.status(400).json({ error: `标签「${dup.name}」已存在于分类「${dup.category}」中` });
+      return;
+    }
+    const maxOrder = (
+      db.prepare(`SELECT COALESCE(MAX(sort_order), 0) as m FROM engineer_tags`).get() as { m: number }
+    ).m;
+    const r = db
+      .prepare(
+        `INSERT INTO engineer_tags (category, name, sort_order, is_active) VALUES (?, ?, ?, 1)`
+      )
+      .run(category, name, maxOrder + 1);
+    writeAuditLog({
+      module: '标签库',
+      action: '新增标签',
+      targetCode: name,
+      detail: `新增工程师技能标签：${category} / ${name}`,
+      operatorName: req.user!.displayName,
+      operatorRole: req.user!.role,
+    });
+    res.status(201).json({ id: Number(r.lastInsertRowid), category, name });
+  }
+);
+
+authAndMasterRouter.patch(
+  '/engineer-tags/:id',
+  requireAuth,
+  requireRoles('admin', 'dispatcher', 'hr'),
+  (req, res) => {
+    const id = Number(req.params.id);
+    const existing = db
+      .prepare(`SELECT * FROM engineer_tags WHERE id = ?`)
+      .get(id) as
+      | { id: number; category: string; name: string; sort_order: number; is_active: number }
+      | undefined;
+    if (!existing) {
+      res.status(404).json({ error: '标签不存在' });
+      return;
+    }
+    const nextCategory =
+      req.body?.category !== undefined ? String(req.body.category || '').trim() : existing.category;
+    const nextName =
+      req.body?.name !== undefined ? String(req.body.name || '').trim() : existing.name;
+    if (!nextCategory || nextCategory.length > 30) {
+      res.status(400).json({ error: '标签分类不能为空且不超过 30 个字符' });
+      return;
+    }
+    if (!nextName || nextName.length > 30) {
+      res.status(400).json({ error: '标签名称不能为空且不超过 30 个字符' });
+      return;
+    }
+    const dup = db
+      .prepare(`SELECT id FROM engineer_tags WHERE LOWER(name) = LOWER(?) AND id != ?`)
+      .get(nextName, id);
+    if (dup) {
+      res.status(400).json({ error: `标签名称「${nextName}」已存在` });
+      return;
+    }
+    const nextActive =
+      req.body?.isActive !== undefined ? (req.body.isActive ? 1 : 0) : existing.is_active;
+    const nextOrder =
+      req.body?.sortOrder !== undefined ? Number(req.body.sortOrder) : existing.sort_order;
+
+    db.exec('BEGIN');
+    try {
+      db.prepare(
+        `UPDATE engineer_tags SET category = ?, name = ?, is_active = ?, sort_order = ? WHERE id = ?`
+      ).run(nextCategory, nextName, nextActive, nextOrder, id);
+
+      if (nextName !== existing.name) {
+        const engRows = db
+          .prepare(`SELECT id, skill_tags FROM engineers`)
+          .all() as { id: number; skill_tags: string | null }[];
+        const updEng = db.prepare(`UPDATE engineers SET skill_tags = ? WHERE id = ?`);
+        for (const er of engRows) {
+          const tags = safeParseJsonArray(er.skill_tags);
+          if (!tags.includes(existing.name)) continue;
+          const replaced = Array.from(
+            new Set(tags.map((t) => (t === existing.name ? nextName : t)).filter(Boolean))
+          );
+          updEng.run(JSON.stringify(replaced), er.id);
+        }
+      }
+
+      writeAuditLog({
+        module: '标签库',
+        action: '更新标签',
+        targetCode: nextName,
+        detail: `更新标签 ${nextCategory} / ${nextName}${nextName !== existing.name ? `（原名「${existing.name}」已级联同步至工程师档案）` : ''}`,
+        operatorName: req.user!.displayName,
+        operatorRole: req.user!.role,
+      });
+      db.exec('COMMIT');
+      res.json({ ok: true, id, category: nextCategory, name: nextName });
+    } catch (err: any) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      res.status(400).json({ error: err?.message || '更新标签失败' });
+    }
+  }
+);
+
+authAndMasterRouter.delete(
+  '/engineer-tags/:id',
+  requireAuth,
+  requireRoles('admin', 'dispatcher', 'hr'),
+  (req, res) => {
+    const id = Number(req.params.id);
+    const existing = db
+      .prepare(`SELECT * FROM engineer_tags WHERE id = ?`)
+      .get(id) as { id: number; category: string; name: string } | undefined;
+    if (!existing) {
+      res.status(404).json({ error: '标签不存在' });
+      return;
+    }
+    const usageMap = computeTagUsageMap();
+    const usedCnt = usageMap.get(existing.name) || 0;
+    if (usedCnt > 0) {
+      res.status(400).json({
+        error: `标签「${existing.name}」当前已被 ${usedCnt} 名工程师使用，请先在档案中取消勾选或使用改名`,
+      });
+      return;
+    }
+    db.prepare(`DELETE FROM engineer_tags WHERE id = ?`).run(id);
+    writeAuditLog({
+      module: '标签库',
+      action: '删除标签',
+      targetCode: existing.name,
+      detail: `删除未被引用的技能标签 ${existing.category} / ${existing.name}`,
       operatorName: req.user!.displayName,
       operatorRole: req.user!.role,
     });

@@ -219,12 +219,17 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
 
   // ==================== 管理 / PM / 调度 / HR 工作台 ====================
   const st = overview.stats;
+  const hasProfitCard = st.totalProfit !== null && st.totalProfit !== undefined;
   const maxHour = Math.max(
     100,
     ...variance.map((v) =>
       Math.max(v.templateHours, v.demandHours, v.dispatchHours, v.reportedHours)
     )
   );
+  const avgCompletionPct =
+    variance.length > 0
+      ? (variance.reduce((acc, v) => acc + Number(v.reportCompletionRate || 0) * 100, 0) / variance.length).toFixed(1)
+      : '0.0';
 
   return (
     <div className="space-y-6">
@@ -267,7 +272,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
       </div>
 
       {/* 核心指标卡 */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      <div className={`grid grid-cols-1 sm:grid-cols-2 ${hasProfitCard ? 'lg:grid-cols-4' : 'lg:grid-cols-3'} gap-3 sm:gap-4`}>
         <div className="bg-white p-3.5 sm:p-5 rounded-xl border border-slate-200 shadow-sm">
           <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
             <span>工程师资源池</span>
@@ -400,7 +405,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
             )}
           </div>
           {(overview.overdueDispatches || []).length === 0 ? (
-            <div className="text-xs text-slate-500 py-4 text-center">暂无逾期未收口派工</div>
+            <div className="flex items-center gap-2 text-xs text-emerald-700 bg-emerald-50 p-3 rounded-lg">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>暂无逾期未收口派工，当前排期执行正常</span>
+            </div>
           ) : (
             <div className="space-y-2 max-h-48 overflow-y-auto">
               {overview.overdueDispatches.map((d: any) => (
@@ -432,148 +440,194 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
         </div>
       </div>
 
-      {/* 各项目工时四段对比 & 报工完成率 */}
-      <div className="flex flex-wrap items-center justify-between gap-2 -mb-2">
-        <span className="text-xs text-slate-500">项目统计范围筛选：</span>
-        <div className="flex items-center bg-slate-100 p-0.5 rounded-lg text-xs">
-          {(
-            [
-              { k: 'all', label: '全部项目' },
-              { k: 'formal', label: '仅正式项目' },
-              { k: 'presales', label: '仅售前项目' },
-            ] as const
-          ).map((opt) => (
-            <button
-              key={opt.k}
-              type="button"
-              onClick={() => setLifecycleFilter(opt.k)}
-              className={`px-2.5 py-1 rounded-md cursor-pointer ${
-                lifecycleFilter === opt.k
-                  ? opt.k === 'presales'
-                    ? 'bg-amber-50 text-amber-800 font-semibold shadow-sm'
-                    : 'bg-white text-slate-900 font-semibold shadow-sm'
-                  : 'text-slate-600'
-              }`}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-      </div>
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 sm:p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-            <h3 className="text-sm font-semibold text-slate-900">
-              各项目工时四段对比（模板 / 需求 / 派工 / 报工）
-            </h3>
-            <div className="flex items-center gap-3 text-[11px] text-slate-600">
-              <span className="flex items-center gap-1">
-                <i className="w-2.5 h-2.5 rounded-sm bg-slate-300 inline-block" /> 模板
-              </span>
-              <span className="flex items-center gap-1">
-                <i className="w-2.5 h-2.5 rounded-sm bg-sky-400 inline-block" /> 需求
-              </span>
-              <span className="flex items-center gap-1">
-                <i className="w-2.5 h-2.5 rounded-sm bg-indigo-500 inline-block" /> 派工
-              </span>
-              <span className="flex items-center gap-1">
-                <i className="w-2.5 h-2.5 rounded-sm bg-emerald-500 inline-block" /> 报工
+      {/* 各项目工时四段对比 & 报工完成率（一体化双栏卡片） */}
+      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+        <div className="px-4 sm:px-5 py-3.5 bg-slate-50/80 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2">
+              <h3 className="text-sm font-semibold text-slate-900">项目工时对比与报工进度</h3>
+              <span className="px-2 py-0.5 rounded-full bg-slate-200/70 text-slate-700 text-[11px] font-medium tabular-nums">
+                共 {variance.length} 个项目
               </span>
             </div>
+            <div className="flex items-center bg-slate-200/60 p-0.5 rounded-lg text-xs">
+              {(
+                [
+                  { k: 'all', label: '全部项目' },
+                  { k: 'formal', label: '仅正式项目' },
+                  { k: 'presales', label: '仅售前项目' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.k}
+                  type="button"
+                  onClick={() => setLifecycleFilter(opt.k)}
+                  className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
+                    lifecycleFilter === opt.k
+                      ? opt.k === 'presales'
+                        ? 'bg-amber-50 text-amber-800 font-semibold shadow-sm'
+                        : 'bg-white text-slate-900 font-semibold shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
-          <div className="space-y-4">
-            {variance.map((v) => (
-              <div key={v.projectId} className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs gap-2">
-                  <span className="font-medium text-slate-800 truncate max-w-[65%] flex items-center gap-1.5">
-                    {v.isPresales && (
-                      <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 font-semibold">
-                        售前
-                      </span>
-                    )}
-                    <span className="truncate">{v.projectName}</span>
-                  </span>
-                  <span className="text-slate-500 tabular-nums">
-                    {v.templateHours} / {v.demandHours} / {v.dispatchHours} / {v.reportedHours} h
-                  </span>
-                </div>
-                <div className="space-y-1">
-                  <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-slate-400 rounded-full"
-                      style={{ width: `${(v.templateHours / maxHour) * 100}%` }}
-                    />
-                  </div>
-                  <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-sky-400 rounded-full"
-                      style={{ width: `${(v.demandHours / maxHour) * 100}%` }}
-                    />
-                  </div>
-                  <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-indigo-500 rounded-full"
-                      style={{ width: `${(v.dispatchHours / maxHour) * 100}%` }}
-                    />
-                  </div>
-                  <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-emerald-500 rounded-full"
-                      style={{ width: `${(v.reportedHours / maxHour) * 100}%` }}
-                    />
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('reports')}
+            className="text-xs font-medium text-indigo-600 hover:text-indigo-700 hover:underline cursor-pointer shrink-0"
+          >
+            差异分析明细 →
+          </button>
         </div>
 
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 sm:p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-            <h3 className="text-sm font-semibold text-slate-900">
-              各项目报工完成率（已报工时 ÷ 派工工时）
-            </h3>
-            <button
-              onClick={() => onNavigate('reports')}
-              className="text-xs text-indigo-600 hover:underline cursor-pointer"
-            >
-              差异分析明细 →
-            </button>
+        <div className="grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-slate-200">
+          {/* 左栏：四段对比 */}
+          <div className="p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+              <h4 className="text-xs font-semibold text-slate-700">
+                各项目工时四段对比（模板 / 需求 / 派工 / 报工）
+              </h4>
+              <div className="flex items-center gap-3 text-[11px] text-slate-600 shrink-0">
+                <span className="flex items-center gap-1">
+                  <i className="w-2.5 h-2.5 rounded-sm bg-slate-400 inline-block" /> 模板
+                </span>
+                <span className="flex items-center gap-1">
+                  <i className="w-2.5 h-2.5 rounded-sm bg-sky-400 inline-block" /> 需求
+                </span>
+                <span className="flex items-center gap-1">
+                  <i className="w-2.5 h-2.5 rounded-sm bg-indigo-500 inline-block" /> 派工
+                </span>
+                <span className="flex items-center gap-1">
+                  <i className="w-2.5 h-2.5 rounded-sm bg-emerald-500 inline-block" /> 报工
+                </span>
+              </div>
+            </div>
+            {variance.length === 0 ? (
+              <div className="py-10 px-4 text-center rounded-xl border border-dashed border-slate-200 bg-slate-50/50 space-y-2">
+                <FolderKanban className="w-7 h-7 text-slate-300 mx-auto" />
+                <div className="text-xs text-slate-500">当前筛选范围内暂无项目工时对比数据</div>
+                {user.role !== 'hr' && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('projects', lifecycleFilter === 'presales' ? 'PRESALES' : 'FORMAL')}
+                    className="inline-flex items-center gap-1 text-xs text-indigo-600 hover:underline font-medium cursor-pointer"
+                  >
+                    前往立项登记 →
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
+                {variance.map((v) => (
+                  <div key={v.projectId} className="p-3 rounded-lg bg-slate-50/70 border border-slate-100 space-y-2">
+                    <div className="flex items-center justify-between text-xs gap-2">
+                      <span className="font-medium text-slate-800 truncate min-w-0 flex items-center gap-1.5">
+                        {v.isPresales && (
+                          <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 font-semibold">
+                            售前
+                          </span>
+                        )}
+                        <span className="truncate">{v.projectName}</span>
+                      </span>
+                      <span className="text-slate-600 tabular-nums shrink-0 font-mono text-[11px]">
+                        {v.templateHours} / {v.demandHours} / {v.dispatchHours} / {v.reportedHours} h
+                      </span>
+                    </div>
+                    <div className="space-y-1">
+                      <div className="h-1.5 bg-slate-200/70 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-slate-400 rounded-full"
+                          style={{ width: `${(v.templateHours / maxHour) * 100}%` }}
+                        />
+                      </div>
+                      <div className="h-1.5 bg-slate-200/70 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-sky-400 rounded-full"
+                          style={{ width: `${(v.demandHours / maxHour) * 100}%` }}
+                        />
+                      </div>
+                      <div className="h-1.5 bg-slate-200/70 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-indigo-500 rounded-full"
+                          style={{ width: `${(v.dispatchHours / maxHour) * 100}%` }}
+                        />
+                      </div>
+                      <div className="h-1.5 bg-slate-200/70 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-emerald-500 rounded-full"
+                          style={{ width: `${(v.reportedHours / maxHour) * 100}%` }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
-          <div className="space-y-4">
-            {variance.map((v) => {
-              const rawPct = v.reportCompletionRate * 100;
-              const pct = Math.min(100, rawPct);
-              return (
-                <div key={v.projectId} className="space-y-1">
-                  <div className="flex items-center justify-between text-xs gap-2">
-                    <span className="font-medium text-slate-800 truncate max-w-[65%] flex items-center gap-1.5">
-                      {v.isPresales && (
-                        <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 font-semibold">
-                          售前
+
+          {/* 右栏：报工完成率 */}
+          <div className="p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+              <h4 className="text-xs font-semibold text-slate-700">
+                各项目报工完成率（已报工时 ÷ 派工工时）
+              </h4>
+              {variance.length > 0 && (
+                <span className="text-[11px] text-slate-600 bg-slate-100 px-2 py-0.5 rounded-full tabular-nums">
+                  平均完成率 <strong className="text-slate-900">{avgCompletionPct}%</strong>
+                </span>
+              )}
+            </div>
+            {variance.length === 0 ? (
+              <div className="py-10 px-4 text-center rounded-xl border border-dashed border-slate-200 bg-slate-50/50 space-y-2">
+                <TrendingUp className="w-7 h-7 text-slate-300 mx-auto" />
+                <div className="text-xs text-slate-500">当前筛选范围内暂无报工完成率数据</div>
+              </div>
+            ) : (
+              <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
+                {variance.map((v) => {
+                  const rawPct = v.reportCompletionRate * 100;
+                  const pct = Math.min(100, rawPct);
+                  return (
+                    <div key={v.projectId} className="p-3 rounded-lg bg-slate-50/70 border border-slate-100 space-y-2">
+                      <div className="flex items-center justify-between text-xs gap-2">
+                        <span className="font-medium text-slate-800 truncate min-w-0 flex items-center gap-1.5">
+                          {v.isPresales && (
+                            <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 font-semibold">
+                              售前
+                            </span>
+                          )}
+                          <span className="truncate">{v.projectName}</span>
                         </span>
-                      )}
-                      <span className="truncate">{v.projectName}</span>
-                    </span>
-                    <span className="font-semibold text-slate-700 tabular-nums">
-                      {rawPct.toFixed(1)}%
-                    </span>
-                  </div>
-                  <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
-                    <div
-                      className={`h-full rounded-full transition-all ${
-                        pct >= 80
-                          ? 'bg-emerald-500'
-                          : pct >= 40
-                          ? 'bg-indigo-500'
-                          : 'bg-amber-500'
-                      }`}
-                      style={{ width: `${pct}%` }}
-                    />
-                  </div>
-                </div>
-              );
-            })}
+                        <div className="flex items-center gap-2 shrink-0 tabular-nums">
+                          <span className="text-[11px] text-slate-400">
+                            {v.reportedHours} / {v.dispatchHours}h
+                          </span>
+                          <span className="font-semibold text-slate-800">
+                            {rawPct.toFixed(1)}%
+                          </span>
+                        </div>
+                      </div>
+                      <div className="w-full h-2 bg-slate-200/70 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all ${
+                            pct >= 80
+                              ? 'bg-emerald-500'
+                              : pct >= 40
+                              ? 'bg-indigo-500'
+                              : 'bg-amber-500'
+                          }`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       </div>

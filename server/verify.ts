@@ -2279,6 +2279,7 @@ async function run() {
       {
         method: 'POST',
         body: JSON.stringify({
+          engineerCode: 'ENG-ISO-14',
           name: '隔离外部测试员',
           jobRole: '机械',
           expLevel: '中级',
@@ -2551,6 +2552,7 @@ async function run() {
           {
             method: 'POST',
             body: JSON.stringify({
+              engineerCode: 'ENG-NEG-15',
               name: '负单价校验',
               jobRole: '机械',
               expLevel: '中级',
@@ -2571,6 +2573,7 @@ async function run() {
           {
             method: 'POST',
             body: JSON.stringify({
+              engineerCode: 'ENG-BADDATE-15',
               name: '非法入职日校验',
               jobRole: '机械',
               expLevel: '中级',
@@ -4714,6 +4717,7 @@ async function run() {
           {
             method: 'POST',
             body: JSON.stringify({
+              engineerCode: 'ENG-FORBID-24',
               name: '越权新增',
               jobRole: '机械',
               expLevel: '初级',
@@ -4994,6 +4998,7 @@ async function run() {
       {
         method: 'POST',
         body: JSON.stringify({
+          engineerCode: 'ENG-LVL-26',
           name: '新职级验证工程师',
           jobRole: '软件',
           expLevel: '资深工程师',
@@ -7572,6 +7577,7 @@ async function run() {
       {
         method: 'POST',
         body: JSON.stringify({
+          engineerCode: 'ENG-V263-36',
           name: 'v263测试工',
           jobRole: '机械',
           expLevel: '工程师',
@@ -8451,6 +8457,7 @@ async function run() {
       {
         method: 'POST',
         body: JSON.stringify({
+          engineerCode: 'ENG-38E-1',
           name: '38e停用浮动测试',
           jobRole: '机械',
           expLevel: '工程师',
@@ -8529,6 +8536,7 @@ async function run() {
       {
         method: 'POST',
         body: JSON.stringify({
+          engineerCode: 'ENG-38E-2',
           name: '38e停用Core测试',
           jobRole: '电气',
           expLevel: '高级工程师',
@@ -8839,6 +8847,7 @@ async function run() {
       {
         method: 'POST',
         body: JSON.stringify({
+          engineerCode: 'ENG-39B-1',
           name: '39b重激活测试员',
           jobRole: '机械',
           expLevel: '工程师',
@@ -8919,6 +8928,7 @@ async function run() {
       {
         method: 'POST',
         body: JSON.stringify({
+          engineerCode: 'ENG-39C-1',
           name: '39c已完成派工联动测试员',
           jobRole: '机械',
           expLevel: '工程师',
@@ -9149,6 +9159,7 @@ async function run() {
       {
         method: 'POST',
         body: JSON.stringify({
+          engineerCode: 'ENG-39D-1',
           name: '39d停用恢复测试员',
           jobRole: '软件',
           expLevel: '工程师',
@@ -9370,6 +9381,7 @@ async function run() {
       {
         method: 'POST',
         body: JSON.stringify({
+          engineerCode: 'ENG-40B-1',
           name: '40b归档容量测试工',
           jobRole: '机械',
           expLevel: '工程师',
@@ -9690,7 +9702,7 @@ async function run() {
     assert.equal(mp40f.data.buckets[0].demandHours, 40, '40f: 阶段绑定需求应生效 2029-W40=40h 手工周覆盖');
 
     // 40g (P1-1 & P1-2): 待派闲置 176h 不误报考勤漏报；停用工程师从概览人数/模板排除
-    const eng40g = await req('/api/engineers', { method: 'POST', body: JSON.stringify({ name: '40g待派闲置与停用测试工', jobRole: '机械', expLevel: '工程师', resourceType: 'FLOAT', standardRate: 300, hireDate: '2026-01-01' }) }, adminToken);
+    const eng40g = await req('/api/engineers', { method: 'POST', body: JSON.stringify({ engineerCode: 'ENG-40G-1', name: '40g待派闲置与停用测试工', jobRole: '机械', expLevel: '工程师', resourceType: 'FLOAT', standardRate: 300, hireDate: '2026-01-01' }) }, adminToken);
     const eng40gId = eng40g.data.id;
     await req('/api/attendance-snapshots/import-csv', { method: 'POST', body: JSON.stringify({ selectedMonth: '2029-09', csvText: `工程师编号,姓名,考勤月份,应出勤工时,实际出勤工时,请假工时,导入来源\n${eng40g.data.engineer_code},40g待派闲置与停用测试工,2029-09,176,176,0,人事考勤系统` }) }, hrToken);
     for (let day = 1; day <= 22; day++) {
@@ -9770,6 +9782,7 @@ async function run() {
       {
         method: 'POST',
         body: JSON.stringify({
+          engineerCode: 'ENG-41-1',
           name: '实时状态测试41',
           jobRole: '机械',
           expLevel: '工程师',
@@ -9832,6 +9845,7 @@ async function run() {
       {
         method: 'PUT',
         body: JSON.stringify({
+          engineerCode: 'ENG-41-1',
           name: '实时状态测试41',
           jobRole: '机械',
           expLevel: '工程师',
@@ -9943,6 +9957,7 @@ async function run() {
       {
         method: 'POST',
         body: JSON.stringify({
+          engineerCode: 'ENG-42-1',
           name: '企微树选人42',
           jobRole: '机械',
           expLevel: '工程师',
@@ -9988,6 +10003,7 @@ async function run() {
       {
         method: 'POST',
         body: JSON.stringify({
+          engineerCode: 'ENG-43-A',
           name: '节点准时测试43A',
           jobRole: '机械',
           expLevel: '工程师',
@@ -10002,6 +10018,7 @@ async function run() {
       {
         method: 'POST',
         body: JSON.stringify({
+          engineerCode: 'ENG-43-B',
           name: '节点逾期测试43B',
           jobRole: '电气',
           expLevel: '工程师',
@@ -10670,7 +10687,145 @@ async function run() {
 
     console.log('✅ Test 48 (终审复核修复：NEW-A/B/C, P0-R2, P1-R1) 验证通过');
 
-    console.log('✅ 全部 48 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
+    // ==================== Test 49: 工号必填 + 建档默认待派 + 工程师自定义分类标签库 ====================
+    // 49a: 缺工号/重复工号拦截 + 建档不传 status 默认「在岗 · 待派中」
+    const noCode49 = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '无工号拦截测试49',
+          jobRole: '机械',
+          expLevel: '工程师',
+          resourceType: 'FLOAT',
+        }),
+      },
+      hrToken
+    );
+    assert.equal(noCode49.status, 400, '49a: 缺少工号应返回 400');
+
+    const okEng49 = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerCode: '809901',
+          name: '默认待派测试49',
+          jobRole: '机械',
+          expLevel: '工程师',
+          resourceType: 'FLOAT',
+          createAccount: true,
+        }),
+      },
+      hrToken
+    );
+    assert.equal(okEng49.status, 201, '49a: 不传 status 建档应成功');
+    const eng49Id = Number(okEng49.data.id);
+
+    const dupCode49 = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerCode: '809901',
+          name: '重复工号测试49',
+          jobRole: '机械',
+          expLevel: '工程师',
+          resourceType: 'FLOAT',
+        }),
+      },
+      hrToken
+    );
+    assert.equal(dupCode49.status, 400, '49a: 重复工号应返回 400');
+
+    const list49 = await req('/api/engineers', {}, hrToken);
+    const eng49Row = (list49.data.engineers || []).find((e: any) => Number(e.id) === eng49Id);
+    assert.equal(eng49Row?.status, '在岗', '49a: 默认数据库状态应为在岗');
+    assert.equal(eng49Row?.occupancyStatus, '待派中', '49a: 新建工程师实时在岗占用状态应为待派中');
+
+    // 49b: CSV 导入缺少工号拦截
+    const csvNoCode49 = [
+      '工号*(必填),姓名*,主岗位*,经验等级*,资源类型(CORE/FLOAT)*,归属业务线,技能标签,当前状态,入职日期,联系信息,备注',
+      ',缺工号CSV49,软件,工程师,FLOAT,,上位机软件,在岗,2026-01-10,13900008099,缺工号',
+    ].join('\n');
+    const csvRes49 = await req(
+      '/api/engineers/import-csv',
+      { method: 'POST', body: JSON.stringify({ csvText: csvNoCode49, autoCreateAccount: true }) },
+      hrToken
+    );
+    assert.equal(csvRes49.status, 200);
+    assert.equal(csvRes49.data.inserted, 0, '49b: 缺工号 CSV 行不得入库');
+    assert.ok(
+      Array.isArray(csvRes49.data.errors) && csvRes49.data.errors.some((m: string) => m.includes('工号为必填项')),
+      '49b: 缺工号 CSV 应返回明确错误行提示'
+    );
+
+    // 49c: 自定义分类标签库 CRUD + 改名级联 + 在用禁删 + 无引用删除
+    const tagList49 = await req('/api/engineer-tags', {}, hrToken);
+    assert.equal(tagList49.status, 200);
+    assert.ok((tagList49.data.tags || []).length >= 10, '49c: 默认应预置至少 10 个分类标签');
+    assert.ok((tagList49.data.categories || []).includes('机械设计'), '49c: 默认应包含机械设计分类');
+
+    const newTag49 = await req(
+      '/api/engineer-tags',
+      { method: 'POST', body: JSON.stringify({ category: '视觉算法49', name: '3D点云49' }) },
+      hrToken
+    );
+    assert.equal(newTag49.status, 201, '49c: 应支持新建自定义分类与标签名称');
+    const tag49Id = Number(newTag49.data.id);
+
+    const dupTag49 = await req(
+      '/api/engineer-tags',
+      { method: 'POST', body: JSON.stringify({ category: '其他', name: '3d点云49' }) },
+      hrToken
+    );
+    assert.equal(dupTag49.status, 400, '49c: 重复标签名称应拦截');
+
+    assert.equal(
+      (
+        await req(
+          `/api/engineers/${eng49Id}`,
+          { method: 'PUT', body: JSON.stringify({ skillTags: ['3D点云49', '非标机械'] }) },
+          hrToken
+        )
+      ).status,
+      200
+    );
+
+    const delUsedTag49 = await req(`/api/engineer-tags/${tag49Id}`, { method: 'DELETE' }, hrToken);
+    assert.equal(delUsedTag49.status, 400, '49c: 已被工程师使用的标签应拦截删除');
+
+    const renameTag49 = await req(
+      `/api/engineer-tags/${tag49Id}`,
+      { method: 'PATCH', body: JSON.stringify({ category: 'AI视觉49', name: '激光点云49' }) },
+      hrToken
+    );
+    assert.equal(renameTag49.status, 200, '49c: 修改标签分类与名称应成功');
+
+    const eng49AfterRename = (await req('/api/engineers', {}, hrToken)).data.engineers.find(
+      (e: any) => Number(e.id) === eng49Id
+    );
+    assert.ok(
+      Array.isArray(eng49AfterRename?.skill_tags) && eng49AfterRename.skill_tags.includes('激光点云49'),
+      '49c: 标签改名应级联同步至工程师档案 skill_tags'
+    );
+
+    assert.equal(
+      (
+        await req(
+          `/api/engineers/${eng49Id}`,
+          { method: 'PUT', body: JSON.stringify({ skillTags: [] }) },
+          hrToken
+        )
+      ).status,
+      200
+    );
+    const delFreeTag49 = await req(`/api/engineer-tags/${tag49Id}`, { method: 'DELETE' }, hrToken);
+    assert.equal(delFreeTag49.status, 200, '49c: 解除引用后应允许删除标签');
+
+    console.log('✅ Test 49 (工号必填 + 建档默认待派 + 工程师自定义分类标签库) 验证通过');
+
+    console.log('✅ 全部 49 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
   } finally {
     server.close();
     try {

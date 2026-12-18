@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Plus, Search, UserCheck, AlertTriangle, X, FileText, Download, Upload, Building2, Trash2 } from 'lucide-react';
+import { Plus, Search, UserCheck, AlertTriangle, X, FileText, Download, Upload, Building2, Trash2, Tag, Pencil, Check } from 'lucide-react';
 import { apiFetch, downloadCsv, fmtMoney, fmtPct, readCsvFileWithEncoding, type CurrentUser } from '../api';
 import { EngineerDeptTreeSidebar, resolveEngineerDeptInfo } from '../components/EngineerDeptTreeSidebar';
 import type { WecomDeptItem } from '../components/WecomDeptTreePicker';
@@ -8,12 +8,21 @@ import {
   EXP_LEVELS,
   ENGINEER_STATUSES,
   ENGINEER_ATTENDANCE_STATUSES,
-  SKILL_TAG_OPTIONS,
+  DEFAULT_ENGINEER_TAGS,
   DEFAULT_LEVEL_CONFIG,
   calcStandardRate,
   getLocalDateStr,
   type ExpLevel,
 } from '../shared/domain';
+
+interface EngineerTagItem {
+  id: number;
+  category: string;
+  name: string;
+  sort_order: number;
+  is_active: number;
+  inUseCount?: number;
+}
 
 interface EngineersPageProps {
   user: CurrentUser;
@@ -68,6 +77,21 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
   const [deleteErr, setDeleteErr] = useState('');
   const [deleteBlockers, setDeleteBlockers] = useState<{ label: string; count: number }[]>([]);
 
+  const [engineerTags, setEngineerTags] = useState<EngineerTagItem[]>([]);
+  const [tagCategories, setTagCategories] = useState<string[]>([]);
+  const [showTagModal, setShowTagModal] = useState(false);
+  const [inlineTagCat, setInlineTagCat] = useState('');
+  const [inlineTagName, setInlineTagName] = useState('');
+  const [inlineTagBusy, setInlineTagBusy] = useState(false);
+  const [inlineTagErr, setInlineTagErr] = useState('');
+  const [tagLibCat, setTagLibCat] = useState('');
+  const [tagLibName, setTagLibName] = useState('');
+  const [tagLibBusy, setTagLibBusy] = useState(false);
+  const [tagLibErr, setTagLibErr] = useState('');
+  const [editingTagId, setEditingTagId] = useState<number | null>(null);
+  const [editingTagCat, setEditingTagCat] = useState('');
+  const [editingTagName, setEditingTagName] = useState('');
+
   const canCreate = user.role !== 'engineer';
   const canEdit = user.role === 'admin' || user.role === 'dispatcher' || user.role === 'hr';
   const [benchmarkMap, setBenchmarkMap] = useState<Record<string, number>>({
@@ -86,16 +110,32 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
   const load = async () => {
     setLoading(true);
     try {
-      const [res, blRes, bmRes, orgRes] = await Promise.all([
+      const [res, blRes, bmRes, orgRes, tagRes] = await Promise.all([
         apiFetch('/api/engineers'),
         apiFetch('/api/business-lines?activeOnly=1'),
         canCreate ? apiFetch('/api/benchmarks').catch(() => ({ benchmarks: [] })) : Promise.resolve({ benchmarks: [] }),
         canCreate
           ? apiFetch('/api/wecom/org-tree').catch(() => ({ departments: [], engineerDeptMap: {}, source: 'empty', updatedAt: '' }))
           : Promise.resolve({ departments: [], engineerDeptMap: {}, source: '', updatedAt: '' }),
+        apiFetch('/api/engineer-tags').catch(() => ({ tags: [], categories: [] })),
       ]);
       setEngineers(res.engineers || []);
       setBusinessLines(blRes.businessLines || []);
+      const fetchedTags: EngineerTagItem[] = Array.isArray(tagRes.tags) && tagRes.tags.length > 0
+        ? tagRes.tags
+        : DEFAULT_ENGINEER_TAGS.map((t, i) => ({
+            id: -(i + 1),
+            category: t.category,
+            name: t.name,
+            sort_order: i + 1,
+            is_active: 1,
+            inUseCount: 0,
+          }));
+      const fetchedCats: string[] = Array.isArray(tagRes.categories) && tagRes.categories.length > 0
+        ? tagRes.categories
+        : Array.from(new Set(fetchedTags.map((t) => t.category)));
+      setEngineerTags(fetchedTags);
+      setTagCategories(fetchedCats);
       if (canCreate) {
         setOrgDepts(orgRes.departments || []);
         setOrgEngineerDeptMap(orgRes.engineerDeptMap || {});
@@ -138,9 +178,125 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
     load();
   }, []);
 
+  const reloadTags = async () => {
+    try {
+      const tagRes = await apiFetch('/api/engineer-tags');
+      setEngineerTags(tagRes.tags || []);
+      setTagCategories(tagRes.categories || []);
+    } catch {
+      // ignore
+    }
+  };
+
+  const tagCategoryMap = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const t of engineerTags) m.set(t.name, t.category);
+    return m;
+  }, [engineerTags]);
+
+  const tagsByCategory = useMemo(() => {
+    const groups = new Map<string, EngineerTagItem[]>();
+    for (const t of engineerTags) {
+      if (Number(t.is_active ?? 1) === 0) continue;
+      if (!groups.has(t.category)) groups.set(t.category, []);
+      groups.get(t.category)!.push(t);
+    }
+    return Array.from(groups.entries());
+  }, [engineerTags]);
+
+  const handleQuickCreateTag = async () => {
+    const cat = inlineTagCat.trim();
+    const nm = inlineTagName.trim();
+    if (!cat || !nm) {
+      setInlineTagErr('请填写标签分类和标签名称');
+      return;
+    }
+    setInlineTagBusy(true);
+    setInlineTagErr('');
+    try {
+      await apiFetch('/api/engineer-tags', {
+        method: 'POST',
+        body: JSON.stringify({ category: cat, name: nm }),
+      });
+      await reloadTags();
+      setForm((prev) => ({
+        ...prev,
+        skillTags: prev.skillTags.includes(nm) ? prev.skillTags : [...prev.skillTags, nm],
+      }));
+      setInlineTagName('');
+    } catch (err: any) {
+      setInlineTagErr(err?.message || '新增标签失败');
+    } finally {
+      setInlineTagBusy(false);
+    }
+  };
+
+  const handleCreateTagInLib = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cat = tagLibCat.trim();
+    const nm = tagLibName.trim();
+    if (!cat || !nm) {
+      setTagLibErr('请填写标签分类和标签名称');
+      return;
+    }
+    setTagLibBusy(true);
+    setTagLibErr('');
+    try {
+      await apiFetch('/api/engineer-tags', {
+        method: 'POST',
+        body: JSON.stringify({ category: cat, name: nm }),
+      });
+      setTagLibName('');
+      await reloadTags();
+    } catch (err: any) {
+      setTagLibErr(err?.message || '新增标签失败');
+    } finally {
+      setTagLibBusy(false);
+    }
+  };
+
+  const handleSaveEditTag = async (id: number) => {
+    const cat = editingTagCat.trim();
+    const nm = editingTagName.trim();
+    if (!cat || !nm) {
+      setTagLibErr('标签分类与名称不能为空');
+      return;
+    }
+    setTagLibBusy(true);
+    setTagLibErr('');
+    try {
+      await apiFetch(`/api/engineer-tags/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ category: cat, name: nm }),
+      });
+      setEditingTagId(null);
+      await load();
+    } catch (err: any) {
+      setTagLibErr(err?.message || '修改标签失败');
+    } finally {
+      setTagLibBusy(false);
+    }
+  };
+
+  const handleDeleteTagInLib = async (t: EngineerTagItem) => {
+    setTagLibBusy(true);
+    setTagLibErr('');
+    try {
+      await apiFetch(`/api/engineer-tags/${t.id}`, { method: 'DELETE' });
+      await reloadTags();
+    } catch (err: any) {
+      setTagLibErr(err?.message || '删除标签失败');
+    } finally {
+      setTagLibBusy(false);
+    }
+  };
+
   const openCreate = () => {
     setEditing(null);
     setErrMsg('');
+    setInlineTagErr('');
+    setInlineTagCat(tagCategories[0] || '机械设计');
+    setInlineTagName('');
     setForm({
       engineerCode: '',
       name: '',
@@ -162,6 +318,9 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
   const openEdit = (eng: any) => {
     setEditing(eng);
     setErrMsg('');
+    setInlineTagErr('');
+    setInlineTagCat(tagCategories[0] || '机械设计');
+    setInlineTagName('');
     setForm({
       engineerCode: eng.engineer_code || '',
       name: eng.name,
@@ -183,6 +342,10 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
+    if (!editing && !form.engineerCode.trim()) {
+      setErrMsg('请填写工程师工号');
+      return;
+    }
     setSubmitting(true);
     setErrMsg('');
     try {
@@ -192,9 +355,10 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
           body: JSON.stringify(form),
         });
       } else {
+        const { status: _omitStatus, ...createPayload } = form;
         await apiFetch('/api/engineers', {
           method: 'POST',
-          body: JSON.stringify({ ...form, createAccount: true }),
+          body: JSON.stringify({ ...createPayload, createAccount: true }),
         });
       }
       setShowModal(false);
@@ -280,7 +444,13 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
         (e.home_business || '').toLowerCase().includes(q) ||
         (e.department || '').toLowerCase().includes(q) ||
         dPath.toLowerCase().includes(q) ||
-        e.job_role.toLowerCase().includes(q)
+        e.job_role.toLowerCase().includes(q) ||
+        (Array.isArray(e.skill_tags) &&
+          e.skill_tags.some(
+            (t: string) =>
+              t.toLowerCase().includes(q) ||
+              (tagCategoryMap.get(t) || '').toLowerCase().includes(q)
+          ))
       );
     }
     return true;
@@ -350,6 +520,20 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
             >
               <Upload className="w-3.5 h-3.5" />
               <span>一键导入档案</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTagLibErr('');
+                setTagLibCat(tagCategories[0] || '机械设计');
+                setTagLibName('');
+                setEditingTagId(null);
+                setShowTagModal(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-medium rounded-lg cursor-pointer"
+            >
+              <Tag className="w-3.5 h-3.5 text-indigo-600" />
+              <span>标签库管理</span>
             </button>
             <button
               onClick={openCreate}
@@ -792,14 +976,23 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                       {e.job_role} · {e.exp_level}
                     </div>
                     <div className="flex flex-wrap gap-1 mt-1">
-                      {(e.skill_tags || []).slice(0, 3).map((tag: string) => (
-                        <span
-                          key={tag}
-                          className="text-[11px] px-1.5 py-0.5 bg-slate-100 text-slate-600 rounded"
-                        >
-                          {tag}
+                      {(e.skill_tags || []).slice(0, 4).map((tag: string) => {
+                        const cat = tagCategoryMap.get(tag);
+                        return (
+                          <span
+                            key={tag}
+                            title={cat ? `${cat} · ${tag}` : tag}
+                            className="text-[11px] px-1.5 py-0.5 bg-slate-100 text-slate-600 rounded"
+                          >
+                            {tag}
+                          </span>
+                        );
+                      })}
+                      {(e.skill_tags || []).length > 4 && (
+                        <span className="text-[11px] px-1.5 py-0.5 bg-slate-50 text-slate-400 rounded">
+                          +{(e.skill_tags || []).length - 4}
                         </span>
-                      ))}
+                      )}
                     </div>
                   </td>
                   <td className="px-4 py-3 font-medium tabular-nums">
@@ -974,13 +1167,14 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    工号 / 工程师编号（留空按姓名查企微或自动生成）
+                    工程师工号 *
                   </label>
                   <input
+                    required
                     value={form.engineerCode}
                     disabled={Boolean(editing)}
                     onChange={(e) => setForm({ ...form, engineerCode: e.target.value })}
-                    placeholder="如 800476（留空按姓名匹配企微）"
+                    placeholder="必填，如 800476（同时作为登录账号与企微匹配键）"
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg disabled:bg-slate-100 disabled:text-slate-500"
                   />
                 </div>
@@ -993,21 +1187,23 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">考勤 / 出勤状态</label>
-                  <select
-                    value={form.status}
-                    onChange={(e) => setForm({ ...form, status: e.target.value })}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                  >
-                    {ENGINEER_ATTENDANCE_STATUSES.map((s) => (
-                      <option key={s} value={s}>{s}</option>
-                    ))}
-                  </select>
-                  <p className="text-[11px] text-slate-400 mt-1">
-                    「待派中 / 项目占用中」由系统按在组进行中项目与本周有效派工实时联动
-                  </p>
-                </div>
+                {editing && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">考勤 / 出勤状态</label>
+                    <select
+                      value={form.status}
+                      onChange={(e) => setForm({ ...form, status: e.target.value })}
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                    >
+                      {ENGINEER_ATTENDANCE_STATUSES.map((s) => (
+                        <option key={s} value={s}>{s}</option>
+                      ))}
+                    </select>
+                    <p className="text-[11px] text-slate-400 mt-1">
+                      「待派中 / 项目占用中」由系统按在组进行中项目与本周有效派工实时联动
+                    </p>
+                  </div>
+                )}
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">入职日期 *</label>
                   <input
@@ -1062,7 +1258,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                     <option value="FLOAT">浮动资源（弹性）</option>
                   </select>
                 </div>
-                <div>
+                <div className={editing ? '' : 'sm:col-span-2'}>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
                     等级工价 (元/h · 按经验等级统一)
                   </label>
@@ -1121,33 +1317,147 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                 </div>
               )}
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">技能标签</label>
-                <div className="flex flex-wrap gap-1.5">
-                  {SKILL_TAG_OPTIONS.map((tag) => {
-                    const active = form.skillTags.includes(tag);
-                    return (
-                      <button
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-slate-700">
+                    技能标签（已选 {form.skillTags.length} 个）
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTagLibErr('');
+                      setTagLibCat(tagCategories[0] || '机械设计');
+                      setTagLibName('');
+                      setEditingTagId(null);
+                      setShowTagModal(true);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] text-indigo-600 hover:underline font-medium cursor-pointer"
+                  >
+                    <Tag className="w-3 h-3" />
+                    管理标签库
+                  </button>
+                </div>
+
+                {form.skillTags.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 p-2 rounded-lg bg-indigo-50/50 border border-indigo-100">
+                    {form.skillTags.map((tag) => (
+                      <span
                         key={tag}
-                        type="button"
-                        onClick={() =>
-                          setForm({
-                            ...form,
-                            skillTags: active
-                              ? form.skillTags.filter((t) => t !== tag)
-                              : [...form.skillTags, tag],
-                          })
-                        }
-                        className={`px-2.5 py-1 rounded-full text-xs border cursor-pointer ${
-                          active
-                            ? 'bg-indigo-600 text-white border-indigo-600'
-                            : 'bg-white text-slate-600 border-slate-300'
-                        }`}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-indigo-600 text-white"
                       >
-                        {tag}
-                      </button>
+                        <span>{tag}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setForm({
+                              ...form,
+                              skillTags: form.skillTags.filter((t) => t !== tag),
+                            })
+                          }
+                          className="hover:text-indigo-200 cursor-pointer"
+                          title="移除标签"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="space-y-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/60 max-h-52 overflow-y-auto">
+                  {tagsByCategory.map(([cat, list]) => (
+                    <div key={cat} className="space-y-1">
+                      <div className="text-[11px] font-semibold text-slate-500">{cat}</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {list.map((t) => {
+                          const active = form.skillTags.includes(t.name);
+                          return (
+                            <button
+                              key={t.id}
+                              type="button"
+                              onClick={() =>
+                                setForm({
+                                  ...form,
+                                  skillTags: active
+                                    ? form.skillTags.filter((x) => x !== t.name)
+                                    : [...form.skillTags, t.name],
+                                })
+                              }
+                              className={`px-2.5 py-0.5 rounded-full text-xs border cursor-pointer transition-colors ${
+                                active
+                                  ? 'bg-indigo-600 text-white border-indigo-600'
+                                  : 'bg-white text-slate-600 border-slate-300 hover:border-indigo-300'
+                              }`}
+                            >
+                              {t.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                  {(() => {
+                    const extraTags = form.skillTags.filter((t) => !tagCategoryMap.has(t));
+                    if (extraTags.length === 0) return null;
+                    return (
+                      <div className="space-y-1">
+                        <div className="text-[11px] font-semibold text-slate-500">其他 / 历史标签</div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {extraTags.map((tag) => (
+                            <button
+                              key={tag}
+                              type="button"
+                              onClick={() =>
+                                setForm({
+                                  ...form,
+                                  skillTags: form.skillTags.filter((x) => x !== tag),
+                                })
+                              }
+                              className="px-2.5 py-0.5 rounded-full text-xs border bg-indigo-600 text-white border-indigo-600 cursor-pointer"
+                            >
+                              {tag}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                     );
-                  })}
+                  })()}
+                </div>
+
+                {/* 内联快速新建标签 */}
+                <div className="p-2.5 rounded-lg border border-dashed border-slate-300 bg-white space-y-1.5">
+                  <div className="text-[11px] font-medium text-slate-600">+ 新建自定义标签（可选择已有分类或输入新分类）</div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      list="eng-tag-categories-inline"
+                      value={inlineTagCat}
+                      onChange={(e) => setInlineTagCat(e.target.value)}
+                      placeholder="标签分类（如 视觉算法）"
+                      className="flex-1 min-w-[130px] px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                    />
+                    <datalist id="eng-tag-categories-inline">
+                      {tagCategories.map((c) => (
+                        <option key={c} value={c} />
+                      ))}
+                    </datalist>
+                    <input
+                      type="text"
+                      value={inlineTagName}
+                      onChange={(e) => setInlineTagName(e.target.value)}
+                      placeholder="标签名称（如 3D点云）"
+                      className="flex-1 min-w-[130px] px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg"
+                    />
+                    <button
+                      type="button"
+                      disabled={inlineTagBusy}
+                      onClick={() => void handleQuickCreateTag()}
+                      className="px-3 py-1.5 text-xs font-medium bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      {inlineTagBusy ? '添加中...' : '添加并选中'}
+                    </button>
+                  </div>
+                  {inlineTagErr && <div className="text-[11px] text-rose-600">{inlineTagErr}</div>}
                 </div>
               </div>
 
@@ -1173,7 +1483,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                 </div>
                 {!editing && (
                   <div className="px-3 py-2.5 rounded-lg bg-indigo-50/70 border border-indigo-200 text-xs text-indigo-900">
-                    保存后将<strong>自动开通工程师登录账号</strong>：登录账号 = <strong>工号</strong>，默认初始密码{' '}
+                    新录入人员默认状态为<strong>「在岗 · 待派中」</strong>，保存后将<strong>自动开通工程师登录账号</strong>：登录账号 = <strong>工号</strong>，默认初始密码{' '}
                     <code className="font-mono font-semibold">123456</code>，并自动按工号/姓名关联企业微信与组织部门树。
                   </div>
                 )}
@@ -1364,7 +1674,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
             <div className="p-6 space-y-4 text-xs">
               <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 text-slate-600 leading-relaxed">
                 1. 请先点击顶部 <strong>「下载导入模板」</strong>，用 Excel 填好后保存为 CSV（UTF-8）格式上传。<br />
-                2. <strong>工程师编号</strong> 已存在时自动更新档案；新编号或留空时自动新增入库。
+                2. <strong>工程师工号为必填项</strong>；工号已存在时自动更新档案，新工号自动新增入库并开通账号。
               </div>
               <div>
                 <label className="block font-medium text-slate-700 mb-1.5">选择 CSV 文件 *</label>
@@ -1585,6 +1895,180 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                 className="px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-medium rounded-lg cursor-pointer"
               >
                 {deleteBusy ? '校验并删除中...' : '确认安全物理删除'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 标签库管理弹窗 */}
+      {showTagModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
+              <div className="flex items-center gap-2">
+                <Tag className="w-4 h-4 text-indigo-600" />
+                <h3 className="text-base font-semibold text-slate-900">工程师技能标签库管理</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowTagModal(false)}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 overflow-y-auto text-xs">
+              {tagLibErr && (
+                <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700">
+                  {tagLibErr}
+                </div>
+              )}
+
+              <form
+                onSubmit={handleCreateTagInLib}
+                className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5"
+              >
+                <div className="font-semibold text-slate-700">新增标签（支持选择已有分类或输入新分类）</div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    list="eng-tag-categories-lib"
+                    value={tagLibCat}
+                    onChange={(e) => setTagLibCat(e.target.value)}
+                    placeholder="标签分类，如 机械设计"
+                    className="flex-1 min-w-[150px] px-3 py-2 bg-white border border-slate-300 rounded-lg"
+                  />
+                  <datalist id="eng-tag-categories-lib">
+                    {tagCategories.map((c) => (
+                      <option key={c} value={c} />
+                    ))}
+                  </datalist>
+                  <input
+                    type="text"
+                    value={tagLibName}
+                    onChange={(e) => setTagLibName(e.target.value)}
+                    placeholder="标签名称，如 3D点云"
+                    className="flex-1 min-w-[150px] px-3 py-2 bg-white border border-slate-300 rounded-lg"
+                  />
+                  <button
+                    type="submit"
+                    disabled={tagLibBusy}
+                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg cursor-pointer disabled:opacity-50"
+                  >
+                    {tagLibBusy ? '提交中...' : '新增标签'}
+                  </button>
+                </div>
+              </form>
+
+              <div className="space-y-3">
+                {tagsByCategory.length === 0 ? (
+                  <div className="text-center py-6 text-slate-400">暂无标签，请先在上方添加</div>
+                ) : (
+                  tagsByCategory.map(([cat, list]) => (
+                    <div key={cat} className="border border-slate-200 rounded-xl overflow-hidden">
+                      <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                        <span className="font-semibold text-slate-800">{cat}</span>
+                        <span className="text-[11px] text-slate-500">{list.length} 个标签</span>
+                      </div>
+                      <div className="divide-y divide-slate-100">
+                        {list.map((t) => {
+                          const isEditingRow = editingTagId === t.id;
+                          return (
+                            <div
+                              key={t.id}
+                              className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                            >
+                              {isEditingRow ? (
+                                <div className="flex flex-wrap items-center gap-2 flex-1">
+                                  <input
+                                    type="text"
+                                    list="eng-tag-categories-lib"
+                                    value={editingTagCat}
+                                    onChange={(e) => setEditingTagCat(e.target.value)}
+                                    className="w-36 px-2.5 py-1 border border-indigo-300 rounded-md"
+                                    placeholder="分类"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={editingTagName}
+                                    onChange={(e) => setEditingTagName(e.target.value)}
+                                    className="w-40 px-2.5 py-1 border border-indigo-300 rounded-md"
+                                    placeholder="标签名称"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={tagLibBusy}
+                                    onClick={() => void handleSaveEditTag(t.id)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 bg-indigo-600 text-white rounded-md cursor-pointer"
+                                  >
+                                    <Check className="w-3 h-3" />
+                                    保存
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingTagId(null)}
+                                    className="px-2.5 py-1 text-slate-600 hover:bg-slate-100 rounded-md cursor-pointer"
+                                  >
+                                    取消
+                                  </button>
+                                </div>
+                              ) : (
+                                <>
+                                  <div className="flex items-center gap-2">
+                                    <span className="px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 font-medium">
+                                      {t.name}
+                                    </span>
+                                    <span className="text-[11px] text-slate-400 tabular-nums">
+                                      {t.inUseCount ?? 0} 人使用
+                                    </span>
+                                  </div>
+                                  {canEdit && (
+                                    <div className="flex items-center gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setTagLibErr('');
+                                          setEditingTagId(t.id);
+                                          setEditingTagCat(t.category);
+                                          setEditingTagName(t.name);
+                                        }}
+                                        className="inline-flex items-center gap-1 px-2 py-1 text-slate-600 hover:bg-slate-100 rounded cursor-pointer"
+                                      >
+                                        <Pencil className="w-3 h-3" />
+                                        编辑
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={tagLibBusy}
+                                        onClick={() => void handleDeleteTagInLib(t)}
+                                        className="inline-flex items-center gap-1 px-2 py-1 text-rose-600 hover:bg-rose-50 rounded cursor-pointer disabled:opacity-50"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                        删除
+                                      </button>
+                                    </div>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-200 flex justify-end bg-slate-50">
+              <button
+                type="button"
+                onClick={() => setShowTagModal(false)}
+                className="px-4 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+              >
+                完成
               </button>
             </div>
           </div>
