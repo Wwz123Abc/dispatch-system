@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { db, DB_PATH, writeAuditLog } from './db.js';
 import { getLocalDateStr, getLocalDateTimeStr } from '../src/shared/domain.js';
 
@@ -115,6 +116,33 @@ export function createBackupSnapshot(
       throw new Error(`数据库当前有写入占用且 VACUUM INTO 失败，为保证一致性已中止备份：${err?.message || ''}`);
     }
     fs.copyFileSync(DB_PATH, targetPath);
+  }
+
+  // 立即对生成后的备份文件做只读完整性校验，拒绝保留损坏快照
+  let checkDb: DatabaseSync | null = null;
+  try {
+    checkDb = new DatabaseSync(targetPath, { readOnly: true });
+    const row = checkDb.prepare('PRAGMA integrity_check').get() as { integrity_check?: string } | undefined;
+    if (row?.integrity_check !== 'ok') {
+      throw new Error(`integrity_check 返回异常: ${row?.integrity_check || 'unknown'}`);
+    }
+  } catch (verifyErr: any) {
+    try {
+      checkDb?.close();
+    } catch {
+      // ignore
+    }
+    try {
+      if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath);
+    } catch {
+      // ignore
+    }
+    throw new Error(`备份文件完整性校验失败，已自动丢弃损坏快照：${verifyErr?.message || ''}`);
+  }
+  try {
+    checkDb.close();
+  } catch {
+    // ignore
   }
 
   const stat = fs.statSync(targetPath);

@@ -59,11 +59,16 @@ export function createApp() {
   );
   app.use(express.json({ limit: '5mb' }));
 
-  // 基础安全响应头
-  app.use((_req, res, next) => {
+  // 基础安全响应头与 API 敏感接口禁缓存
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'same-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (req.path.startsWith('/api')) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+    }
     next();
   });
 

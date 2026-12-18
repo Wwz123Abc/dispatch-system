@@ -374,6 +374,7 @@ export default function App() {
       if (res?.token) {
         setToken(res.token);
       }
+      setUser((prev) => (prev ? { ...prev, isWeakDefaultPassword: false } : prev));
       setPwdMsg({ type: 'ok', text: '密码修改成功' });
       setPwdForm({ oldPassword: '', newPassword: '' });
       setTimeout(() => {
@@ -556,6 +557,26 @@ export default function App() {
       {/* 主内容区 */}
       <main className="flex-1 min-w-0 overflow-y-auto p-3.5 pb-24 sm:p-5 sm:pb-24 lg:p-5 xl:p-6 lg:pb-6">
         <div className={`${sidebarCollapsed ? 'max-w-[1680px]' : 'max-w-[1520px]'} mx-auto transition-all duration-200`}>
+          {user.isWeakDefaultPassword && (
+            <div className="mb-4 px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 flex flex-wrap items-center justify-between gap-2 text-xs shadow-sm">
+              <div className="flex items-center gap-2">
+                <Shield className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>
+                  <strong>安全提醒：</strong>当前账号仍在使用系统默认弱密码，存在安全风险，请尽快修改为至少 8 位且包含字母和数字的强密码。
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPwdMsg(null);
+                  setShowPwdModal(true);
+                }}
+                className="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-medium cursor-pointer shrink-0 transition-colors"
+              >
+                立即修改密码
+              </button>
+            </div>
+          )}
           <Suspense
             fallback={
               <div className="py-16 text-center text-sm text-slate-400">正在加载模块...</div>
@@ -656,12 +677,12 @@ export default function App() {
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
-                  新密码（至少 6 位） *
+                  新密码（至少 8 位，需包含字母和数字） *
                 </label>
                 <input
                   type="password"
                   required
-                  minLength={6}
+                  minLength={8}
                   value={pwdForm.newPassword}
                   onChange={(e) => setPwdForm({ ...pwdForm, newPassword: e.target.value })}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg"

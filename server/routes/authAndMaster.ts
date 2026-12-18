@@ -47,6 +47,42 @@ import {
 
 export const authAndMasterRouter = Router();
 
+const COMMON_WEAK_PASSWORDS = [
+  '123456',
+  '12345678',
+  'admin123',
+  'admin',
+  'password',
+  'ers123456',
+];
+
+function isWeakDefaultPasswordHash(passwordHash: string): boolean {
+  if (!passwordHash) return false;
+  return COMMON_WEAK_PASSWORDS.some((pwd) => {
+    try {
+      return verifyPassword(pwd, passwordHash);
+    } catch {
+      return false;
+    }
+  });
+}
+
+function validateNewPassword(newPassword: string, username: string): string | null {
+  if (newPassword.length < 8) {
+    return '新密码长度至少 8 位';
+  }
+  if (!/[A-Za-z]/.test(newPassword) || !/[0-9]/.test(newPassword)) {
+    return '新密码必须同时包含字母和数字';
+  }
+  if (COMMON_WEAK_PASSWORDS.includes(newPassword.toLowerCase())) {
+    return '新密码不可使用常见弱口令，请更换更复杂的密码';
+  }
+  if (username && newPassword.toLowerCase() === username.toLowerCase()) {
+    return '新密码不可与登录账号相同';
+  }
+  return null;
+}
+
 // 登录防暴力破解限流器（15分钟窗口，连续失败10次锁定5分钟）
 const loginAttempts = new Map<string, { count: number; firstAt: number; lockedUntil: number }>();
 
@@ -128,7 +164,7 @@ authAndMasterRouter.post('/auth/login', (req, res) => {
     module: '身份认证',
     action: '账号登录',
     targetCode: user.username,
-    detail: `${user.display_name} (${user.role}) 登录系统`,
+    detail: `${user.display_name} (${user.role}) 登录系统 [IP: ${req.ip || 'unknown'}]`,
     operatorName: user.display_name,
     operatorRole: user.role,
   });
@@ -147,6 +183,7 @@ authAndMasterRouter.post('/auth/login', (req, res) => {
       resourceType: user.resource_type || null,
       jobRole: user.job_role || null,
       expLevel: user.exp_level || null,
+      isWeakDefaultPassword: isWeakDefaultPasswordHash(user.password_hash),
     },
   });
 });
@@ -179,14 +216,15 @@ authAndMasterRouter.get('/auth/me', requireAuth, (req, res) => {
       resourceType: user.resource_type || null,
       jobRole: user.job_role || null,
       expLevel: user.exp_level || null,
+      isWeakDefaultPassword: isWeakDefaultPasswordHash(user.password_hash),
     },
   });
 });
 
 authAndMasterRouter.post('/auth/change-password', requireAuth, (req, res) => {
   const { oldPassword, newPassword } = req.body || {};
-  if (!oldPassword || !newPassword || String(newPassword).length < 6) {
-    res.status(400).json({ error: '原密码不能为空，且新密码长度不少于 6 位' });
+  if (!oldPassword || !newPassword) {
+    res.status(400).json({ error: '原密码和新密码均不能为空' });
     return;
   }
   const user = db
@@ -194,6 +232,11 @@ authAndMasterRouter.post('/auth/change-password', requireAuth, (req, res) => {
     .get(req.user!.userId) as Record<string, any> | undefined;
   if (!user || !verifyPassword(String(oldPassword), user.password_hash)) {
     res.status(400).json({ error: '原密码校验失败' });
+    return;
+  }
+  const pwdErr = validateNewPassword(String(newPassword), String(user.username || ''));
+  if (pwdErr) {
+    res.status(400).json({ error: pwdErr });
     return;
   }
   const nextVersion = Number(user.token_version || 1) + 1;
@@ -214,7 +257,7 @@ authAndMasterRouter.post('/auth/change-password', requireAuth, (req, res) => {
     module: '身份认证',
     action: '修改密码',
     targetCode: user.username,
-    detail: `${user.display_name} 修改了登录密码`,
+    detail: `${user.display_name} 修改了登录密码 [IP: ${req.ip || 'unknown'}]`,
     operatorName: req.user!.displayName,
     operatorRole: req.user!.role,
   });
@@ -2264,7 +2307,11 @@ authAndMasterRouter.post(
   requireRoles('admin'),
   (req, res) => {
     try {
-      const backup = createBackupSnapshot('manual', req.user!.displayName, req.user!.role);
+      const backup = createBackupSnapshot(
+        'manual',
+        `${req.user!.displayName} [IP: ${req.ip || 'unknown'}]`,
+        req.user!.role
+      );
       const listing = listBackupSnapshots();
       res.status(201).json({ backup, ...listing });
     } catch (err: any) {
@@ -2293,7 +2340,7 @@ authAndMasterRouter.get(
       module: '系统运维',
       action: '下载历史备份',
       targetCode: filename,
-      detail: `管理员 ${req.user!.displayName} 下载了历史备份 ${filename}（${stat.size} bytes）`,
+      detail: `管理员 ${req.user!.displayName} 下载了历史备份 ${filename}（${stat.size} bytes）[IP: ${req.ip || 'unknown'}]`,
       operatorName: req.user!.displayName,
       operatorRole: req.user!.role,
     });

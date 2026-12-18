@@ -12,6 +12,7 @@ export interface CurrentUser {
   resourceType: 'CORE' | 'FLOAT' | null;
   jobRole: string | null;
   expLevel: string | null;
+  isWeakDefaultPassword?: boolean;
 }
 
 const TOKEN_KEY = 'ers_auth_token';

@@ -4,7 +4,7 @@ services:
     container_name: ers-dispatch-system
     restart: unless-stopped
     ports:
-      - "3080:3080"
+      - "127.0.0.1:3080:3080"
     volumes:
       - ./data:/app/data
     environment:
@@ -18,3 +18,13 @@ services:
       - ERS_BACKUP_HOUR=2
       - ERS_BACKUP_MINUTE=30
       - ERS_BACKUP_RETENTION_DAYS=30
+    mem_limit: 1g
+    cpus: "2.0"
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
