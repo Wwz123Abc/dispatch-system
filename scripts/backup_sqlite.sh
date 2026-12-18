@@ -68,6 +68,7 @@ CFG_TAR="${SECONDARY_BACKUP_DIR}/config_latest.tar.gz"
 TMP_CFG_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_CFG_DIR}"' EXIT
 sudo -n cp "${DATA_DIR}/.jwt_secret" "${TMP_CFG_DIR}/.jwt_secret" 2>/dev/null || true
+sudo -n chown ehr:ehr "${TMP_CFG_DIR}/.jwt_secret" 2>/dev/null || true
 cp "${APP_DIR}/docker-compose.yml" "${TMP_CFG_DIR}/docker-compose.yml" 2>/dev/null || true
 cp /etc/nginx/sites-available/dispatch-prod "${TMP_CFG_DIR}/nginx-dispatch-prod.conf" 2>/dev/null || true
 tar -czf "${CFG_TAR}" -C "${TMP_CFG_DIR}" .
