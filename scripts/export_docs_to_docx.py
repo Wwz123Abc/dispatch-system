@@ -341,7 +341,8 @@ def main():
     word_dir = docs_dir / "word"
     word_dir.mkdir(parents=True, exist_ok=True)
 
-    md_files = sorted(docs_dir.glob("*.md"))
+    skip_prefixes = ("07-", "08-")
+    md_files = [p for p in sorted(docs_dir.glob("*.md")) if not p.name.startswith(skip_prefixes)]
     for md_file in md_files:
         out_file = word_dir / f"{md_file.stem}.docx"
         convert_md_to_docx(md_file, out_file)
