@@ -11112,6 +11112,19 @@ async function run() {
     assert.equal(adminLogs51.status, 200);
     assert.ok(adminLogs51.data.total >= 3, '51d: 管理员应可检索全员 AI 提问记录');
 
+    // 51e: 验证无关键字宽泛列表查询（空闲工程师与项目清单）且不含财务敏感字段
+    const listProj51 = await readSseChat(pmToken, {
+      message: '我名下现在有哪些项目？',
+      currentTab: 'projects',
+    });
+    assert.ok(listProj51.toolsUsed.includes('inspect_project'), '51e: 应触发无关键字项目列表查询');
+    const listEng51 = await readSseChat(adminToken, {
+      message: '现在有哪些待派空闲的工程师？',
+      currentTab: 'engineers',
+    });
+    assert.ok(listEng51.toolsUsed.includes('inspect_engineer'), '51e: 应触发无关键字空闲工程师列表查询');
+    assert.ok(!listEng51.fullText.includes('standard_rate'), '51e: 列表查询不应泄露单价字段');
+
     console.log('✅ Test 51 (Agentic AI 智能助手：源码知识、RBAC 诊断、零财务脱敏、会话隔离与管理洞察) 验证通过');
 
     console.log('✅ 全部 51 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');

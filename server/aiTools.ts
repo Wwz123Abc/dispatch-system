@@ -55,13 +55,13 @@ const ALL_TOOL_SCHEMAS: (OpenAiToolSchema & { roles: UserRole[] })[] = [
     function: {
       name: 'inspect_project',
       description:
-        '按项目名称或项目编号查询实时项目状态、当前阶段、D3交付日期、负责PM、各阶段排期起止与计划/已报工时，以及阻塞归档的待审报工、未归还Core借用单（不含任何财务成本金额）。',
+        '查询项目实时状态或项目列表：若提供 keyword 则查指定项目的阶段排期、成员、归档阻塞；若不提供 keyword 则按权限返回当前项目清单与各状态统计（不含财务金额）。',
       parameters: {
         type: 'object',
         properties: {
-          keyword: { type: 'string', description: '项目名称或编号关键字（如 PRE-2026 或某项目名）' },
+          keyword: { type: 'string', description: '可选，项目名称或编号关键字（留空则返回项目列表概览）' },
+          status: { type: 'string', description: '可选，按状态筛选：进行中 / 暂停 / 售前 / 已终止 / 归档' },
         },
-        required: ['keyword'],
       },
     },
   },
@@ -71,13 +71,15 @@ const ALL_TOOL_SCHEMAS: (OpenAiToolSchema & { roles: UserRole[] })[] = [
     function: {
       name: 'inspect_engineer',
       description:
-        '按姓名或工号查询工程师实时状态：主岗位、职级、资源类型(CORE及归属业务线/FLOAT)、出勤与实时占用状态(待派中/项目占用中)、企微绑定状态、本周派工负荷、当前在组项目及Core借用审批单（工程师仅限查本人；不含单价与盈亏）。',
+        '查询工程师实时状态或人员列表：若提供 keyword 则查指定人员的档案、实时占用(待派中/项目占用中)、企微绑定、本周剩余可派工时与Core借用单；若不提供 keyword 则可按岗位/空闲状态列出人员统计与清单（工程师仅限查本人；不含单价与盈亏）。',
       parameters: {
         type: 'object',
         properties: {
-          keyword: { type: 'string', description: '工程师姓名或工号' },
+          keyword: { type: 'string', description: '可选，工程师姓名或工号（留空则返回汇总与列表）' },
+          jobRole: { type: 'string', description: '可选，按主岗位筛选：机械/电气/软件/系统工程师/项目工程师/维保调试' },
+          onlyAvailable: { type: 'boolean', description: '可选，设为 true 仅筛选在岗且待派中人员' },
+          onlyUnboundWecom: { type: 'boolean', description: '可选，设为 true 仅筛选尚未绑定企业微信的人员' },
         },
-        required: ['keyword'],
       },
     },
   },
@@ -228,6 +230,10 @@ export function searchKnowledgeForRole(role: UserRole, query: string) {
       if (!text) return;
       const hay = `${item.title}\n${currentSec}\n${text}`.toLowerCase();
       let score = 0;
+      const cleanQ = query.trim().toLowerCase();
+      if (cleanQ.length >= 2 && hay.includes(cleanQ)) {
+        score += 5;
+      }
       for (const term of terms) {
         if (hay.includes(term)) {
           score += term.length >= 3 ? 3 : 1.5;
@@ -240,7 +246,7 @@ export function searchKnowledgeForRole(role: UserRole, query: string) {
           title: item.title,
           section: currentSec,
           score,
-          excerpt: text.slice(0, 700),
+          excerpt: text.slice(0, 1500),
         });
       }
     };
@@ -460,24 +466,30 @@ export function executeAiTool(
 
   if (toolName === 'inspect_project') {
     const kw = String(args?.keyword || '').trim();
-    if (!kw) {
-      return {
-        toolName,
-        summaryLabel: '未提供项目关键字',
-        citations: [],
-        data: { error: '请提供项目名称或编号关键字' },
-      };
+    const statusFilter = String(args?.status || '').trim();
+
+    let projects: Record<string, any>[] = [];
+    if (kw) {
+      const like = `%${kw}%`;
+      projects = db
+        .prepare(
+          `SELECT id, project_code, name, customer_business, project_category, is_presales, status,
+                  current_stage, plan_start_date, plan_d3_date, pm_user_id, pm_name, is_open_pool
+           FROM projects
+           WHERE project_code LIKE ? OR name LIKE ?
+           ORDER BY id DESC LIMIT 5`
+        )
+        .all(like, like) as Record<string, any>[];
+    } else {
+      projects = db
+        .prepare(
+          `SELECT id, project_code, name, customer_business, project_category, is_presales, status,
+                  current_stage, plan_start_date, plan_d3_date, pm_user_id, pm_name, is_open_pool
+           FROM projects
+           ORDER BY id DESC LIMIT 30`
+        )
+        .all() as Record<string, any>[];
     }
-    const like = `%${kw}%`;
-    let projects = db
-      .prepare(
-        `SELECT id, project_code, name, customer_business, project_category, is_presales, status,
-                current_stage, plan_start_date, plan_d3_date, pm_user_id, pm_name, is_open_pool
-         FROM projects
-         WHERE project_code LIKE ? OR name LIKE ?
-         ORDER BY id DESC LIMIT 5`
-      )
-      .all(like, like) as Record<string, any>[];
 
     // 严格 RBAC 过滤
     if (role === 'engineer') {
@@ -494,15 +506,62 @@ export function executeAiTool(
       projects = projects.filter((p) => Number(p.pm_user_id) === user.userId);
     }
 
+    if (statusFilter && statusFilter !== '全部') {
+      if (statusFilter === '售前') {
+        projects = projects.filter((p) => Number(p.is_presales) === 1);
+      } else {
+        projects = projects.filter((p) => p.status === statusFilter);
+      }
+    }
+
     if (projects.length === 0) {
       return {
         toolName,
-        summaryLabel: `未找到权限内匹配「${kw}」的项目`,
+        summaryLabel: kw ? `未找到权限内匹配「${kw}」的项目` : '权限范围内暂无项目',
         citations: [{ id: 'overview', title: '00-总览与通用入门手册' }],
         data: {
           found: 0,
-          note: '未找到符合关键字且在当前账号权限范围内的项目（若为他人项目，PM 与工程师账号不可跨权查阅）。',
+          note: '未找到符合条件且在当前账号权限范围内的项目（若为他人项目，PM 与工程师账号不可跨权查阅）。',
         },
+      };
+    }
+
+    // 无关键字时返回紧凑列表与各状态聚合统计
+    if (!kw) {
+      const statusCounts: Record<string, number> = {};
+      for (const p of projects) {
+        const key = Number(p.is_presales) === 1 ? `售前(${p.status})` : p.status;
+        statusCounts[key] = (statusCounts[key] || 0) + 1;
+      }
+      const list = projects.slice(0, 12).map((p) => {
+        const pendingCnt = (
+          db
+            .prepare(`SELECT COUNT(*) as c FROM timesheets WHERE project_id = ? AND status = '待审'`)
+            .get(p.id) as { c: number }
+        ).c;
+        const memberCnt = (
+          db
+            .prepare(`SELECT COUNT(*) as c FROM project_members WHERE project_id = ? AND member_status = '在组'`)
+            .get(p.id) as { c: number }
+        ).c;
+        return {
+          projectCode: p.project_code,
+          name: p.name,
+          isPresales: Number(p.is_presales) === 1,
+          businessLine: p.customer_business,
+          status: p.status,
+          currentStage: p.current_stage,
+          planD3Date: p.plan_d3_date,
+          pmName: p.pm_name,
+          activeMembersCount: memberCnt,
+          pendingTimesheetsCount: pendingCnt,
+        };
+      });
+      return {
+        toolName,
+        summaryLabel: `已查询权限内项目列表（共 ${projects.length} 个）`,
+        citations: [],
+        data: { total: projects.length, statusCounts, projects: list },
       };
     }
 
@@ -598,34 +657,51 @@ export function executeAiTool(
 
   if (toolName === 'inspect_engineer') {
     const kw = String(args?.keyword || '').trim();
+    const jobRoleFilter = String(args?.jobRole || '').trim();
+    const onlyAvailable = Boolean(args?.onlyAvailable);
+    const onlyUnboundWecom = Boolean(args?.onlyUnboundWecom);
     if (role === 'engineer') {
       return executeAiTool('inspect_my_work_status', {}, user);
     }
-    if (!kw) {
-      return {
-        toolName,
-        summaryLabel: '未提供姓名或工号',
-        citations: [],
-        data: { error: '请提供工程师姓名或工号' },
-      };
+
+    let rows: Record<string, any>[] = [];
+    if (kw) {
+      const like = `%${kw}%`;
+      rows = db
+        .prepare(
+          `SELECT e.id, e.engineer_code, e.name, e.job_role, e.exp_level, e.resource_type, e.home_business,
+                  e.status, e.is_active, e.skill_tags, u.department,
+                  u.wecom_userid
+           FROM engineers e
+           LEFT JOIN users u ON u.engineer_id = e.id
+           WHERE e.name LIKE ? OR e.engineer_code LIKE ?
+           ORDER BY e.is_active DESC, e.id DESC LIMIT 5`
+        )
+        .all(like, like) as Record<string, any>[];
+    } else {
+      rows = db
+        .prepare(
+          `SELECT e.id, e.engineer_code, e.name, e.job_role, e.exp_level, e.resource_type, e.home_business,
+                  e.status, e.is_active, e.skill_tags, u.department,
+                  u.wecom_userid
+           FROM engineers e
+           LEFT JOIN users u ON u.engineer_id = e.id
+           WHERE e.is_active = 1
+           ORDER BY e.id DESC LIMIT 60`
+        )
+        .all() as Record<string, any>[];
+      if (jobRoleFilter) {
+        rows = rows.filter((r) => r.job_role === jobRoleFilter);
+      }
+      if (onlyUnboundWecom) {
+        rows = rows.filter((r) => !r.wecom_userid);
+      }
     }
-    const like = `%${kw}%`;
-    const rows = db
-      .prepare(
-        `SELECT e.id, e.engineer_code, e.name, e.job_role, e.exp_level, e.resource_type, e.home_business,
-                e.status, e.is_active, e.skill_tags, e.department,
-                u.wecom_userid
-         FROM engineers e
-         LEFT JOIN users u ON u.engineer_id = e.id
-         WHERE e.name LIKE ? OR e.engineer_code LIKE ?
-         ORDER BY e.is_active DESC, e.id DESC LIMIT 3`
-      )
-      .all(like, like) as Record<string, any>[];
 
     if (rows.length === 0) {
       return {
         toolName,
-        summaryLabel: `未找到匹配「${kw}」的工程师`,
+        summaryLabel: kw ? `未找到匹配「${kw}」的工程师` : '暂无符合条件的在职工程师',
         citations: [{ id: 'hr-import', title: '12-HR录入与导入工程师操作手册' }].filter(() =>
           ['admin', 'hr', 'dispatcher'].includes(role)
         ),
@@ -634,7 +710,7 @@ export function executeAiTool(
     }
 
     const currWeek = getCurrentWeekCode();
-    const engineers = rows.map((e) => {
+    const mapped = rows.map((e) => {
       const quota = getEngineerWeeklyQuotaSummary(e.id, currWeek);
       const activeProjects = db
         .prepare(
@@ -691,11 +767,45 @@ export function executeAiTool(
       };
     });
 
+    const filtered = onlyAvailable
+      ? mapped.filter((e) => e.isActive && e.attendanceStatus === '在岗' && e.liveOccupancy === '待派中')
+      : mapped;
+
+    if (!kw) {
+      const byRole: Record<string, number> = {};
+      const byOccupancy: Record<string, number> = {};
+      for (const e of filtered) {
+        byRole[e.jobRole] = (byRole[e.jobRole] || 0) + 1;
+        byOccupancy[e.liveOccupancy] = (byOccupancy[e.liveOccupancy] || 0) + 1;
+      }
+      return {
+        toolName,
+        summaryLabel: `已实时统计并检索在职工程师（共 ${filtered.length} 人）`,
+        citations: [],
+        data: {
+          total: filtered.length,
+          byRole,
+          byOccupancy,
+          engineers: filtered.slice(0, 15).map((e) => ({
+            engineerCode: e.engineerCode,
+            name: e.name,
+            jobRole: e.jobRole,
+            expLevel: e.expLevel,
+            resourceType: e.resourceType,
+            liveOccupancy: e.liveOccupancy,
+            wecomBound: e.wecomBound,
+            remainingDispatchCapacity: e.currentWeek.remainingDispatchCapacity,
+            tags: e.tags,
+          })),
+        },
+      };
+    }
+
     return {
       toolName,
-      summaryLabel: `已查验工程师「${engineers[0].name}」状态与借用记录`,
+      summaryLabel: `已查验工程师「${filtered[0]?.name || kw}」状态与借用记录`,
       citations: [],
-      data: { found: engineers.length, engineers },
+      data: { found: filtered.length, engineers: filtered.slice(0, 3) },
     };
   }
 
