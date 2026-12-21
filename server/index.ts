@@ -13,6 +13,7 @@ import { timesheetsAndSettlementRouter } from './routes/timesheetsAndSettlement.
 import { dingtalkRouter } from './routes/dingtalk.js';
 import { wecomRouter } from './routes/wecom.js';
 import { manualsRouter } from './routes/manuals.js';
+import { aiAssistantRouter } from './routes/aiAssistant.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -102,6 +103,7 @@ export function createApp() {
   app.use('/api', timesheetsAndSettlementRouter);
   app.use('/api', wecomRouter);
   app.use('/api', manualsRouter);
+  app.use('/api', aiAssistantRouter);
 
   const distDir = path.resolve(__dirname, '..', 'dist');
   if (fs.existsSync(distDir)) {

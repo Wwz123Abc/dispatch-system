@@ -464,7 +464,20 @@ def check_docs(root: Path) -> int:
         print("请运行 `npm run docs:sync` 更新 Word 与清单后再提交/部署。", file=sys.stderr)
         return 1
 
-    print(f"[OK] 全套 {len(catalog)} 份操作手册 (.md <-> .docx <-> manifest) 校验一致 ({app_ver})。")
+    knowledge_path = docs_dir / "system-knowledge.json"
+    if not knowledge_path.exists() or knowledge_path.stat().st_size == 0:
+        print("[FAIL] 缺少系统知识文件 docs/system-knowledge.json，请运行 npm run docs:sync", file=sys.stderr)
+        return 1
+    try:
+        k_data = json.loads(knowledge_path.read_text(encoding="utf-8"))
+        if k_data.get("version") != app_ver:
+            print(f"[FAIL] system-knowledge.json 版本 ({k_data.get('version')}) 与 {app_ver} 不一致，请运行 npm run docs:sync", file=sys.stderr)
+            return 1
+    except Exception as ex:
+        print(f"[FAIL] system-knowledge.json 解析失败: {ex}", file=sys.stderr)
+        return 1
+
+    print(f"[OK] 全套 {len(catalog)} 份操作手册 (.md <-> .docx <-> manifest + system-knowledge.json) 校验一致 ({app_ver})。")
     return 0
 
 

@@ -1,0 +1,622 @@
+import { db } from './db.js';
+import type { AuthPayload } from './auth.js';
+import {
+  executeAiTool,
+  getToolsForRole,
+  searchKnowledgeForRole,
+  type ManualCitation,
+  type ToolExecutionResult,
+} from './aiTools.js';
+import { ROLE_LABELS, type UserRole } from '../src/shared/domain.js';
+
+export interface SuggestedNav {
+  tabKey: string;
+  label: string;
+}
+
+export type AiStreamEvent =
+  | { type: 'session'; sessionId: number; title: string }
+  | { type: 'tool'; name: string; label: string }
+  | { type: 'delta'; text: string }
+  | {
+      type: 'done';
+      sessionId: number;
+      sourceMode: 'llm' | 'local_fallback';
+      modelName: string;
+      toolsUsed: string[];
+      citations: ManualCitation[];
+      suggestedNavs: SuggestedNav[];
+      fullText: string;
+    };
+
+export interface AiLlmConfigRow {
+  enabled: number;
+  api_base_url: string;
+  api_key: string;
+  model_name: string;
+  timeout_ms: number;
+}
+
+export function getAiLlmConfig(): AiLlmConfigRow {
+  const row = db.prepare(`SELECT * FROM ai_llm_config WHERE id = 1`).get() as
+    | AiLlmConfigRow
+    | undefined;
+  return (
+    row || {
+      enabled: 0,
+      api_base_url: 'https://api.deepseek.com/v1',
+      api_key: '',
+      model_name: 'deepseek-chat',
+      timeout_ms: 15000,
+    }
+  );
+}
+
+export function isLlmReady(cfg = getAiLlmConfig()): boolean {
+  return Number(cfg.enabled) === 1 && Boolean(String(cfg.api_key || '').trim());
+}
+
+const TAB_LABELS: Record<string, { label: string; roles: UserRole[] }> = {
+  dashboard: { label: '工作台总览', roles: ['admin', 'dispatcher', 'pm', 'hr', 'engineer'] },
+  engineers: { label: '资源档案与画像', roles: ['admin', 'dispatcher', 'pm', 'hr', 'engineer'] },
+  projects: { label: '项目与项目组', roles: ['admin', 'dispatcher', 'pm', 'hr', 'engineer'] },
+  'master-plan': { label: '人力资源主计划', roles: ['admin', 'dispatcher', 'pm', 'hr'] },
+  dispatch: { label: '周派工与借用审批', roles: ['admin', 'dispatcher', 'pm'] },
+  timesheets: { label: '工时报工与审核', roles: ['admin', 'dispatcher', 'pm', 'hr', 'engineer'] },
+  maintenance: { label: '维保与质量归档', roles: ['admin', 'dispatcher', 'pm', 'hr', 'engineer'] },
+  settlement: { label: '考勤与月度结算', roles: ['admin', 'hr', 'pm', 'engineer'] },
+  reports: { label: '四段差异与异常', roles: ['admin', 'dispatcher', 'pm', 'hr'] },
+  admin: { label: 'RBAC 与系统配置', roles: ['admin'] },
+  manuals: { label: '帮助与手册', roles: ['admin', 'dispatcher', 'pm', 'hr', 'engineer'] },
+};
+
+export function getQuickPromptsForUser(role: UserRole, currentTab: string): string[] {
+  if (role === 'engineer') {
+    if (currentTab === 'timesheets') {
+      return [
+        '我本周还剩多少可报工时，现在能报工吗？',
+        '为什么报工会出现「超派工待协调」或进入待审？',
+        '如何申请周六/周日加班，审批后额度怎么算？',
+        '非项目工时（培训/内部支持）有免审额度吗？',
+      ];
+    }
+    if (currentTab === 'projects') {
+      return [
+        '我在「开放认领池」认领项目要注意什么？',
+        '为什么我看不到项目预算金额和同事单价？',
+        '我目前在组哪些项目，D3 交付日分别是什么时候？',
+        '项目归档后我还能补报工时吗？',
+      ];
+    }
+    return [
+      '帮我检查我本周派工、剩余额度与待审报工状态',
+      '为什么我今天报不了工？系统有哪些硬拦截条件？',
+      '怎么改密码，为什么系统提示我弱密码提醒？',
+      '钉钉打卡和系统报工不一致（漏报/超报）怎么处理？',
+    ];
+  }
+
+  if (role === 'pm') {
+    if (currentTab === 'projects') {
+      return [
+        '帮我检查我名下项目有哪些待审工时或归档阻塞项',
+        '如何把「售前项目」一键转为「正式项目」？',
+        '为什么拉不了某位 Core 工程师进我的项目组？',
+        '如何移交项目 PM，移交后权限怎么变化？',
+      ];
+    }
+    if (currentTab === 'master-plan') {
+      return [
+        '帮我看看未来 6 周主计划有哪些紧张周和缺口岗位',
+        '我在主计划里可以修改哪些项目的排期？',
+        '主计划五大硬约束分别是什么？',
+        'PM 和调度岗在主计划上的权限有什么区别？',
+      ];
+    }
+    return [
+      '帮我查一下我名下现在有哪些待审核的报工、认领和加班',
+      '项目归档报错「存在待审报工」该怎么处理？',
+      '怎么给项目成员批量下发周派工？',
+      '如何查看团队成员的月度考勤与绩效评级？',
+    ];
+  }
+
+  if (role === 'dispatcher') {
+    return [
+      '帮我查看当前全局待批 Core 借用、超派工协调与非项目待审',
+      '帮我分析未来 6 周主计划的紧张周与瓶颈岗位',
+      '如何为某位工程师调整周请假或非项目预留额度？',
+      '主计划 AI 平衡建议和人工拖拽回写有什么区别？',
+    ];
+  }
+
+  if (role === 'hr') {
+    return [
+      '帮我检查本月考勤锁月与月结目前有哪些阻塞项',
+      '如何先建标签组，再用方案 B 动态模板批量导入工程师？',
+      '钉钉考勤核对后一键同步快照，请假会重复扣减吗？',
+      '如何在人力资源主计划里维护新入职与未来增减员？',
+    ];
+  }
+
+  // admin
+  return [
+    '帮我检查当前系统运行健康状态、数据库完整性与最新热备',
+    '帮我查看当前全局待批 Core 借用、超派工和非项目待审',
+    '管理员如何配置企业微信集成与安全物理删除误建档案？',
+    '如何给新同事开通账号，弱密码策略和服务器安全机制是什么？',
+  ];
+}
+
+export function suggestNavigationTabs(
+  role: UserRole,
+  query: string,
+  toolsUsed: string[]
+): SuggestedNav[] {
+  const q = query.toLowerCase();
+  const candidates: string[] = [];
+
+  if (q.includes('报工') || q.includes('加班') || q.includes('待审') || q.includes('额度')) {
+    candidates.push('timesheets');
+  }
+  if (q.includes('派工') || q.includes('借用') || q.includes('协调') || q.includes('core')) {
+    candidates.push('dispatch');
+  }
+  if (q.includes('项目') || q.includes('归档') || q.includes('售前') || q.includes('入组') || q.includes('认领')) {
+    candidates.push('projects');
+  }
+  if (q.includes('主计划') || q.includes('甘特') || q.includes('紧张') || q.includes('供给')) {
+    candidates.push('master-plan');
+  }
+  if (q.includes('考勤') || q.includes('钉钉') || q.includes('锁月') || q.includes('月结')) {
+    candidates.push('settlement');
+  }
+  if (q.includes('档案') || q.includes('标签') || q.includes('模板') || q.includes('导入') || q.includes('工号')) {
+    candidates.push('engineers');
+  }
+  if (q.includes('备份') || q.includes('企微') || q.includes('账号') || q.includes('配置') || toolsUsed.includes('inspect_system_health')) {
+    candidates.push('admin');
+  }
+
+  const out: SuggestedNav[] = [];
+  const seen = new Set<string>();
+  for (const key of candidates) {
+    if (seen.has(key)) continue;
+    const meta = TAB_LABELS[key];
+    if (meta && meta.roles.includes(role)) {
+      seen.add(key);
+      out.push({ tabKey: key, label: meta.label });
+      if (out.length >= 2) break;
+    }
+  }
+  return out;
+}
+
+function buildSystemPrompt(user: AuthPayload, currentTab: string): string {
+  const tabLabel = TAB_LABELS[currentTab]?.label || currentTab || '工作台总览';
+  return [
+    `你是《工程资源调度与工时绩效结算系统（v2.6.3）》内置的专属智能系统助手。`,
+    `当前登录用户：${user.displayName}（账号：${user.username}，角色：${ROLE_LABELS[user.role]} / ${user.role}），当前停留在页面：「${tabLabel}」。`,
+    ``,
+    `【核心行为准则】`,
+    `1. 真实准确：凡涉及「当前状态、为什么报不了工、某个项目为什么卡住、某位工程师能否入组、还有多少额度/待审」，必须优先调用你的诊断工具（inspect_* / search_system_knowledge）查证实时系统状态后再作答，严禁编造数据或臆测页面按钮。`,
+    `2. RBAC 与脱敏铁律：只能回答当前角色（${ROLE_LABELS[user.role]}）有权限了解的信息。严禁提及或猜测任何单价、基准工价、薪资、盈亏、报价、成本金额或他人隐私。若用户问及超出权限的内容，请礼貌说明权限边界并引导联系对应角色。`,
+    `3. 清晰可直接操作：回答尽量使用简洁的要点或步骤，明确写出页面菜单路径与按钮名称（用「」标出），必要时点明前置条件与系统校验规则。`,
+    `4. 若工具返回未查到目标或无权限，如实告知用户原因。`,
+  ].join('\n');
+}
+
+function extractKeywordForEntity(message: string, kind: 'project' | 'engineer'): string {
+  // 提取引号内关键字，如「xxx」或"xxx"
+  const quoted = message.match(/[「"“]([^「」"”]{2,30})[」"”]/);
+  if (quoted?.[1]) return quoted[1].trim();
+  if (kind === 'project') {
+    const code = message.match(/\b(PRJ-\d+|PRE-\d+)\b/i);
+    if (code?.[1]) return code[1];
+    const m = message.match(/项目\s*([A-Za-z0-9\u4e00-\u9fa5_-]{2,20})/);
+    if (m?.[1] && !['为什么', '怎么', '如何', '可以', '归档'].some((w) => m[1].startsWith(w))) {
+      return m[1];
+    }
+  }
+  if (kind === 'engineer') {
+    const empCode = message.match(/\b(\d{5,8})\b/);
+    if (empCode?.[1]) return empCode[1];
+    const m = message.match(/(?:拉|查|工程师|成员|员工)\s*([\u4e00-\u9fa5]{2,4})/);
+    if (m?.[1]) return m[1];
+  }
+  return '';
+}
+
+function runLocalFallbackEngine(
+  user: AuthPayload,
+  message: string,
+  onEvent: (ev: AiStreamEvent) => void
+): {
+  fullText: string;
+  toolsUsed: string[];
+  citations: ManualCitation[];
+} {
+  const q = message.toLowerCase();
+  const executed: ToolExecutionResult[] = [];
+  const runTool = (name: string, args: Record<string, any> = {}) => {
+    const res = executeAiTool(name, args, user);
+    onEvent({ type: 'tool', name, label: res.summaryLabel });
+    executed.push(res);
+    return res;
+  };
+
+  // 1. 意图识别触发实时查库工具
+  if (
+    q.includes('我') ||
+    q.includes('报工') ||
+    q.includes('报不了') ||
+    q.includes('额度') ||
+    q.includes('派工') ||
+    q.includes('加班')
+  ) {
+    runTool('inspect_my_work_status');
+  }
+
+  if (
+    q.includes('待审') ||
+    q.includes('待批') ||
+    q.includes('待办') ||
+    q.includes('锁月') ||
+    q.includes('协调') ||
+    q.includes('认领')
+  ) {
+    runTool('inspect_pending_approvals');
+  }
+
+  if (q.includes('项目') || q.includes('归档') || q.includes('售前') || /PRJ-|PRE-/i.test(message)) {
+    const kw = extractKeywordForEntity(message, 'project');
+    if (kw) runTool('inspect_project', { keyword: kw });
+  }
+
+  if (q.includes('入组') || q.includes('借用') || q.includes('core') || /\b\d{5,8}\b/.test(message)) {
+    const kw = extractKeywordForEntity(message, 'engineer');
+    if (kw) runTool('inspect_engineer', { keyword: kw });
+  }
+
+  if (
+    (q.includes('主计划') || q.includes('紧张') || q.includes('缺口') || q.includes('甘特')) &&
+    ['admin', 'dispatcher', 'pm', 'hr'].includes(user.role)
+  ) {
+    runTool('inspect_master_plan_bottleneck');
+  }
+
+  if (
+    (q.includes('健康') || q.includes('备份') || q.includes('数据库') || q.includes('系统状态')) &&
+    user.role === 'admin'
+  ) {
+    runTool('inspect_system_health');
+  }
+
+  // 2. 必查源码知识与本角色手册
+  const know = runTool('search_system_knowledge', { query: message });
+
+  // 3. 拼装清晰、结构化、可直接操作的诊断回复
+  const sections: string[] = [];
+  sections.push(`> 当前处于 **本地系统智能诊断模式**（管理员在「RBAC 与系统配置 → AI 大模型配置」启用 API Key 后可切换为大模型自然对话模式）。\n`);
+
+  for (const res of executed) {
+    if (res.toolName === 'inspect_my_work_status' && res.data?.weeklyQuota) {
+      const wq = res.data.weeklyQuota;
+      const disps = (res.data.dispatches || []) as any[];
+      const blockedDisps = disps.filter((d) => !d.canReport);
+      const pendings = (res.data.pendingOrRejectedTimesheets || []) as any[];
+      sections.push(`### 一、您的实时工时与派工诊断（${wq.weekCode}）`);
+      sections.push(
+        `- **周可报上限**：\`${wq.maxReportableHours}h\` ｜ **周推荐项目额度**：\`${wq.recommendedProjectQuota}h\`（已报 \`${wq.reportedProjectHours}h\`，剩余 \`${wq.remainingProjectQuota}h\`）`
+      );
+      sections.push(
+        `- **非项目预留免审额度**：\`${wq.nonProjectReservedHours}h\`（已占 \`${wq.nonProjectReportedHours}h\`，剩余 \`${wq.nonProjectRemainingQuota}h\`）`
+      );
+      sections.push(`- **本周派工单**：共 ${disps.length} 笔（可报工 ${disps.length - blockedDisps.length} 笔${blockedDisps.length > 0 ? `，**${blockedDisps.length} 笔受阻**` : ''}）`);
+      for (const bd of blockedDisps.slice(0, 3)) {
+        sections.push(`  - ⚠️ \`${bd.dispatchCode}\`（${bd.projectName} · ${bd.stageName}）状态：**${bd.dispatchStatus}**，项目状态：**${bd.projectStatus}**`);
+      }
+      if (pendings.length > 0) {
+        sections.push(`- **待审 / 驳回工时**：近期有 ${pendings.length} 条记录：`);
+        for (const pt of pendings.slice(0, 3)) {
+          sections.push(
+            `  - ${pt.work_date} ${pt.project_name || pt.work_category} ${pt.hours}h → **${pt.status}**（${pt.approval_trigger_reason || pt.review_comment || '等待审核'}）`
+          );
+        }
+      }
+      sections.push('');
+    } else if (res.toolName === 'inspect_project' && res.data?.projects?.length) {
+      const p = res.data.projects[0];
+      sections.push(`### 实时项目诊断：${p.name}（\`${p.projectCode}\`）`);
+      sections.push(
+        `- **状态**：\`${p.status}\` ｜ **当前阶段**：\`${p.currentStage}\` ｜ **D3 交付日**：\`${p.planD3Date}\` ｜ **PM**：${p.pmName || '未指定'}`
+      );
+      const blk = p.archiveBlockers;
+      if (blk?.pendingTimesheetsCount > 0) {
+        sections.push(`- ⚠️ **存在 ${blk.pendingTimesheetsCount} 条待审报工**（当前状态禁止直接归档，需 PM 先处理）：`);
+        for (const ts of blk.pendingTimesheets.slice(0, 5)) {
+          sections.push(`  - ${ts.engineer_name}（${ts.work_date}，${ts.hours}h）：${ts.approval_trigger_reason || '待审'}`);
+        }
+      } else {
+        sections.push(`- ✅ 名下暂无待审报工阻塞。`);
+      }
+      sections.push('');
+    } else if (res.toolName === 'inspect_engineer' && res.data?.engineers?.length) {
+      const e = res.data.engineers[0];
+      sections.push(`### 实时工程师诊断：${e.name}（\`${e.engineerCode}\`）`);
+      sections.push(
+        `- **岗位/职级**：${e.jobRole} · ${e.expLevel} ｜ **资源类型**：\`${e.resourceType}\`（归属：${e.homeBusiness}） ｜ **实时状态**：${e.attendanceStatus} · **${e.liveOccupancy}**`
+      );
+      sections.push(
+        `- **${e.currentWeek.weekCode} 负荷**：已派工 \`${e.currentWeek.dispatchedHours}h\` / 推荐上限 \`${e.currentWeek.recommendedQuota}h\`（剩余可派 \`${e.currentWeek.remainingDispatchCapacity}h\`）`
+      );
+      if (e.activeOrPendingCoreBorrows?.length > 0) {
+        sections.push(`- **Core 借用单**：${e.activeOrPendingCoreBorrows.map((b: any) => `${b.target_project}(${b.status})`).join('、')}`);
+      } else if (e.resourceType === 'CORE') {
+        sections.push(`- 💡 **提示**：该员工为 Core 核心资源，若需进入非「${e.homeBusiness}」项目，须先发起并批准 Core 跨业务借用申请。`);
+      }
+      sections.push('');
+    } else if (res.toolName === 'inspect_pending_approvals') {
+      const d = res.data || {};
+      if (user.role === 'hr') {
+        sections.push(`### ${d.monthCode} 考勤锁月与月结阻塞检查`);
+        sections.push(`- 本月已导入考勤快照：**${d.snapshotCount}** 人（已锁定 **${d.lockedSnapshotCount}** 人），未确认月结：**${d.unconfirmedSettlementCount}** 人。`);
+        if (d.blockingPendingTimesheets?.length > 0) {
+          sections.push(`- ⚠️ 以下在册人员仍有 **待审报工** 阻塞锁月：${d.blockingPendingTimesheets.map((x: any) => `${x.engineer_name}(${x.pending_cnt}条)`).join('、')}`);
+        }
+        sections.push('');
+      } else if (user.role === 'pm') {
+        sections.push(`### PM 名下实时待办汇总`);
+        sections.push(
+          `- 待审项目报工：**${(d.pendingTimesheets || []).length}** 条 ｜ 待审开放池认领：**${(d.pendingClaims || []).length}** 条 ｜ 待批周末加班：**${(d.pendingWeekendOvertime || []).length}** 条`
+        );
+        sections.push('');
+      } else if (user.role === 'dispatcher' || user.role === 'admin') {
+        sections.push(`### 全局待协调与待批汇总`);
+        sections.push(
+          `- 待批 Core 借用：**${(d.pendingBorrows || []).length}** 笔 ｜ 超派工待协调：**${(d.overDispatches || []).length}** 笔 ｜ 待审非项目报工：**${(d.pendingNonProjectTimesheets || []).length}** 笔`
+        );
+        sections.push('');
+      }
+    } else if (res.toolName === 'inspect_master_plan_bottleneck' && res.data?.kpis) {
+      sections.push(`### 人力资源主计划（${res.data.startWeek} 起未来 6 周）`);
+      if (res.data.tenseWeeks?.length > 0) {
+        sections.push(`- 发现 **${res.data.tenseWeeks.length}** 个紧张/缺口周次：`);
+        for (const tw of res.data.tenseWeeks.slice(0, 4)) {
+          sections.push(`  - \`${tw.periodKey}\`：需求 \`${tw.demandHours}h\` vs 供给 \`${tw.supplyHours}h\`（缺口 \`${tw.gapHours}h\`，缺口率 \`${tw.gapRatePct}%\`）`);
+        }
+      } else {
+        sections.push(`- ✅ 未来 6 周供需总体平稳，暂无明显超载缺口。`);
+      }
+      sections.push('');
+    } else if (res.toolName === 'inspect_system_health' && res.data?.dbIntegrity) {
+      sections.push(`### 系统运行健康状态`);
+      sections.push(
+        `- SQLite 完整性：\`${res.data.dbIntegrity}\` ｜ 在职工程师：**${res.data.activeEngineersCount}** ｜ 进行中项目：**${res.data.ongoingProjectsCount}**`
+      );
+      sections.push(
+        `- 定时热备策略：${res.data.backupConfig}${res.data.latestBackup ? `（最新：\`${res.data.latestBackup.filename}\` @ ${res.data.latestBackup.createdAt}）` : ''}`
+      );
+      sections.push('');
+    }
+  }
+
+  const rules = know.data?.matchedCoreRules || [];
+  const manualHits = know.data?.matchedManualSections || [];
+  const guardErrors = know.data?.matchedBackendGuards || [];
+
+  if (rules.length > 0) {
+    sections.push(`### 系统核心规则参考`);
+    for (const r of rules) {
+      sections.push(`- **${r.topic}**：${r.detail}`);
+    }
+    sections.push('');
+  }
+
+  if (guardErrors.length > 0) {
+    sections.push(`### 相关系统拦截提示说明`);
+    for (const g of guardErrors.slice(0, 4)) {
+      sections.push(`- \`HTTP ${g.status}\`：${g.message}`);
+    }
+    sections.push('');
+  }
+
+  if (manualHits.length > 0) {
+    sections.push(`### 操作手册相关章节摘要`);
+    for (const m of manualHits.slice(0, 2)) {
+      sections.push(`**《${m.title} · ${m.section}》**`);
+      sections.push(m.excerpt.replace(/\n{3,}/g, '\n\n'));
+      sections.push('');
+    }
+  }
+
+  const allCitations: ManualCitation[] = [];
+  const seenCit = new Set<string>();
+  for (const res of executed) {
+    for (const c of res.citations) {
+      if (!seenCit.has(c.id)) {
+        seenCit.add(c.id);
+        allCitations.push(c);
+      }
+    }
+  }
+
+  return {
+    fullText: sections.join('\n').trim(),
+    toolsUsed: executed.map((e) => e.toolName),
+    citations: allCitations.slice(0, 4),
+  };
+}
+
+export async function runAiAssistantStream(params: {
+  user: AuthPayload;
+  message: string;
+  currentTab: string;
+  history: { role: 'user' | 'assistant'; content: string }[];
+  sessionId: number;
+  onEvent: (ev: AiStreamEvent) => void;
+}): Promise<{
+  fullText: string;
+  sourceMode: 'llm' | 'local_fallback';
+  modelName: string;
+  toolsUsed: string[];
+  citations: ManualCitation[];
+  suggestedNavs: SuggestedNav[];
+}> {
+  const { user, message, currentTab, history, sessionId, onEvent } = params;
+  const cfg = getAiLlmConfig();
+  const toolsUsedSet = new Set<string>();
+  const citationsMap = new Map<string, ManualCitation>();
+
+  if (isLlmReady(cfg)) {
+    const baseUrl = String(cfg.api_base_url || 'https://api.deepseek.com/v1').replace(/\/+$/, '');
+    const modelName = String(cfg.model_name || 'deepseek-chat').trim();
+    const timeoutMs = Math.min(60000, Math.max(3000, Number(cfg.timeout_ms || 15000)));
+    const tools = getToolsForRole(user.role);
+
+    const messages: any[] = [
+      { role: 'system', content: buildSystemPrompt(user, currentTab) },
+      ...history.slice(-12).map((h) => ({ role: h.role, content: h.content })),
+      { role: 'user', content: message },
+    ];
+
+    try {
+      let finalAnswer = '';
+      for (let round = 0; round < 4; round++) {
+        const resp = await fetch(`${baseUrl}/chat/completions`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${String(cfg.api_key).trim()}`,
+          },
+          body: JSON.stringify({
+            model: modelName,
+            temperature: 0.2,
+            max_tokens: 1200,
+            messages,
+            tools,
+            tool_choice: round < 3 ? 'auto' : 'none',
+          }),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (!resp.ok) {
+          throw new Error(`HTTP ${resp.status}`);
+        }
+        const json = (await resp.json()) as any;
+        const choice = json?.choices?.[0]?.message;
+        if (!choice) throw new Error('模型未返回有效回复');
+
+        const toolCalls = Array.isArray(choice.tool_calls) ? choice.tool_calls : [];
+        if (toolCalls.length === 0) {
+          finalAnswer = String(choice.content || '').trim();
+          break;
+        }
+
+        messages.push({
+          role: 'assistant',
+          content: choice.content || '',
+          tool_calls: toolCalls,
+        });
+
+        for (const tc of toolCalls) {
+          const fnName = String(tc?.function?.name || '');
+          let parsedArgs: Record<string, any> = {};
+          try {
+            parsedArgs = tc?.function?.arguments ? JSON.parse(tc.function.arguments) : {};
+          } catch {
+            parsedArgs = {};
+          }
+          const result = executeAiTool(fnName, parsedArgs, user);
+          toolsUsedSet.add(fnName);
+          onEvent({ type: 'tool', name: fnName, label: result.summaryLabel });
+          for (const c of result.citations) {
+            if (!citationsMap.has(c.id)) citationsMap.set(c.id, c);
+          }
+          messages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            content: JSON.stringify(result.data),
+          });
+        }
+      }
+
+      if (!finalAnswer) {
+        // 若最后一轮仍未给正文，再做一次无 tool 的总结调用
+        const finalResp = await fetch(`${baseUrl}/chat/completions`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${String(cfg.api_key).trim()}`,
+          },
+          body: JSON.stringify({
+            model: modelName,
+            temperature: 0.2,
+            max_tokens: 1200,
+            messages,
+          }),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (!finalResp.ok) throw new Error(`HTTP ${finalResp.status}`);
+        const finalJson = (await finalResp.json()) as any;
+        finalAnswer = String(finalJson?.choices?.[0]?.message?.content || '').trim();
+      }
+
+      if (finalAnswer) {
+        // 平滑按词块推送 SSE delta
+        const chunkSize = 24;
+        for (let i = 0; i < finalAnswer.length; i += chunkSize) {
+          onEvent({ type: 'delta', text: finalAnswer.slice(i, i + chunkSize) });
+        }
+        const toolsUsed = Array.from(toolsUsedSet);
+        const citations = Array.from(citationsMap.values()).slice(0, 4);
+        const suggestedNavs = suggestNavigationTabs(user.role, message, toolsUsed);
+        onEvent({
+          type: 'done',
+          sessionId,
+          sourceMode: 'llm',
+          modelName,
+          toolsUsed,
+          citations,
+          suggestedNavs,
+          fullText: finalAnswer,
+        });
+        return {
+          fullText: finalAnswer,
+          sourceMode: 'llm',
+          modelName,
+          toolsUsed,
+          citations,
+          suggestedNavs,
+        };
+      }
+    } catch (err: any) {
+      console.warn('[AI Assistant] LLM 调用失败，自动降级为本地智能诊断:', err?.message || err);
+    }
+  }
+
+  // 未启用/未配置 Key/异常时自动无缝降级为本地智能诊断
+  const localRes = runLocalFallbackEngine(user, message, onEvent);
+  const chunkSize = 48;
+  for (let i = 0; i < localRes.fullText.length; i += chunkSize) {
+    onEvent({ type: 'delta', text: localRes.fullText.slice(i, i + chunkSize) });
+  }
+  const suggestedNavs = suggestNavigationTabs(user.role, message, localRes.toolsUsed);
+  onEvent({
+    type: 'done',
+    sessionId,
+    sourceMode: 'local_fallback',
+    modelName: '本地系统智能诊断',
+    toolsUsed: localRes.toolsUsed,
+    citations: localRes.citations,
+    suggestedNavs,
+    fullText: localRes.fullText,
+  });
+  return {
+    fullText: localRes.fullText,
+    sourceMode: 'local_fallback',
+    modelName: '本地系统智能诊断',
+    toolsUsed: localRes.toolsUsed,
+    citations: localRes.citations,
+    suggestedNavs,
+  };
+}

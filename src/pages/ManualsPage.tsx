@@ -11,6 +11,7 @@ import {
   ChevronRight,
   Clock,
   AlertCircle,
+  Sparkles,
 } from 'lucide-react';
 import { apiFetch, downloadBinaryFile, type CurrentUser } from '../api';
 import { MarkdownViewer } from '../components/MarkdownViewer';
@@ -42,6 +43,8 @@ interface TocItem {
 
 interface ManualsPageProps {
   user: CurrentUser;
+  initialManualId?: string;
+  onOpenAiAssistant?: () => void;
 }
 
 function formatBytes(bytes: number): string {
@@ -50,7 +53,11 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1024).toFixed(1)} KB`;
 }
 
-export const ManualsPage: React.FC<ManualsPageProps> = ({ user }) => {
+export const ManualsPage: React.FC<ManualsPageProps> = ({
+  user,
+  initialManualId,
+  onOpenAiAssistant,
+}) => {
   const [manuals, setManuals] = useState<ManualMeta[]>([]);
   const [version, setVersion] = useState('v2.6.3');
   const [syncedAt, setSyncedAt] = useState('');
@@ -68,6 +75,15 @@ export const ManualsPage: React.FC<ManualsPageProps> = ({ user }) => {
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const contentTopRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (initialManualId && manuals.some((m) => m.id === initialManualId || m.mdFile.replace(/\.md$/, '') === initialManualId)) {
+      const matched = manuals.find(
+        (m) => m.id === initialManualId || m.mdFile.replace(/\.md$/, '') === initialManualId
+      );
+      if (matched) setSelectedId(matched.id);
+    }
+  }, [initialManualId, manuals]);
 
   // 搜索防抖
   useEffect(() => {
@@ -239,6 +255,16 @@ export const ManualsPage: React.FC<ManualsPageProps> = ({ user }) => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onOpenAiAssistant && (
+              <button
+                type="button"
+                onClick={onOpenAiAssistant}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white text-xs font-medium cursor-pointer shadow-xs"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>问 AI 助手</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setMobileTocOpen((v) => !v)}

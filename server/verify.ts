@@ -11036,7 +11036,85 @@ async function run() {
 
     console.log('✅ Test 50 (内置「帮助与手册」RBAC 隔离、全文搜索、Word/ZIP 导出与同步清单) 验证通过');
 
-    console.log('✅ 全部 50 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
+    // 51. [v2.6.3] Agentic AI 智能助手（源码知识自提取、7大工具RBAC与零财务脱敏、多轮持久化与管理员洞察）
+    console.log('51. [v2.6.3] 测试内置 Agentic AI 智能助手（源码知识、RBAC 诊断、零财务脱敏、会话隔离与管理洞察）...');
+    const skPath51 = path.join(docsDir50, 'system-knowledge.json');
+    assert.ok(fs.existsSync(skPath51), '51a: docs/system-knowledge.json 应存在');
+    const sk51 = JSON.parse(fs.readFileSync(skPath51, 'utf8'));
+    assert.ok(Array.isArray(sk51.menus) && sk51.menus.length >= 11, '51a: 应自动提取全站 11 个菜单');
+    assert.ok(Array.isArray(sk51.errorCatalog) && sk51.errorCatalog.length >= 20, '51a: 应提取后端业务拦截报错目录');
+
+    const bootEng51 = await req('/api/ai-assistant/bootstrap?tab=timesheets', {}, engToken);
+    assert.equal(bootEng51.status, 200);
+    assert.ok(Array.isArray(bootEng51.data.quickPrompts) && bootEng51.data.quickPrompts.length >= 3);
+
+    async function readSseChat(token: string, bodyObj: Record<string, any>) {
+      const resp = await fetch(`${baseUrl}/api/ai-assistant/chat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(bodyObj),
+      });
+      assert.equal(resp.status, 200);
+      const raw = await resp.text();
+      const events = raw
+        .split('\n\n')
+        .map((blk) => blk.split('\n').find((l) => l.startsWith('data: ')))
+        .filter(Boolean)
+        .map((line) => JSON.parse(line!.slice(6)));
+      const doneEv = events.find((e) => e.type === 'done');
+      assert.ok(doneEv, `SSE 应包含 done 事件，实际收到: ${JSON.stringify(events)}`);
+      return doneEv;
+    }
+
+    // 51b: 工程师提问触发个人派工额度诊断，且不含管理员/技术手册引用或单价敏感词
+    const engChat51 = await readSseChat(engToken, {
+      message: '我本周还剩多少可报工时，为什么报不了工？',
+      currentTab: 'timesheets',
+    });
+    assert.ok(engChat51.sessionId > 0, '51b: 应返回持久化 sessionId');
+    assert.ok(engChat51.toolsUsed.includes('inspect_my_work_status'), '51b: 应触发本人工作状态诊断工具');
+    assert.ok(
+      !engChat51.citations.some((c: any) => c.id === 'admin' || c.id === 'tech' || c.id === 'standards'),
+      '51b: 工程师引用绝不可包含管理/技术/口径表'
+    );
+    assert.ok(!engChat51.fullText.includes('¥') && !engChat51.fullText.includes('standard_rate'), '51b: 不应泄露单价或金额');
+
+    // 51c: 同一会话多轮追问 + 跨用户读取会话拦截
+    const engChat51Follow = await readSseChat(engToken, {
+      sessionId: engChat51.sessionId,
+      message: '非项目工时呢？',
+      currentTab: 'timesheets',
+    });
+    assert.equal(engChat51Follow.sessionId, engChat51.sessionId, '51c: 追问应复用同一会话 ID');
+
+    const engSessMsgs = await req(`/api/ai-assistant/sessions/${engChat51.sessionId}/messages`, {}, engToken);
+    assert.equal(engSessMsgs.status, 200);
+    assert.equal(engSessMsgs.data.messages.length, 4, '51c: 两轮问答应持久化 4 条消息');
+    assert.equal(
+      (await req(`/api/ai-assistant/sessions/${engChat51.sessionId}/messages`, {}, pmToken)).status,
+      403,
+      '51c: 他人不可读取别人的 AI 对话历史'
+    );
+
+    // 51d: 管理员可调用 inspect_system_health 并查看全员提问洞察（非管理员返回 403）
+    const adminChat51 = await readSseChat(adminToken, {
+      message: '帮我检查当前系统健康状态与数据库热备',
+      currentTab: 'admin',
+    });
+    assert.ok(adminChat51.toolsUsed.includes('inspect_system_health'), '51d: 管理员应触发系统健康检查工具');
+
+    assert.equal((await req('/api/ai-assistant/admin/logs', {}, engToken)).status, 403);
+    assert.equal((await req('/api/ai-assistant/admin/logs', {}, pmToken)).status, 403);
+    const adminLogs51 = await req('/api/ai-assistant/admin/logs', {}, adminToken);
+    assert.equal(adminLogs51.status, 200);
+    assert.ok(adminLogs51.data.total >= 3, '51d: 管理员应可检索全员 AI 提问记录');
+
+    console.log('✅ Test 51 (Agentic AI 智能助手：源码知识、RBAC 诊断、零财务脱敏、会话隔离与管理洞察) 验证通过');
+
+    console.log('✅ 全部 51 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
   } finally {
     server.close();
     try {

@@ -1,25 +1,25 @@
 {
   "version": "v2.6.3",
-  "syncedAt": "2026-12-21 15:54:37",
+  "syncedAt": "2026-12-21 16:23:39",
   "count": 13,
   "items": [
     {
       "id": "overview",
       "mdFile": "00-总览与通用入门手册.md",
       "docxFile": "00-总览与通用入门手册.docx",
-      "mdSha256": "ef05ea78b2bdab16e5507b47aaac8c778dbd8739c4ef8088c444de15a8244560",
-      "mdBytes": 11117,
-      "docxBytes": 43705,
-      "updatedAt": "2026-12-21 15:54"
+      "mdSha256": "ff8334db1c1ea0bb2e30d7bd79235388aac81897e2ecce9b6cc8814506e65c47",
+      "mdBytes": 11337,
+      "docxBytes": 43840,
+      "updatedAt": "2026-12-21 16:23"
     },
     {
       "id": "engineer",
       "mdFile": "01-工程师操作手册.md",
       "docxFile": "01-工程师操作手册.docx",
-      "mdSha256": "fa05c73cc6ebfb0207d456d1071438cb0989f829ced94718288a193d364e885e",
-      "mdBytes": 14084,
-      "docxBytes": 45749,
-      "updatedAt": "2026-12-21 15:51"
+      "mdSha256": "1fbf28e5badaa5b493953a4ddc2c857d5c2ec07d713b362266f9b38f35db0a14",
+      "mdBytes": 14337,
+      "docxBytes": 45904,
+      "updatedAt": "2026-12-21 16:23"
     },
     {
       "id": "pm",
@@ -52,10 +52,10 @@
       "id": "admin",
       "mdFile": "05-系统管理员操作手册.md",
       "docxFile": "05-系统管理员操作手册.docx",
-      "mdSha256": "b9fee9dfa2eb44f314d017597ad9fb66521a2a8ea55a4196ead19934fa7f27c8",
-      "mdBytes": 16351,
-      "docxBytes": 47246,
-      "updatedAt": "2026-12-21 15:51"
+      "mdSha256": "36ffa695a88739614bcfc6b1512aa80ff2f302ccec9afc55a6566e3cf8e136ac",
+      "mdBytes": 16658,
+      "docxBytes": 47453,
+      "updatedAt": "2026-12-21 16:23"
     },
     {
       "id": "standards",
@@ -106,19 +106,19 @@
       "id": "tech",
       "mdFile": "11-项目技术说明手册.md",
       "docxFile": "11-项目技术说明手册.docx",
-      "mdSha256": "a5eadea0bef706f08cef9573364ce1c286e2e68fd04c015268131fcf56670c91",
-      "mdBytes": 28952,
-      "docxBytes": 58153,
-      "updatedAt": "2026-12-21 15:52"
+      "mdSha256": "12f8aa2ec4e79166bae7212e902bf7154dd2c6f5f850fd81e75c693f3e55c24f",
+      "mdBytes": 29101,
+      "docxBytes": 58255,
+      "updatedAt": "2026-12-21 16:23"
     },
     {
       "id": "changelog",
       "mdFile": "CHANGELOG.md",
       "docxFile": "CHANGELOG.docx",
-      "mdSha256": "9cb2804279f73884da941b0985fcac917316e0aec07fb97a95270d6cd6c42e1e",
-      "mdBytes": 8448,
-      "docxBytes": 41748,
-      "updatedAt": "2026-12-21 15:52"
+      "mdSha256": "a142d3e06864c8eea3e754e6cbfaf246a90f1a927bdeca68062d2e0a56fba2d3",
+      "mdBytes": 9331,
+      "docxBytes": 42312,
+      "updatedAt": "2026-12-21 16:23"
     }
   ]
 }

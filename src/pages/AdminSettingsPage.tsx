@@ -26,6 +26,19 @@ export const AdminSettingsPage: React.FC = () => {
     timeoutMs: 15000,
   });
   const [aiSaving, setAiSaving] = useState(false);
+  const [aiTesting, setAiTesting] = useState(false);
+  const [aiTestResult, setAiTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [aiLogs, setAiLogs] = useState<any[]>([]);
+  const [aiLogsTotal, setAiLogsTotal] = useState(0);
+  const [aiLogsStats, setAiLogsStats] = useState<{ totalQuestions: number; uniqueUsers: number }>({
+    totalQuestions: 0,
+    uniqueUsers: 0,
+  });
+  const [aiLogRole, setAiLogRole] = useState('');
+  const [aiLogMode, setAiLogMode] = useState('');
+  const [aiLogKw, setAiLogKw] = useState('');
+  const [aiLogPage, setAiLogPage] = useState(0);
+  const [aiLogsLoading, setAiLogsLoading] = useState(false);
   const [backups, setBackups] = useState<any[]>([]);
   const [backupConfig, setBackupConfig] = useState<any>(null);
   const [creatingBackup, setCreatingBackup] = useState(false);
@@ -2298,109 +2311,299 @@ export const AdminSettingsPage: React.FC = () => {
       )}
 
       {tab === 'ai-llm' && (
-        <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4 text-xs max-w-2xl">
-          <div>
-            <h3 className="text-sm font-semibold text-slate-900">
-              主计划 AI 平衡建议 · 大模型解释配置（可选）
-            </h3>
-            <p className="text-slate-500 mt-0.5">
-              未启用或外部接口超时时，主计划「AI 平衡建议」自动使用内置中文规则引擎生成解释，不依赖外部网络，完全不影响计算与建议。
-            </p>
-          </div>
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              setAiSaving(true);
-              setMsg('');
-              try {
-                await apiFetch('/api/ai-llm/config', {
-                  method: 'PUT',
-                  body: JSON.stringify({
-                    enabled: aiForm.enabled,
-                    apiBaseUrl: aiForm.apiBaseUrl,
-                    apiKey: aiForm.apiKey,
-                    modelName: aiForm.modelName,
-                    timeoutMs: aiForm.timeoutMs,
-                  }),
-                });
-                const refreshed = await apiFetch('/api/ai-llm/config');
-                if (refreshed?.config) {
-                  setAiForm((prev) => ({
-                    ...prev,
-                    enabled: Boolean(refreshed.config.enabled),
-                    hasApiKey: Boolean(refreshed.config.hasApiKey),
-                    apiKeyMasked: refreshed.config.apiKeyMasked || '',
-                    apiKey: '',
-                  }));
+        <div className="space-y-5">
+          <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4 text-xs max-w-2xl">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">
+                AI 大模型配置（同时驱动「全员 AI 智能助手」与「主计划 AI 平衡建议」）
+              </h3>
+              <p className="text-slate-500 mt-0.5">
+                启用并填写兼容 OpenAI 格式的大模型密钥后，全站右下角「AI 助手」与主计划解释均自动升级为大模型智能问答；未启用或超时时自动无缝降级为「本地系统智能诊断 + 内置规则引擎」。
+              </p>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setAiSaving(true);
+                setMsg('');
+                try {
+                  await apiFetch('/api/ai-llm/config', {
+                    method: 'PUT',
+                    body: JSON.stringify({
+                      enabled: aiForm.enabled,
+                      apiBaseUrl: aiForm.apiBaseUrl,
+                      apiKey: aiForm.apiKey,
+                      modelName: aiForm.modelName,
+                      timeoutMs: aiForm.timeoutMs,
+                    }),
+                  });
+                  const refreshed = await apiFetch('/api/ai-llm/config');
+                  if (refreshed?.config) {
+                    setAiForm((prev) => ({
+                      ...prev,
+                      enabled: Boolean(refreshed.config.enabled),
+                      hasApiKey: Boolean(refreshed.config.hasApiKey),
+                      apiKeyMasked: refreshed.config.apiKeyMasked || '',
+                      apiKey: '',
+                    }));
+                  }
+                  setMsg('AI 大模型配置已保存');
+                } catch (err: any) {
+                  setMsg(err?.message || '保存 AI 配置失败');
+                } finally {
+                  setAiSaving(false);
                 }
-                setMsg('AI 大模型配置已保存');
-              } catch (err: any) {
-                setMsg(err?.message || '保存 AI 配置失败');
-              } finally {
-                setAiSaving(false);
-              }
-            }}
-            className="space-y-3"
-          >
-            <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-800">
-              <input
-                type="checkbox"
-                checked={aiForm.enabled}
-                onChange={(e) => setAiForm({ ...aiForm, enabled: e.target.checked })}
-              />
-              <span>启用 OpenAI 兼容大模型增强解释</span>
-            </label>
-            <div>
-              <label className="block text-slate-700 font-medium mb-1">API Base URL（OpenAI 兼容格式）</label>
-              <input
-                value={aiForm.apiBaseUrl}
-                onChange={(e) => setAiForm({ ...aiForm, apiBaseUrl: e.target.value })}
-                placeholder="如 https://api.deepseek.com/v1"
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
-              />
-            </div>
-            <div>
-              <label className="block text-slate-700 font-medium mb-1">
-                API Key {aiForm.hasApiKey && <span className="text-emerald-700 font-normal">（已配置：{aiForm.apiKeyMasked}）</span>}
-              </label>
-              <input
-                type="password"
-                value={aiForm.apiKey}
-                onChange={(e) => setAiForm({ ...aiForm, apiKey: e.target.value })}
-                placeholder={aiForm.hasApiKey ? '留空保持当前密钥不变' : '请输入 API Key'}
-                className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
-              />
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-slate-700 font-medium mb-1">模型名称</label>
+              }}
+              className="space-y-3"
+            >
+              <label className="flex items-center gap-2 cursor-pointer font-medium text-slate-800">
                 <input
-                  value={aiForm.modelName}
-                  onChange={(e) => setAiForm({ ...aiForm, modelName: e.target.value })}
-                  placeholder="deepseek-chat / gpt-4o-mini / qwen-plus"
+                  type="checkbox"
+                  checked={aiForm.enabled}
+                  onChange={(e) => setAiForm({ ...aiForm, enabled: e.target.checked })}
+                />
+                <span>启用 OpenAI 兼容大模型（主计划解释 + 全员 AI 对话助手）</span>
+              </label>
+              <div>
+                <label className="block text-slate-700 font-medium mb-1">API Base URL（OpenAI 兼容格式）</label>
+                <input
+                  value={aiForm.apiBaseUrl}
+                  onChange={(e) => setAiForm({ ...aiForm, apiBaseUrl: e.target.value })}
+                  placeholder="如 https://api.deepseek.com/v1"
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
                 />
               </div>
               <div>
-                <label className="block text-slate-700 font-medium mb-1">请求超时 (ms)</label>
+                <label className="block text-slate-700 font-medium mb-1">
+                  API Key {aiForm.hasApiKey && <span className="text-emerald-700 font-normal">（已配置：{aiForm.apiKeyMasked}）</span>}
+                </label>
                 <input
-                  type="number"
-                  min={3000}
-                  max={30000}
-                  value={aiForm.timeoutMs}
-                  onChange={(e) => setAiForm({ ...aiForm, timeoutMs: Number(e.target.value || 15000) })}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg tabular-nums"
+                  type="password"
+                  value={aiForm.apiKey}
+                  onChange={(e) => setAiForm({ ...aiForm, apiKey: e.target.value })}
+                  placeholder={aiForm.hasApiKey ? '留空保持当前密钥不变' : '请输入 API Key'}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
                 />
               </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-slate-700 font-medium mb-1">模型名称</label>
+                  <input
+                    value={aiForm.modelName}
+                    onChange={(e) => setAiForm({ ...aiForm, modelName: e.target.value })}
+                    placeholder="deepseek-chat / gpt-4o-mini / qwen-plus"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-700 font-medium mb-1">请求超时 (ms)</label>
+                  <input
+                    type="number"
+                    min={3000}
+                    max={60000}
+                    value={aiForm.timeoutMs}
+                    onChange={(e) => setAiForm({ ...aiForm, timeoutMs: Number(e.target.value || 15000) })}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg tabular-nums"
+                  />
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="submit"
+                  disabled={aiSaving}
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-medium rounded-lg cursor-pointer"
+                >
+                  {aiSaving ? '正在保存...' : '保存 AI 配置'}
+                </button>
+                <button
+                  type="button"
+                  disabled={aiTesting}
+                  onClick={async () => {
+                    setAiTesting(true);
+                    setAiTestResult(null);
+                    try {
+                      const res = await apiFetch<{ ok: boolean; latencyMs: number; model: string; replyPreview: string }>(
+                        '/api/ai-llm/test',
+                        {
+                          method: 'POST',
+                          body: JSON.stringify({
+                            apiBaseUrl: aiForm.apiBaseUrl,
+                            apiKey: aiForm.apiKey,
+                            modelName: aiForm.modelName,
+                            timeoutMs: aiForm.timeoutMs,
+                          }),
+                        }
+                      );
+                      setAiTestResult({
+                        ok: true,
+                        text: `连通正常（模型 ${res.model} · 耗时 ${res.latencyMs}ms · 返回：${res.replyPreview}）`,
+                      });
+                    } catch (err: any) {
+                      setAiTestResult({ ok: false, text: err?.message || '连接测试失败' });
+                    } finally {
+                      setAiTesting(false);
+                    }
+                  }}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-800 font-medium rounded-lg cursor-pointer"
+                >
+                  {aiTesting ? '测试中...' : '测试连通性'}
+                </button>
+              </div>
+              {aiTestResult && (
+                <div
+                  className={`p-2.5 rounded-lg border text-xs ${
+                    aiTestResult.ok
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-rose-50 border-rose-200 text-rose-700'
+                  }`}
+                >
+                  {aiTestResult.text}
+                </div>
+              )}
+            </form>
+          </div>
+
+          {/* 全员 AI 提问记录与热点洞察 */}
+          <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">全员 AI 提问记录与热点洞察</h3>
+                <p className="text-slate-500 mt-0.5">
+                  累计提问 <strong>{aiLogsStats.totalQuestions}</strong> 次 · 涉及用户 <strong>{aiLogsStats.uniqueUsers}</strong> 人，可协助管理员发现新人高频卡点与完善培训手册。
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={aiLogsLoading}
+                onClick={async () => {
+                  setAiLogsLoading(true);
+                  try {
+                    const qs = new URLSearchParams({
+                      limit: '20',
+                      offset: String(aiLogPage * 20),
+                      ...(aiLogRole ? { role: aiLogRole } : {}),
+                      ...(aiLogMode ? { sourceMode: aiLogMode } : {}),
+                      ...(aiLogKw.trim() ? { keyword: aiLogKw.trim() } : {}),
+                    });
+                    const res = await apiFetch<{ total: number; stats: any; logs: any[] }>(
+                      `/api/ai-assistant/admin/logs?${qs.toString()}`
+                    );
+                    setAiLogs(res.logs || []);
+                    setAiLogsTotal(Number(res.total || 0));
+                    if (res.stats) setAiLogsStats(res.stats);
+                  } catch (err: any) {
+                    setMsg(err?.message || '查询 AI 对话日志失败');
+                  } finally {
+                    setAiLogsLoading(false);
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-medium cursor-pointer"
+              >
+                {aiLogsLoading ? '加载中...' : '刷新 / 查询提问记录'}
+              </button>
             </div>
-            <button
-              type="submit"
-              disabled={aiSaving}
-              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-medium rounded-lg cursor-pointer"
-            >
-              {aiSaving ? '正在保存...' : '保存 AI 配置'}
-            </button>
-          </form>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={aiLogRole}
+                onChange={(e) => {
+                  setAiLogRole(e.target.value);
+                  setAiLogPage(0);
+                }}
+                className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="">全部角色</option>
+                {Object.entries(ROLE_LABELS).map(([k, v]) => (
+                  <option key={k} value={k}>{v}</option>
+                ))}
+              </select>
+              <select
+                value={aiLogMode}
+                onChange={(e) => {
+                  setAiLogMode(e.target.value);
+                  setAiLogPage(0);
+                }}
+                className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="">全部模式</option>
+                <option value="llm">外部大模型</option>
+                <option value="local_fallback">本地智能诊断</option>
+              </select>
+              <input
+                value={aiLogKw}
+                onChange={(e) => {
+                  setAiLogKw(e.target.value);
+                  setAiLogPage(0);
+                }}
+                placeholder="搜索提问内容或姓名/工号..."
+                className="px-3 py-1.5 border border-slate-300 rounded-lg flex-1 min-w-[200px]"
+              />
+            </div>
+
+            {aiLogs.length === 0 ? (
+              <div className="py-8 text-center text-slate-400 border border-dashed border-slate-200 rounded-lg">
+                点击右上角「刷新 / 查询提问记录」查看员工提问与诊断详情
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {aiLogs.map((item) => (
+                  <div key={item.id} className="p-3 rounded-xl border border-slate-200 bg-slate-50/60 space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold text-slate-800">{item.displayName}</span>
+                        <span className="font-mono text-slate-400">({item.username})</span>
+                        <span className="px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                          {ROLE_LABELS[item.role as UserRole] || item.role}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.2 rounded ${
+                            item.sourceMode === 'llm'
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-amber-50 text-amber-700 border border-amber-200'
+                          }`}
+                        >
+                          {item.sourceMode === 'llm' ? '大模型' : '本地诊断'}
+                        </span>
+                        {Array.isArray(item.toolsUsed) && item.toolsUsed.length > 0 && (
+                          <span className="text-slate-400">工具：{item.toolsUsed.join(', ')}</span>
+                        )}
+                      </div>
+                      <span>{item.createdAt}</span>
+                    </div>
+                    <div className="font-medium text-slate-900">问：{item.question}</div>
+                    {item.answer && (
+                      <div className="text-slate-600 line-clamp-3 whitespace-pre-wrap">
+                        答：{item.answer}
+                      </div>
+                    )}
+                  </div>
+                ))}
+                {aiLogsTotal > 20 && (
+                  <div className="flex items-center justify-between pt-2">
+                    <span className="text-slate-500">共 {aiLogsTotal} 条</span>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={aiLogPage === 0}
+                        onClick={() => setAiLogPage((p) => Math.max(0, p - 1))}
+                        className="px-2.5 py-1 border border-slate-300 rounded-lg disabled:opacity-40 cursor-pointer"
+                      >
+                        上一页
+                      </button>
+                      <button
+                        type="button"
+                        disabled={(aiLogPage + 1) * 20 >= aiLogsTotal}
+                        onClick={() => setAiLogPage((p) => p + 1)}
+                        className="px-2.5 py-1 border border-slate-300 rounded-lg disabled:opacity-40 cursor-pointer"
+                      >
+                        下一页
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       )}
 

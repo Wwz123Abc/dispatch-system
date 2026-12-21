@@ -1008,6 +1008,34 @@ export function initSchema(targetDb: DatabaseSync = db): void {
       is_active INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
     );
+
+    -- 29. 全员 AI 智能助手会话与消息留痕
+    CREATE TABLE IF NOT EXISTS ai_chat_sessions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      username TEXT NOT NULL,
+      display_name TEXT NOT NULL,
+      role TEXT NOT NULL,
+      title TEXT NOT NULL DEFAULT '新对话',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_sessions_user_time ON ai_chat_sessions(user_id, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS ai_chat_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id INTEGER NOT NULL REFERENCES ai_chat_sessions(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL,
+      role_sender TEXT NOT NULL CHECK(role_sender IN ('user', 'assistant')),
+      content TEXT NOT NULL,
+      page_tab TEXT NOT NULL DEFAULT '',
+      source_mode TEXT NOT NULL DEFAULT 'local_fallback',
+      tools_used_json TEXT NOT NULL DEFAULT '[]',
+      citations_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_messages_session ON ai_chat_messages(session_id, id ASC);
+    CREATE INDEX IF NOT EXISTS idx_ai_messages_created ON ai_chat_messages(created_at DESC);
   `);
   targetDb.prepare(`INSERT OR IGNORE INTO wecom_config (id) VALUES (1)`).run();
 

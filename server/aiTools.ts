@@ -1,0 +1,959 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { db } from './db.js';
+import type { AuthPayload } from './auth.js';
+import { getEngineerWeeklyQuotaSummary } from './helpers.js';
+import { buildMasterResourcePlan } from './masterPlan.js';
+import { listBackupSnapshots } from './backup.js';
+import { getCurrentMonthCode, getCurrentWeekCode, type UserRole } from '../src/shared/domain.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DOCS_DIR = path.resolve(__dirname, '..', 'docs');
+
+export interface ManualCitation {
+  id: string;
+  title: string;
+  section?: string;
+}
+
+export interface ToolExecutionResult {
+  toolName: string;
+  summaryLabel: string;
+  data: any;
+  citations: ManualCitation[];
+}
+
+export interface OpenAiToolSchema {
+  type: 'function';
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, any>;
+  };
+}
+
+const ALL_TOOL_SCHEMAS: (OpenAiToolSchema & { roles: UserRole[] })[] = [
+  {
+    type: 'function',
+    roles: ['admin', 'dispatcher', 'pm', 'hr', 'engineer'],
+    function: {
+      name: 'inspect_my_work_status',
+      description:
+        '查询当前登录账号本人的工作状态：本周可报上限、周推荐项目额度、非项目预留额度余量、本周派工单及是否超派工待协调、近期被驳回或待审报工及触发原因、当前在组项目。',
+      parameters: {
+        type: 'object',
+        properties: {
+          weekCode: { type: 'string', description: '可选 ISO 周次，如 2026-W52，留空默认本周' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    roles: ['admin', 'dispatcher', 'pm', 'hr', 'engineer'],
+    function: {
+      name: 'inspect_project',
+      description:
+        '按项目名称或项目编号查询实时项目状态、当前阶段、D3交付日期、负责PM、各阶段排期起止与计划/已报工时，以及阻塞归档的待审报工、未归还Core借用单（不含任何财务成本金额）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          keyword: { type: 'string', description: '项目名称或编号关键字（如 PRE-2026 或某项目名）' },
+        },
+        required: ['keyword'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    roles: ['admin', 'dispatcher', 'pm', 'hr', 'engineer'],
+    function: {
+      name: 'inspect_engineer',
+      description:
+        '按姓名或工号查询工程师实时状态：主岗位、职级、资源类型(CORE及归属业务线/FLOAT)、出勤与实时占用状态(待派中/项目占用中)、企微绑定状态、本周派工负荷、当前在组项目及Core借用审批单（工程师仅限查本人；不含单价与盈亏）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          keyword: { type: 'string', description: '工程师姓名或工号' },
+        },
+        required: ['keyword'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    roles: ['admin', 'dispatcher', 'pm', 'hr', 'engineer'],
+    function: {
+      name: 'inspect_pending_approvals',
+      description:
+        '查询当前角色职责范围内的实时待办与阻塞项：待审报工、待批周末加班、超派工待协调、Core跨业务借用待批、开放池认领待审、本月考勤快照锁月阻塞情况。',
+      parameters: {
+        type: 'object',
+        properties: {},
+      },
+    },
+  },
+  {
+    type: 'function',
+    roles: ['admin', 'dispatcher', 'pm', 'hr'],
+    function: {
+      name: 'inspect_master_plan_bottleneck',
+      description:
+        '查询人力资源主计划未来 6 周的供需平衡、紧张周次(>15%缺口)、主要瓶颈岗位、是否需要周末加班以及草稿/调整单数量。',
+      parameters: {
+        type: 'object',
+        properties: {
+          startWeek: { type: 'string', description: '可选起始周次，留空默认当前周' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    roles: ['admin', 'dispatcher', 'pm', 'hr', 'engineer'],
+    function: {
+      name: 'search_system_knowledge',
+      description:
+        '检索系统核心业务规则、菜单权限、源码真实报错拦截原因以及当前登录角色可见的操作手册原文。',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: '问题关键词或系统报错提示词' },
+        },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    roles: ['admin'],
+    function: {
+      name: 'inspect_system_health',
+      description:
+        '（仅系统管理员可用）查询系统运行健康状态、数据库完整性、企微与大模型启用状态、最新数据库热备及手册清单同步版本。',
+      parameters: {
+        type: 'object',
+        properties: {},
+      },
+    },
+  },
+];
+
+export function getToolsForRole(role: UserRole): OpenAiToolSchema[] {
+  return ALL_TOOL_SCHEMAS.filter((t) => t.roles.includes(role)).map(({ type, function: fn }) => ({
+    type,
+    function: fn,
+  }));
+}
+
+function loadCatalogForRole(role: UserRole): {
+  id: string;
+  title: string;
+  mdFile: string;
+  category: string;
+  summary: string;
+}[] {
+  const catalogPath = path.join(DOCS_DIR, 'manuals-catalog.json');
+  if (!fs.existsSync(catalogPath)) return [];
+  const all = JSON.parse(fs.readFileSync(catalogPath, 'utf8')) as {
+    id: string;
+    title: string;
+    mdFile: string;
+    category: string;
+    summary: string;
+    roles: UserRole[];
+    order: number;
+  }[];
+  return all.filter((x) => x.roles.includes(role)).sort((a, b) => a.order - b.order);
+}
+
+const SYNONYM_GROUPS: string[][] = [
+  ['报工', '工时', '填报', '报不了', '不能报', '超派工', '待审', '驳回', '免审', '直通'],
+  ['请假', '额度', '加班', '周六', '周日', '可用上限', '非项目', '预留'],
+  ['归档', '结项', '验收', '暂停', '终止', '重启'],
+  ['入组', '成员', '借用', 'core', '跨业务', '认领', '开放池'],
+  ['标签', '模板', '导入', 'csv', 'excel', '工号', '职级', '单价'],
+  ['企微', '企业微信', '扫码', '免登', '部门树', '通讯录'],
+  ['钉钉', '考勤', '锁月', '快照', '月结', '结算', '绩效'],
+  ['主计划', '甘特', '拖拽', 'ai平衡', '紧张周', '硬缺口', '草稿', '调整单'],
+  ['备份', '热备', '恢复', '弱密码', '改密码', '密码', '限流'],
+];
+
+function buildQueryTerms(query: string): string[] {
+  const clean = query.trim().toLowerCase();
+  const baseTerms = new Set<string>();
+  const tokens = clean.split(/[\s,，。？！?!、:：;；()（）/]+/).filter((t) => t.length >= 2);
+  for (const t of tokens) {
+    baseTerms.add(t);
+    // 中文二元组切分提升长句召回率
+    if (/[\u4e00-\u9fa5]{3,}/.test(t)) {
+      for (let i = 0; i <= t.length - 2; i++) {
+        baseTerms.add(t.slice(i, i + 2));
+      }
+    }
+  }
+  for (const grp of SYNONYM_GROUPS) {
+    if (grp.some((w) => clean.includes(w))) {
+      for (const w of grp) baseTerms.add(w);
+    }
+  }
+  if (baseTerms.size === 0 && clean) baseTerms.add(clean);
+  return Array.from(baseTerms).slice(0, 24);
+}
+
+export function searchKnowledgeForRole(role: UserRole, query: string) {
+  const terms = buildQueryTerms(query);
+  const visibleCatalog = loadCatalogForRole(role);
+
+  interface SectionHit {
+    manualId: string;
+    title: string;
+    section: string;
+    score: number;
+    excerpt: string;
+  }
+  const sectionHits: SectionHit[] = [];
+
+  for (const item of visibleCatalog) {
+    const mdPath = path.join(DOCS_DIR, item.mdFile);
+    if (!fs.existsSync(mdPath)) continue;
+    const raw = fs.readFileSync(mdPath, 'utf8');
+    const lines = raw.split(/\r?\n/);
+
+    let currentSec = '概览';
+    let buffer: string[] = [];
+    const flush = () => {
+      const text = buffer.join('\n').trim();
+      if (!text) return;
+      const hay = `${item.title}\n${currentSec}\n${text}`.toLowerCase();
+      let score = 0;
+      for (const term of terms) {
+        if (hay.includes(term)) {
+          score += term.length >= 3 ? 3 : 1.5;
+          if (currentSec.toLowerCase().includes(term)) score += 2;
+        }
+      }
+      if (score > 0) {
+        sectionHits.push({
+          manualId: item.id,
+          title: item.title,
+          section: currentSec,
+          score,
+          excerpt: text.slice(0, 700),
+        });
+      }
+    };
+
+    for (const line of lines) {
+      const h = line.trim().match(/^#{2,3}\s+(.+)$/);
+      if (h) {
+        flush();
+        currentSec = h[1].replace(/[`*]/g, '').trim();
+        buffer = [];
+      } else {
+        buffer.push(line);
+      }
+    }
+    flush();
+  }
+
+  sectionHits.sort((a, b) => b.score - a.score);
+  const topSections = sectionHits.slice(0, 4);
+
+  // 同时检索源码提取的 system-knowledge.json（规则 + 真实拦截错误目录）
+  const knowledgePath = path.join(DOCS_DIR, 'system-knowledge.json');
+  let matchedRules: { topic: string; detail: string }[] = [];
+  let matchedErrors: { module: string; status: number; message: string }[] = [];
+  let menusSummary: { key: string; label: string }[] = [];
+
+  if (fs.existsSync(knowledgePath)) {
+    try {
+      const k = JSON.parse(fs.readFileSync(knowledgePath, 'utf8'));
+      menusSummary = (k.menus || [])
+        .filter((m: any) => Array.isArray(m.roles) && m.roles.includes(role))
+        .map((m: any) => ({ key: m.key, label: m.label }));
+
+      matchedRules = (k.coreRules || [])
+        .map((r: any) => {
+          const hay = `${r.topic} ${r.detail}`.toLowerCase();
+          const sc = terms.reduce((acc, t) => (hay.includes(t) ? acc + 1 : acc), 0);
+          return { r, sc };
+        })
+        .filter((x: any) => x.sc > 0)
+        .sort((a: any, b: any) => b.sc - a.sc)
+        .slice(0, 3)
+        .map((x: any) => x.r);
+
+      matchedErrors = (k.errorCatalog || [])
+        .map((e: any) => {
+          const hay = String(e.message || '').toLowerCase();
+          const sc = terms.reduce((acc, t) => (hay.includes(t) ? acc + 1 : acc), 0);
+          return { e, sc };
+        })
+        .filter((x: any) => x.sc > 0)
+        .sort((a: any, b: any) => b.sc - a.sc)
+        .slice(0, 6)
+        .map((x: any) => x.e);
+    } catch {
+      // ignore parse failure
+    }
+  }
+
+  const citations: ManualCitation[] = [];
+  const seenCit = new Set<string>();
+  for (const hit of topSections) {
+    if (!seenCit.has(hit.manualId)) {
+      seenCit.add(hit.manualId);
+      citations.push({ id: hit.manualId, title: hit.title, section: hit.section });
+    }
+  }
+
+  return {
+    citations,
+    data: {
+      visibleMenusForCurrentRole: menusSummary,
+      matchedCoreRules: matchedRules,
+      matchedBackendGuards: matchedErrors,
+      matchedManualSections: topSections,
+    },
+  };
+}
+
+export function executeAiTool(
+  toolName: string,
+  args: Record<string, any>,
+  user: AuthPayload
+): ToolExecutionResult {
+  const role = user.role;
+  const weekCode = String(args?.weekCode || '').trim() || getCurrentWeekCode();
+  const monthCode = getCurrentMonthCode();
+
+  if (toolName === 'inspect_my_work_status') {
+    if (!user.engineerId) {
+      const pendingOverview = executeAiTool('inspect_pending_approvals', {}, user);
+      return {
+        toolName,
+        summaryLabel: '已核查当前账号状态与待办',
+        citations: [{ id: 'overview', title: '00-总览与通用入门手册' }],
+        data: {
+          note: '当前账号未绑定工程师档案（属于管理/职能角色账号）。',
+          role,
+          ...pendingOverview.data,
+        },
+      };
+    }
+
+    const eng = db
+      .prepare(
+        `SELECT id, engineer_code, name, job_role, exp_level, resource_type, home_business, status, is_active
+         FROM engineers WHERE id = ?`
+      )
+      .get(user.engineerId) as Record<string, any> | undefined;
+
+    if (!eng) {
+      return {
+        toolName,
+        summaryLabel: '未找到关联工程师档案',
+        citations: [],
+        data: { error: '关联的工程师档案不存在' },
+      };
+    }
+
+    const quota = getEngineerWeeklyQuotaSummary(eng.id, weekCode);
+    const dispatches = db
+      .prepare(
+        `SELECT d.dispatch_code, p.project_code, p.name as project_name, p.status as project_status,
+                d.stage_name, d.dispatch_hours, d.dispatch_status, d.plan_start_date, d.due_date,
+                COALESCE((
+                  SELECT SUM(t.hours) FROM timesheets t
+                  WHERE t.dispatch_id = d.id AND t.work_category = '项目有效工时' AND t.status != '驳回'
+                ), 0) as used_hours
+         FROM dispatches d
+         JOIN projects p ON p.id = d.project_id
+         WHERE d.engineer_id = ? AND UPPER(TRIM(d.week_code)) = ? AND d.dispatch_status != '已撤销'
+         ORDER BY d.id DESC`
+      )
+      .all(eng.id, quota.weekCode) as Record<string, any>[];
+
+    const recentIssues = db
+      .prepare(
+        `SELECT t.timesheet_code, t.work_date, t.work_category, t.hours, t.status, t.approval_trigger_reason, t.reject_reason as review_comment,
+                p.name as project_name
+         FROM timesheets t
+         LEFT JOIN projects p ON p.id = t.project_id
+         WHERE t.engineer_id = ? AND t.status IN ('待审', '驳回')
+         ORDER BY t.id DESC LIMIT 8`
+      )
+      .all(eng.id) as Record<string, any>[];
+
+    const activeProjects = db
+      .prepare(
+        `SELECT p.project_code, p.name, p.status, p.current_stage, p.plan_d3_date, pm.member_role
+         FROM project_members pm
+         JOIN projects p ON p.id = pm.project_id
+         WHERE pm.engineer_id = ? AND pm.member_status = '在组' AND p.status NOT IN ('已终止', '归档')`
+      )
+      .all(eng.id) as Record<string, any>[];
+
+    const snap = db
+      .prepare(
+        `SELECT is_settled, available_cost_hours FROM attendance_snapshots
+         WHERE engineer_id = ? AND month_code = ? AND is_latest = 1`
+      )
+      .get(eng.id, monthCode) as { is_settled: number; available_cost_hours: number } | undefined;
+
+    return {
+      toolName,
+      summaryLabel: `已查询本人 ${quota.weekCode} 额度与派工状态`,
+      citations: [{ id: 'engineer', title: '01-工程师操作手册', section: '工时报工与审核' }],
+      data: {
+        engineer: {
+          name: eng.name,
+          code: eng.engineer_code,
+          jobRole: eng.job_role,
+          expLevel: eng.exp_level,
+          resourceType: eng.resource_type,
+          homeBusiness: eng.home_business,
+          attendanceStatus: eng.status,
+          isActive: Number(eng.is_active) === 1,
+        },
+        weeklyQuota: {
+          weekCode: quota.weekCode,
+          maxReportableHours: quota.maxReportableHours,
+          recommendedProjectQuota: quota.recommendedQuota,
+          dispatchedHours: quota.dispatchedHours,
+          reportedProjectHours: quota.reportedHours,
+          remainingProjectQuota: quota.remainingReportQuota,
+          nonProjectReservedHours: quota.nonProjectReservedHours,
+          nonProjectReportedHours: quota.nonProjectReportedHours,
+          nonProjectRemainingQuota: quota.nonProjectRemainingQuota,
+          leaveHours: quota.leaveHours,
+          satOvertime: `${quota.satOvertimeHours}h (${quota.satOvertimeStatus})`,
+          sunOvertime: `${quota.sunOvertimeHours}h (${quota.sunOvertimeStatus})`,
+        },
+        dispatches: dispatches.map((d) => ({
+          dispatchCode: d.dispatch_code,
+          projectName: d.project_name,
+          projectStatus: d.project_status,
+          stageName: d.stage_name,
+          dispatchHours: d.dispatch_hours,
+          usedHours: d.used_hours,
+          remainingHours: Math.max(0, Number(d.dispatch_hours) - Number(d.used_hours)),
+          dispatchStatus: d.dispatch_status,
+          canReport:
+            d.dispatch_status === '已派工' &&
+            d.project_status !== '归档' &&
+            d.project_status !== '已终止',
+          period: `${d.plan_start_date} ~ ${d.due_date}`,
+        })),
+        activeProjects,
+        pendingOrRejectedTimesheets: recentIssues,
+        currentMonthAttendance: {
+          monthCode,
+          hasSnapshot: Boolean(snap),
+          isLocked: Boolean(snap?.is_settled),
+        },
+      },
+    };
+  }
+
+  if (toolName === 'inspect_project') {
+    const kw = String(args?.keyword || '').trim();
+    if (!kw) {
+      return {
+        toolName,
+        summaryLabel: '未提供项目关键字',
+        citations: [],
+        data: { error: '请提供项目名称或编号关键字' },
+      };
+    }
+    const like = `%${kw}%`;
+    let projects = db
+      .prepare(
+        `SELECT id, project_code, name, customer_business, project_category, is_presales, status,
+                current_stage, plan_start_date, plan_d3_date, pm_user_id, pm_name, is_open_pool
+         FROM projects
+         WHERE project_code LIKE ? OR name LIKE ?
+         ORDER BY id DESC LIMIT 5`
+      )
+      .all(like, like) as Record<string, any>[];
+
+    // 严格 RBAC 过滤
+    if (role === 'engineer') {
+      const engId = user.engineerId || -1;
+      const memberProjIds = new Set(
+        (
+          db
+            .prepare(`SELECT project_id FROM project_members WHERE engineer_id = ?`)
+            .all(engId) as { project_id: number }[]
+        ).map((x) => x.project_id)
+      );
+      projects = projects.filter((p) => memberProjIds.has(p.id) || Number(p.is_open_pool) === 1);
+    } else if (role === 'pm') {
+      projects = projects.filter((p) => Number(p.pm_user_id) === user.userId);
+    }
+
+    if (projects.length === 0) {
+      return {
+        toolName,
+        summaryLabel: `未找到权限内匹配「${kw}」的项目`,
+        citations: [{ id: 'overview', title: '00-总览与通用入门手册' }],
+        data: {
+          found: 0,
+          note: '未找到符合关键字且在当前账号权限范围内的项目（若为他人项目，PM 与工程师账号不可跨权查阅）。',
+        },
+      };
+    }
+
+    const details = projects.slice(0, 3).map((p) => {
+      const isEngNonMember =
+        role === 'engineer' &&
+        !db
+          .prepare(
+            `SELECT 1 FROM project_members WHERE project_id = ? AND engineer_id = ? AND member_status = '在组'`
+          )
+          .get(p.id, user.engineerId || -1);
+
+      const pendingTs = isEngNonMember
+        ? []
+        : (db
+            .prepare(
+              `SELECT t.timesheet_code, e.name as engineer_name, t.work_date, t.hours, t.approval_trigger_reason
+               FROM timesheets t
+               JOIN engineers e ON e.id = t.engineer_id
+               WHERE t.project_id = ? AND t.status = '待审'
+               ORDER BY t.work_date DESC LIMIT 10`
+            )
+            .all(p.id) as Record<string, any>[]);
+
+      const pendingClaims = isEngNonMember
+        ? 0
+        : (
+            db
+              .prepare(`SELECT COUNT(*) as c FROM project_claims WHERE project_id = ? AND status = '待确认'`)
+              .get(p.id) as { c: number }
+          ).c;
+
+      const activeBorrows = isEngNonMember
+        ? 0
+        : (
+            db
+              .prepare(
+                `SELECT COUNT(*) as c FROM borrow_requests WHERE to_project_id = ? AND status IN ('待批', '通过')`
+              )
+              .get(p.id) as { c: number }
+          ).c;
+
+      const stages = db
+        .prepare(
+          `SELECT stage_order, stage_name, stage_status, planned_hours, plan_start_date, plan_end_date
+           FROM project_stages WHERE project_id = ? ORDER BY stage_order ASC`
+        )
+        .all(p.id) as Record<string, any>[];
+
+      const members = isEngNonMember
+        ? []
+        : (db
+            .prepare(
+              `SELECT e.name, e.engineer_code, pm.member_role, pm.assigned_job_role, pm.member_status
+               FROM project_members pm
+               JOIN engineers e ON e.id = pm.engineer_id
+               WHERE pm.project_id = ? AND pm.member_status = '在组'`
+            )
+            .all(p.id) as Record<string, any>[]);
+
+      return {
+        projectCode: p.project_code,
+        name: p.name,
+        isPresales: Number(p.is_presales) === 1,
+        businessLine: p.customer_business,
+        status: p.status,
+        currentStage: p.current_stage,
+        planStartDate: p.plan_start_date,
+        planD3Date: p.plan_d3_date,
+        pmName: p.pm_name,
+        isOpenPool: Number(p.is_open_pool) === 1,
+        archiveBlockers: {
+          pendingTimesheetsCount: pendingTs.length,
+          pendingTimesheets: pendingTs,
+          pendingClaimsCount: pendingClaims,
+          activeOrPendingBorrowsCount: activeBorrows,
+        },
+        stages,
+        activeMembersCount: isEngNonMember ? '未入组脱敏' : members.length,
+        activeMembers: members,
+      };
+    });
+
+    return {
+      toolName,
+      summaryLabel: `已实时查验项目「${details[0].name}」状态与阻塞项`,
+      citations: [{ id: 'standards', title: '06-系统标准口径与核心逻辑表' }].filter((c) =>
+        role === 'engineer' ? false : true
+      ),
+      data: { found: details.length, projects: details },
+    };
+  }
+
+  if (toolName === 'inspect_engineer') {
+    const kw = String(args?.keyword || '').trim();
+    if (role === 'engineer') {
+      return executeAiTool('inspect_my_work_status', {}, user);
+    }
+    if (!kw) {
+      return {
+        toolName,
+        summaryLabel: '未提供姓名或工号',
+        citations: [],
+        data: { error: '请提供工程师姓名或工号' },
+      };
+    }
+    const like = `%${kw}%`;
+    const rows = db
+      .prepare(
+        `SELECT e.id, e.engineer_code, e.name, e.job_role, e.exp_level, e.resource_type, e.home_business,
+                e.status, e.is_active, e.skill_tags, e.department,
+                u.wecom_userid
+         FROM engineers e
+         LEFT JOIN users u ON u.engineer_id = e.id
+         WHERE e.name LIKE ? OR e.engineer_code LIKE ?
+         ORDER BY e.is_active DESC, e.id DESC LIMIT 3`
+      )
+      .all(like, like) as Record<string, any>[];
+
+    if (rows.length === 0) {
+      return {
+        toolName,
+        summaryLabel: `未找到匹配「${kw}」的工程师`,
+        citations: [{ id: 'hr-import', title: '12-HR录入与导入工程师操作手册' }].filter(() =>
+          ['admin', 'hr', 'dispatcher'].includes(role)
+        ),
+        data: { found: 0 },
+      };
+    }
+
+    const currWeek = getCurrentWeekCode();
+    const engineers = rows.map((e) => {
+      const quota = getEngineerWeeklyQuotaSummary(e.id, currWeek);
+      const activeProjects = db
+        .prepare(
+          `SELECT p.project_code, p.name, p.status, pm.member_role
+           FROM project_members pm
+           JOIN projects p ON p.id = pm.project_id
+           WHERE pm.engineer_id = ? AND pm.member_status = '在组' AND p.status NOT IN ('已终止', '归档')`
+        )
+        .all(e.id) as Record<string, any>[];
+      const borrows = db
+        .prepare(
+          `SELECT br.approval_code as borrow_code, p.name as target_project, br.status, br.start_date, br.expected_return_date
+           FROM borrow_requests br
+           JOIN projects p ON p.id = br.to_project_id
+           WHERE br.engineer_id = ? AND br.status IN ('待批', '通过')
+           ORDER BY br.id DESC LIMIT 5`
+        )
+        .all(e.id) as Record<string, any>[];
+
+      const liveOccupancy =
+        Number(e.is_active) === 0
+          ? '已停用'
+          : activeProjects.length > 0 || quota.dispatchedHours > 0
+            ? '项目占用中'
+            : '待派中';
+
+      return {
+        engineerCode: e.engineer_code,
+        name: e.name,
+        jobRole: e.job_role,
+        expLevel: e.exp_level,
+        resourceType: e.resource_type,
+        homeBusiness: e.home_business || '无（浮动资源）',
+        attendanceStatus: e.status,
+        liveOccupancy,
+        isActive: Number(e.is_active) === 1,
+        wecomBound: Boolean(e.wecom_userid),
+        department: e.department || '未关联企微部门',
+        tags: (() => {
+          try {
+            return JSON.parse(e.skill_tags || '[]');
+          } catch {
+            return [];
+          }
+        })(),
+        currentWeek: {
+          weekCode: currWeek,
+          dispatchedHours: quota.dispatchedHours,
+          recommendedQuota: quota.recommendedQuota,
+          remainingDispatchCapacity: quota.dispatchRemainingCapacity,
+        },
+        activeProjects,
+        activeOrPendingCoreBorrows: borrows,
+      };
+    });
+
+    return {
+      toolName,
+      summaryLabel: `已查验工程师「${engineers[0].name}」状态与借用记录`,
+      citations: [],
+      data: { found: engineers.length, engineers },
+    };
+  }
+
+  if (toolName === 'inspect_pending_approvals') {
+    if (role === 'engineer') {
+      const engId = user.engineerId || -1;
+      const pendingTs = db
+        .prepare(
+          `SELECT t.timesheet_code, t.work_date, t.work_category, t.hours, t.approval_trigger_reason, p.name as project_name
+           FROM timesheets t LEFT JOIN projects p ON p.id = t.project_id
+           WHERE t.engineer_id = ? AND t.status = '待审' ORDER BY t.id DESC LIMIT 10`
+        )
+        .all(engId);
+      const rejectedTs = db
+        .prepare(
+          `SELECT t.timesheet_code, t.work_date, t.hours, t.reject_reason as review_comment, p.name as project_name
+           FROM timesheets t LEFT JOIN projects p ON p.id = t.project_id
+           WHERE t.engineer_id = ? AND t.status = '驳回' ORDER BY t.id DESC LIMIT 5`
+        )
+        .all(engId);
+      const overDisp = db
+        .prepare(
+          `SELECT d.dispatch_code, d.week_code, p.name as project_name, d.dispatch_hours
+           FROM dispatches d JOIN projects p ON p.id = d.project_id
+           WHERE d.engineer_id = ? AND d.dispatch_status = '超派工待协调' ORDER BY d.id DESC LIMIT 5`
+        )
+        .all(engId);
+      return {
+        toolName,
+        summaryLabel: '已核查本人待审、驳回与超派工提醒',
+        citations: [{ id: 'engineer', title: '01-工程师操作手册' }],
+        data: { pendingTimesheets: pendingTs, rejectedTimesheets: rejectedTs, overDispatches: overDisp },
+      };
+    }
+
+    if (role === 'pm') {
+      const pendingTs = db
+        .prepare(
+          `SELECT t.timesheet_code, e.name as engineer_name, p.name as project_name, t.work_date, t.hours, t.approval_trigger_reason
+           FROM timesheets t
+           JOIN projects p ON p.id = t.project_id
+           JOIN engineers e ON e.id = t.engineer_id
+           WHERE p.pm_user_id = ? AND t.status = '待审' AND t.work_category = '项目有效工时'
+           ORDER BY t.id DESC LIMIT 15`
+        )
+        .all(user.userId);
+      const pendingClaims = db
+        .prepare(
+          `SELECT pc.id as claim_id, e.name as engineer_name, p.name as project_name, pc.available_hours_per_week as weekly_hours
+           FROM project_claims pc
+           JOIN projects p ON p.id = pc.project_id
+           JOIN engineers e ON e.id = pc.engineer_id
+           WHERE p.pm_user_id = ? AND pc.status = '待确认'`
+        )
+        .all(user.userId);
+      const pendingOt = db
+        .prepare(
+          `SELECT q.week_code, e.name as engineer_name,
+                  CASE WHEN q.sat_overtime_status = '待批' THEN q.sat_overtime_hours ELSE 0 END as sat_h,
+                  CASE WHEN q.sun_overtime_status = '待批' THEN q.sun_overtime_hours ELSE 0 END as sun_h
+           FROM weekly_quotas q
+           JOIN engineers e ON e.id = q.engineer_id
+           LEFT JOIN projects sp ON sp.id = q.sat_project_id
+           LEFT JOIN projects sup ON sup.id = q.sun_project_id
+           WHERE (q.sat_overtime_status = '待批' AND sp.pm_user_id = ?)
+              OR (q.sun_overtime_status = '待批' AND sup.pm_user_id = ?)`
+        )
+        .all(user.userId, user.userId);
+      return {
+        toolName,
+        summaryLabel: '已核查 PM 名下项目待审报工、认领与加班',
+        citations: [{ id: 'pm', title: '02-PM操作手册' }],
+        data: { pendingTimesheets: pendingTs, pendingClaims, pendingWeekendOvertime: pendingOt },
+      };
+    }
+
+    if (role === 'hr') {
+      const snaps = db
+        .prepare(
+          `SELECT COUNT(*) as total,
+                  SUM(CASE WHEN is_settled = 1 THEN 1 ELSE 0 END) as locked_cnt
+           FROM attendance_snapshots WHERE month_code = ? AND is_latest = 1`
+        )
+        .get(monthCode) as { total: number; locked_cnt: number };
+      const blockingPending = db
+        .prepare(
+          `SELECT DISTINCT e.name as engineer_name, e.engineer_code, COUNT(t.id) as pending_cnt
+           FROM attendance_snapshots a
+           JOIN engineers e ON e.id = a.engineer_id
+           JOIN timesheets t ON t.engineer_id = a.engineer_id
+           WHERE a.month_code = ? AND a.is_latest = 1
+             AND substr(TRIM(t.work_date), 1, 7) = ? AND t.status = '待审'
+           GROUP BY e.id LIMIT 15`
+        )
+        .all(monthCode, monthCode);
+      const unconfirmedSettlement = (
+        db
+          .prepare(`SELECT COUNT(*) as c FROM monthly_settlements WHERE month_code = ? AND is_confirmed = 0`)
+          .get(monthCode) as { c: number }
+      ).c;
+      return {
+        toolName,
+        summaryLabel: `已核查 ${monthCode} 考勤锁月与月结阻塞情况`,
+        citations: [{ id: 'hr', title: '04-HR操作手册' }],
+        data: {
+          monthCode,
+          snapshotCount: snaps?.total || 0,
+          lockedSnapshotCount: snaps?.locked_cnt || 0,
+          blockingPendingTimesheets: blockingPending,
+          unconfirmedSettlementCount: unconfirmedSettlement,
+        },
+      };
+    }
+
+    // dispatcher / admin
+    const pendingBorrows = db
+      .prepare(
+        `SELECT br.approval_code as borrow_code, e.name as engineer_name, p.name as target_project, br.start_date, br.expected_return_date
+         FROM borrow_requests br
+         JOIN engineers e ON e.id = br.engineer_id
+         JOIN projects p ON p.id = br.to_project_id
+         WHERE br.status = '待批' ORDER BY br.id DESC LIMIT 10`
+      )
+      .all();
+    const overDispatches = db
+      .prepare(
+        `SELECT d.dispatch_code, d.week_code, e.name as engineer_name, p.name as project_name, d.dispatch_hours
+         FROM dispatches d
+         JOIN engineers e ON e.id = d.engineer_id
+         JOIN projects p ON p.id = d.project_id
+         WHERE d.dispatch_status = '超派工待协调' ORDER BY d.id DESC LIMIT 10`
+      )
+      .all();
+    const pendingNonProjTs = db
+      .prepare(
+        `SELECT t.timesheet_code, e.name as engineer_name, t.work_category, t.work_date, t.hours, t.approval_trigger_reason
+         FROM timesheets t
+         JOIN engineers e ON e.id = t.engineer_id
+         WHERE t.status = '待审' AND t.work_category != '项目有效工时'
+         ORDER BY t.id DESC LIMIT 10`
+      )
+      .all();
+
+    return {
+      toolName,
+      summaryLabel: '已核查全局待批 Core 借用、超派工协调与非项目待审',
+      citations: [{ id: role === 'admin' ? 'admin' : 'dispatcher', title: role === 'admin' ? '05-系统管理员操作手册' : '03-资源调度岗操作手册' }],
+      data: {
+        pendingBorrows,
+        overDispatches,
+        pendingNonProjectTimesheets: pendingNonProjTs,
+      },
+    };
+  }
+
+  if (toolName === 'inspect_master_plan_bottleneck') {
+    if (!['admin', 'dispatcher', 'pm', 'hr'].includes(role)) {
+      return {
+        toolName,
+        summaryLabel: '无权访问人力资源主计划',
+        citations: [],
+        data: { error: '权限不足：工程师角色无权查看公司级人力资源主计划' },
+      };
+    }
+    const sw = String(args?.startWeek || '').trim() || getCurrentWeekCode();
+    const plan = buildMasterResourcePlan({ granularity: 'week', startWeek: sw, horizon: 6 });
+    const kpis = (plan as any).kpis || {};
+    const timeline = Array.isArray((plan as any).timeline) ? (plan as any).timeline : [];
+    const tenseWeeks = timeline
+      .filter((w: any) => Number(w.gapHours || 0) > 0 || Number(w.gapRate || 0) > 0.15)
+      .slice(0, 6)
+      .map((w: any) => ({
+        periodKey: w.periodKey,
+        demandHours: w.demandHours,
+        supplyHours: w.supplyHours,
+        gapHours: w.gapHours,
+        gapRatePct: Number((Number(w.gapRate || 0) * 100).toFixed(1)),
+      }));
+    const scenarioCnt = (db.prepare(`SELECT COUNT(*) as c FROM master_plan_scenarios`).get() as { c: number }).c;
+    const adjCnt = (db.prepare(`SELECT COUNT(*) as c FROM master_plan_adjustments`).get() as { c: number }).c;
+
+    return {
+      toolName,
+      summaryLabel: `已实时测算 ${sw} 起未来 6 周主计划负荷`,
+      citations: [{ id: 'master-plan', title: '10-人力资源主计划与派工指引使用说明' }],
+      data: {
+        startWeek: sw,
+        kpis,
+        tenseWeeks,
+        savedScenariosCount: scenarioCnt,
+        appliedAdjustmentsCount: adjCnt,
+      },
+    };
+  }
+
+  if (toolName === 'search_system_knowledge') {
+    const q = String(args?.query || '').trim();
+    const hit = searchKnowledgeForRole(role, q);
+    return {
+      toolName,
+      summaryLabel: '已检索系统规则与当前角色操作手册',
+      citations: hit.citations,
+      data: hit.data,
+    };
+  }
+
+  if (toolName === 'inspect_system_health') {
+    if (role !== 'admin') {
+      return {
+        toolName,
+        summaryLabel: '权限不足',
+        citations: [],
+        data: { error: '仅系统管理员可查询系统运维与健康状态' },
+      };
+    }
+    const integrity = (db.prepare(`PRAGMA integrity_check`).get() as { integrity_check: string }).integrity_check;
+    const engCnt = (db.prepare(`SELECT COUNT(*) as c FROM engineers WHERE is_active = 1`).get() as { c: number }).c;
+    const projCnt = (db.prepare(`SELECT COUNT(*) as c FROM projects WHERE status = '进行中'`).get() as { c: number }).c;
+    const userCnt = (db.prepare(`SELECT COUNT(*) as c FROM users WHERE is_active = 1`).get() as { c: number }).c;
+    const wecomCfg = db.prepare(`SELECT enabled FROM wecom_config WHERE id = 1`).get() as { enabled: number } | undefined;
+    const aiCfg = db.prepare(`SELECT enabled, model_name, api_key FROM ai_llm_config WHERE id = 1`).get() as
+      | { enabled: number; model_name: string; api_key: string }
+      | undefined;
+    const backups = listBackupSnapshots();
+    const latestBk = backups.backups[0] || null;
+    const manifestPath = path.join(DOCS_DIR, 'manuals-manifest.json');
+    const manifest = fs.existsSync(manifestPath)
+      ? JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+      : null;
+
+    return {
+      toolName,
+      summaryLabel: '已检查系统健康、热备与配置状态',
+      citations: [
+        { id: 'admin', title: '05-系统管理员操作手册' },
+        { id: 'tech', title: '11-项目技术说明手册' },
+      ],
+      data: {
+        dbIntegrity: integrity,
+        activeEngineersCount: engCnt,
+        ongoingProjectsCount: projCnt,
+        activeUsersCount: userCnt,
+        wecomEnabled: Number(wecomCfg?.enabled || 0) === 1,
+        aiLlmEnabled: Number(aiCfg?.enabled || 0) === 1 && Boolean(aiCfg?.api_key),
+        aiModelName: aiCfg?.model_name || '',
+        backupConfig: backups.config.scheduleText,
+        latestBackup: latestBk
+          ? { filename: latestBk.filename, createdAt: latestBk.createdAt, sizeBytes: latestBk.sizeBytes }
+          : null,
+        docsManifest: manifest ? { version: manifest.version, count: manifest.count, syncedAt: manifest.syncedAt } : null,
+      },
+    };
+  }
+
+  return {
+    toolName,
+    summaryLabel: '未知工具',
+    citations: [],
+    data: { error: `不支持的工具: ${toolName}` },
+  };
+}

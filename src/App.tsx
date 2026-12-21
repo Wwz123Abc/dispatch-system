@@ -22,6 +22,7 @@ import {
 import { apiFetch, getToken, setToken, type CurrentUser } from './api';
 import { ROLE_LABELS, type UserRole } from './shared/domain';
 import { LoginPage } from './pages/LoginPage';
+import { AiAssistantWidget } from './components/AiAssistantWidget';
 
 const DashboardPage = lazy(() =>
   import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage }))
@@ -177,6 +178,8 @@ export default function App() {
   };
   const [showPwdModal, setShowPwdModal] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [targetManualId, setTargetManualId] = useState<string>('');
+  const [aiOpenTick, setAiOpenTick] = useState<number>(0);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
     () => localStorage.getItem('ers_sidebar_collapsed') === '1'
   );
@@ -609,10 +612,27 @@ export default function App() {
             {currentTab === 'settlement' && <SettlementPage user={user} />}
             {currentTab === 'reports' && <ReportsPage />}
             {currentTab === 'admin' && user.role === 'admin' && <AdminSettingsPage />}
-            {currentTab === 'manuals' && <ManualsPage user={user} />}
+            {currentTab === 'manuals' && (
+              <ManualsPage
+                user={user}
+                initialManualId={targetManualId}
+                onOpenAiAssistant={() => setAiOpenTick((t) => t + 1)}
+              />
+            )}
           </Suspense>
         </div>
       </main>
+
+      <AiAssistantWidget
+        user={user}
+        currentTab={currentTab}
+        onNavigateTab={(tab) => setActiveTab(tab)}
+        onOpenManual={(manualId) => {
+          setTargetManualId(manualId);
+          setActiveTab('manuals');
+        }}
+        externalOpenTick={aiOpenTick}
+      />
 
       {/* 移动端底部快捷导航栏 */}
       <nav

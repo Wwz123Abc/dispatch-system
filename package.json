@@ -14,7 +14,7 @@
     "init:prod": "tsx server/initProd.ts",
     "seed": "tsx server/seed.ts",
     "test:e2e": "tsx server/verify.ts",
-    "docs:sync": "python scripts/export_docs_to_docx.py",
+    "docs:sync": "tsx scripts/extract_system_knowledge.ts && python scripts/export_docs_to_docx.py",
     "docs:check": "python scripts/export_docs_to_docx.py --check"
   },
   "dependencies": {

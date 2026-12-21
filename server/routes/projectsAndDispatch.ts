@@ -6713,7 +6713,7 @@ projectsAndDispatchRouter.put(
       return;
     }
     const rawTimeout = timeoutMs !== undefined && timeoutMs !== '' ? Number(timeoutMs) : Number(existing?.timeout_ms || 15000);
-    const nextTimeout = Math.min(30000, Math.max(3000, rawTimeout));
+    const nextTimeout = Math.min(60000, Math.max(3000, rawTimeout));
     const nextKey =
       apiKey !== undefined && String(apiKey).trim() !== '' && !String(apiKey).includes('****')
         ? String(apiKey).trim()

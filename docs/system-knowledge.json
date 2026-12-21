@@ -1,0 +1,2482 @@
+{
+  "version": "v2.6.3",
+  "generatedAt": "2026-12-21 08:23:35",
+  "menus": [
+    {
+      "key": "dashboard",
+      "label": "工作台总览",
+      "roles": [
+        "admin",
+        "dispatcher",
+        "pm",
+        "hr",
+        "engineer"
+      ]
+    },
+    {
+      "key": "engineers",
+      "label": "资源档案与画像",
+      "roles": [
+        "admin",
+        "dispatcher",
+        "pm",
+        "hr",
+        "engineer"
+      ]
+    },
+    {
+      "key": "projects",
+      "label": "项目与项目组",
+      "roles": [
+        "admin",
+        "dispatcher",
+        "pm",
+        "hr",
+        "engineer"
+      ]
+    },
+    {
+      "key": "master-plan",
+      "label": "人力资源主计划",
+      "roles": [
+        "admin",
+        "dispatcher",
+        "pm",
+        "hr"
+      ]
+    },
+    {
+      "key": "dispatch",
+      "label": "周派工与借用审批",
+      "roles": [
+        "admin",
+        "dispatcher",
+        "pm"
+      ]
+    },
+    {
+      "key": "timesheets",
+      "label": "工时报工与审核",
+      "roles": [
+        "admin",
+        "dispatcher",
+        "pm",
+        "hr",
+        "engineer"
+      ]
+    },
+    {
+      "key": "maintenance",
+      "label": "维保与质量归档",
+      "roles": [
+        "admin",
+        "dispatcher",
+        "pm",
+        "hr",
+        "engineer"
+      ]
+    },
+    {
+      "key": "settlement",
+      "label": "考勤与月度结算",
+      "roles": [
+        "admin",
+        "hr",
+        "pm",
+        "engineer"
+      ]
+    },
+    {
+      "key": "reports",
+      "label": "四段差异与异常",
+      "roles": [
+        "admin",
+        "dispatcher",
+        "pm",
+        "hr"
+      ]
+    },
+    {
+      "key": "admin",
+      "label": "RBAC 与系统配置",
+      "roles": [
+        "admin"
+      ]
+    },
+    {
+      "key": "manuals",
+      "label": "帮助与手册",
+      "roles": [
+        "admin",
+        "dispatcher",
+        "pm",
+        "hr",
+        "engineer"
+      ]
+    }
+  ],
+  "enums": {
+    "roles": {
+      "admin": "系统管理员",
+      "dispatcher": "资源调度岗",
+      "pm": "PM",
+      "engineer": "工程师",
+      "hr": "HR"
+    },
+    "jobRoles": [
+      "项目工程师",
+      "系统工程师",
+      "机械",
+      "电气",
+      "维保调试",
+      "软件"
+    ],
+    "expLevels": [
+      "助理工程师",
+      "工程师",
+      "高级工程师",
+      "资深工程师"
+    ],
+    "engineerStatuses": [
+      "在岗",
+      "出差",
+      "待派中",
+      "项目占用中",
+      "休假"
+    ],
+    "projectCategories": [
+      "技术研发类",
+      "产品设计类"
+    ],
+    "workCategories": [
+      "项目有效工时",
+      "内部支持",
+      "培训",
+      "待派闲置"
+    ],
+    "defaultEngineerInitialPassword": "123456",
+    "levelUtilizationTargets": {
+      "助理工程师": 0.9,
+      "工程师": 0.8,
+      "高级工程师": 0.7,
+      "资深工程师": 0.6
+    }
+  },
+  "coreRules": [
+    {
+      "topic": "工时填报与免审直通条件",
+      "detail": "每日/每周报工工时必须为 1~24 正整数小时，单日累计不可超过 24h。项目有效工时必须关联状态为「已派工」的派工单，所属项目不可为「归档/已终止」，且报工日期所在自然周必须与派工单周次一致。同时满足「派工余量内 + 周项目额度内 + 单日累计<=8h + 非周末非勾选加班」时免审直通为「通过」，否则进入「待审」（项目类由所属项目 PM 审批，非项目超预留额度由调度/管理员审批）。"
+    },
+    {
+      "topic": "非项目工时与预留免审额度",
+      "detail": "「内部支持」「培训」「待派闲置」不占用项目周派工额度，但共用本周「非项目预留免审额度」（待审和已通过均占额度，驳回或撤回后释放，超额则整笔转资源调度岗或管理员审批）。"
+    },
+    {
+      "topic": "周可报工时上限与周推荐额度",
+      "detail": "周可报工时上限 = 周工作日工时(默认40h) - 请假工时 + 已批准周六加班 + 已批准周日加班；周推荐项目额度（周可派工上限）= 周可报工时上限 × 职级目标利用率（助理90% / 工程师80% / 高级70% / 资深60%）。"
+    },
+    {
+      "topic": "Core 跨业务借用红线",
+      "detail": "资源类型为 CORE（核心定向）的工程师进入非归属业务线的项目，必须先发起「Core 借用申请」并经调度岗或管理员批准，审批通过后系统自动将其加入项目组，未获批前禁止立项主责、入组、派工或报工。"
+    },
+    {
+      "topic": "项目归档与月末锁月前置校验",
+      "detail": "项目名下仍存在状态为「待审」的报工时，禁止将项目状态改为「归档」或推进至归档/结项阶段。当月在册考勤快照工程师仍存在「待审」报工时，HR 不可点击「锁定本月快照」，也不可确认该员工月度结算。"
+    },
+    {
+      "topic": "人力资源主计划五大硬约束",
+      "detail": "1. 项目总周期不可超过 D3 交付日期；2. 阶段严格串联不可重叠或颠倒；3. AI 自动平衡单阶段偏移上限为 ±14 天（人工拖拽不限）；4. 调整不可缩减阶段预算工时；5. 已开工或已有历史派工/报工的阶段起点受保护不可随意挪动。"
+    },
+    {
+      "topic": "账号密码与企微绑定规则",
+      "detail": "工程师工号强制必填且作为登录账号（初始密码默认 123456），系统按工号优先匹配企业微信通讯录并同步部门树。修改密码强制至少 8 位且同时包含字母与数字，不可使用常见弱口令或与账号相同；改密后旧会话立即失效。"
+    }
+  ],
+  "errorCatalog": [
+    {
+      "module": "aiAssistant",
+      "status": 400,
+      "message": "无效的会话 ID"
+    },
+    {
+      "module": "aiAssistant",
+      "status": 404,
+      "message": "会话不存在"
+    },
+    {
+      "module": "aiAssistant",
+      "status": 403,
+      "message": "权限不足：仅可查看本人对话记录"
+    },
+    {
+      "module": "aiAssistant",
+      "status": 429,
+      "message": "提问过于频繁，请 1 分钟后再试（每分钟上限 20 次）"
+    },
+    {
+      "module": "aiAssistant",
+      "status": 400,
+      "message": "请输入您的问题"
+    },
+    {
+      "module": "aiAssistant",
+      "status": 400,
+      "message": "单次提问内容不可超过 2000 字"
+    },
+    {
+      "module": "aiAssistant",
+      "status": 403,
+      "message": "权限不足：无权向他人会话追加消息"
+    },
+    {
+      "module": "aiAssistant",
+      "status": 400,
+      "message": "请先填写有效的 API Key 再测试连通性"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "请输入用户名和密码"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 429,
+      "message": "登录失败次数过多，请 <...> 秒后再试"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 401,
+      "message": "用户名或密码错误"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 403,
+      "message": "该账号已被停用，请联系系统管理员"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 401,
+      "message": "账号不存在或已停用"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "原密码和新密码均不能为空"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "原密码校验失败"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "用户名、姓名、角色为必填项"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "无效账号角色：<...>"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "初始密码长度不少于 6 位"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "工程师角色账号必须绑定对应的工程师档案"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 404,
+      "message": "所选工程师档案不存在"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "该工程师档案已绑定启用账号「<...>」，不可重复绑定"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "企业微信账号「<...>」已被账号「<...>」绑定"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 404,
+      "message": "账号不存在"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "操作被拒绝：必须保留至少 1 个启用状态的系统管理员账号"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "工程师角色必须绑定工程师档案"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "重置密码长度不少于 6 位"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "不可删除当前正在登录的管理员账号"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "该账号仍担任 <...> 个项目的负责 PM，请先在项目中移交 PM 或改用「停用」处理"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "关联工程师档案存在历史业务数据（<...>），为保障财务核算与审计溯源完整，禁止物理删除，请改用「停用」处理！"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "参数格式错误"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "<...> 基准工价必须为大于 0 的数字"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "<...> 目标利用率必须在 (0, 1] 之间（如 0.8 表示 80%）"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "模板名称不能为空"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "无效的默认项目大类：<...>"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "模板名称「<...>」已存在，请更换名称"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 404,
+      "message": "岗位模板不存在"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "模板名称「<...>」已存在"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "删除被拦截：已有 <...> 个项目引用了模板「<...>」，请先重命名或迁移项目后再删"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "模板类别、岗位、等级为必填项"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "职级必须为：助理工程师 / 工程师 / 高级工程师 / 资深工程师"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "标准人数必须为大于等于 1 的数字"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "标准工时必须为非负数字"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "模板「<...>」已存在 <...>-<...>，请直接修改原行"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 404,
+      "message": "模板明细行不存在"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "岗位不能为空，且职级必须为：助理工程师 / 工程师 / 高级工程师 / 资深工程师"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "该模板已存在 <...>-<...>"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 403,
+      "message": "权限隔离：工程师仅可查看本人能力与绩效档案"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 404,
+      "message": "工程师档案不存在"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "工程师工号为必填项"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "工程师工号不可包含空白字符"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "工号、姓名、岗位、等级、资源类型为必填项"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "工程师工号「<...>」已存在，请勿重复录入"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "无效岗位「<...>」，仅允许：<...>"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "资源类型必须为 CORE 或 FLOAT"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "Core 核心资源必须填写“归属业务 / 核心客户”"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "无效入职日期：<...>"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "无效工程师状态：<...>"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "标准单价必须为大于 0 的数字"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "跨业务预警阈值必须在 0 ~ 1 之间"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "登录用户名至少 2 个字符且不可包含空白字符"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "登录密码长度不能少于 6 位"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "登录用户名「<...>」已存在，请更换用户名"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 404,
+      "message": "工程师不存在"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "Core 核心资源必须填写归属业务或核心客户"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 403,
+      "message": "无权通过工程师档案停用/修改管理角色账号「<...> (<...>)」，请联系系统管理员处理"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "不可通过工程师档案停用当前正在登录的账号"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "不可删除当前正在登录账号所关联的工程师档案"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "该档案关联了非工程师角色账号「<...> (<...>)」，请先在「账号与权限管理」解除关联或停用后再操作"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "关联账号「<...>」仍负责 <...> 个项目，禁止删除，请改用「停用」处理"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "该工程师存在历史业务数据（<...>），为保障财务核算与审计溯源完整，禁止物理删除，请改用「停用」处理！"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "无效的备份文件名"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 404,
+      "message": "指定的备份文件不存在或已被清理"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "请提供 CSV 文件内容"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "CSV 至少需包含表头和 1 行数据"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "请填写业务线名称"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "业务线「<...>」已存在"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 404,
+      "message": "业务线不存在"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "业务线名称不能为空"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "业务线名称「<...>」重复"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "业务线「<...>」已被 <...> 个项目 / <...> 名工程师引用，禁止删除，请改用「停用」"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "标签组名称不能为空且不超过 30 个字符"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "标签组「<...>」已存在"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 404,
+      "message": "标签组不存在"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "标签组「<...>」下的标签（<...>）正在被工程师使用，请先取消勾选或移出后再删组"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "标签名称不能为空且不超过 30 个字符"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 404,
+      "message": "指定的标签组不存在"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "请选择或填写标签组名称（不超过 30 个字符）"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "标签「<...>」已存在于标签组「<...>」中"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 404,
+      "message": "标签不存在"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 404,
+      "message": "目标标签组不存在"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "标签名称「<...>」已存在"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "标签「<...>」当前已被 <...> 名工程师使用，请先在档案中取消勾选或使用改名"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "阶段模板分类名称不能为空且不超过 40 个字符"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "阶段模板分类「<...>」已存在"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "来源分类「<...>」不存在或无阶段数据"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "至少需要 1 个有效阶段"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "同一分类下阶段名称不可重复"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "项目大类名称不能为空且不超过 40 个字符"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "至少保留 1 个阶段"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "同一大类下阶段名称不可重复"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "内置项目大类不支持重命名"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "新分类名称不能为空且不超过 40 个字符"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 404,
+      "message": "阶段模板分类「<...>」不存在"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "系统内置默认阶段模板分类不可删除"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "该阶段模板分类下已有 <...> 个关联项目，不可删除"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "该分类仍被 <...> 套岗位模板设为默认大类，请先调整岗位模板大类"
+    },
+    {
+      "module": "dingtalk",
+      "status": 400,
+      "message": "无效月份格式：<...>（应为 YYYY-MM）"
+    },
+    {
+      "module": "dingtalk",
+      "status": 400,
+      "message": "尚未配置钉钉开放平台 AppKey / AppSecret，请先点击「钉钉接口配置」填写凭证，或直接使用「导入钉钉 CSV」核对"
+    },
+    {
+      "module": "dingtalk",
+      "status": 400,
+      "message": "请上传或粘贴钉钉考勤 CSV 内容"
+    },
+    {
+      "module": "dingtalk",
+      "status": 400,
+      "message": "CSV 至少包含表头和一条考勤数据行"
+    },
+    {
+      "module": "dingtalk",
+      "status": 400,
+      "message": "请提供有效的月份（YYYY-MM）与核对状态（待核对 / 已核实一致 / 异常待跟进）"
+    },
+    {
+      "module": "dingtalk",
+      "status": 404,
+      "message": "工程师不存在"
+    },
+    {
+      "module": "dingtalk",
+      "status": 400,
+      "message": "请指定有效的同步月份（如 2026-12）"
+    },
+    {
+      "module": "dingtalk",
+      "status": 400,
+      "message": "<...> 暂无钉钉考勤记录，请先导入钉钉 CSV"
+    },
+    {
+      "module": "manuals",
+      "status": 404,
+      "message": "当前角色暂无可导出的操作手册文件"
+    },
+    {
+      "module": "manuals",
+      "status": 404,
+      "message": "未找到指定的操作手册"
+    },
+    {
+      "module": "manuals",
+      "status": 403,
+      "message": "权限不足：当前账号角色无权查阅该手册"
+    },
+    {
+      "module": "manuals",
+      "status": 404,
+      "message": "手册源文件缺失，请联系系统管理员"
+    },
+    {
+      "module": "manuals",
+      "status": 403,
+      "message": "权限不足：当前账号角色无权导出该手册"
+    },
+    {
+      "module": "manuals",
+      "status": 404,
+      "message": "Word 手册文件尚未生成，请联系管理员执行文档同步"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 403,
+      "message": "权限不足：项目经理仅可操作本人负责的项目"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 404,
+      "message": "项目不存在"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 403,
+      "message": "权限不足：您不在该项目组内"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段节点预计工时与预计成本必须为非负数字"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段节点占比数值不合法（每项须在 0% ~ 100% 之间）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "各阶段工时占比合计（<...>%）与成本占比合计（<...>%）均须等于 100%"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效的周期标记：<...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效的重要度标记：<...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "请填写完整的项目立项必填字段"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "岗位配置明细中存在未选择的岗位或职级"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "岗位配置明细中的职级无效：<...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "岗位配置明细的人数须 >= 1，工时须 >= 0"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "计划启动日或计划交付日（D3）日期格式无效"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "计划交付日（D3）不能早于计划启动日"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效的项目大类"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "项目唯一号「<...>」已存在，请更换唯一编号"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "主责工程师不存在"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "主责工程师「<...>」账号已停用，无法担任新项目主责"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "拦截：主责工程师 <...> 为 Core 核心资源（归属：<...>），跨业务担任项目主责须先完成借用审批"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "所选负责项目经理无效或未启用（需为 PM 或管理员账号）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "资源调度岗立项时必须明确指定负责项目经理（PM）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "基准报价必须为非负数字"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "预算工时必须为非负数字"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效的项目状态：<...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "请使用「一键中止」功能执行项目中止，以确保自动收口派工、退出成员并释放周容量"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "已终止项目请使用「重新启动」功能恢复"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "已归档项目为终态档案，不可直接恢复为活动状态"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效的实际验收日期：<...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效的计划交付日（D3）：<...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "计划交付日（D3）不能早于项目计划启动日"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段「<...>」结束日（<...>）晚于目标 D3（<...>），请先调整该阶段排期"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "客户验收评分必须在 1 ~ 10 之间"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "<...>必须为非负数字"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "售前项目不可直接验收或归档，请先「转为正式项目」或执行「一键中止」"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "售前项目不可填写实际验收日期或验收评分，请先「转为正式项目」"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "项目状态设为「已验收」时必须填写实际验收日期（actualAcceptDate）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "CBB 复用物料金额不可大于总物料金额"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "所选项目经理无效或未启用（需为 PM 或管理员账号）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "请填写中止/关闭原因（如：售前未中标、客户暂停）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "项目当前状态为「<...>」，仅「进行中」或「暂停」项目可执行中止"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "请填写项目重新启动原因"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "仅支持对「已终止」或「暂停」状态的项目执行重新启动"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效的新计划交付日：<...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "新计划交付日（D3）不能早于项目计划启动日"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段「<...>」结束日（<...>）晚于新 D3（<...>），请先调整该阶段排期"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "该项目已是正式项目，无需重复转正"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "已终止的售前项目请先「重新启动」后再转为正式项目"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "暂停状态下的售前项目请先恢复进行后再转为正式项目"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "转正时请填写套用岗位模板及计划交付日（D3）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "项目「<...>」当前状态为「<...>」，不可修改配置或排期"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "项目「<...>」当前状态为「<...>」，不可推进阶段"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "项目当前已处于「<...>」阶段，无需重复流转"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段 <...> 不属于本项目自定义阶段列表"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "售前项目不可直接流转至「<...>」阶段，请先「转为正式项目」或执行「一键中止」"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "请填写阶段名称"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段计划工时必须为非负数字"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "项目「<...>」当前状态为「<...>」，不可新增阶段"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段「<...>」已存在"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "请提供排序后的阶段 ID 列表"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段排序 ID 列表不完整或包含无效/重复阶段 ID"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "项目已处于「<...>」状态，不可调整阶段占比"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "请提供阶段预算明细"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段预计工时与预计成本必须为非负数字"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段占比须在 0% ~ 100% 之间"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "工时占比合计（<...>%）与成本占比合计（<...>%）均须等于 100%"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "已终止或已归档项目不可修改阶段排期"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 404,
+      "message": "阶段不存在"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "已完成阶段不可修改排期或手工周工时覆盖"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效的阶段开始日期：<...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效的阶段结束日期：<...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段计划开始日与结束日须同时填写或同时清空"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段计划结束日不能早于开始日"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段计划开始日（<...>）不能早于项目计划启动日（<...>）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段计划结束日（<...>）不能超过项目 D3 交付日（<...>），如需延后请先在项目设置调整 D3 交付日"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段「<...>」（<...>~<...>）不能早于前置阶段「<...>」（<...>~<...>）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段「<...>」（<...>~<...>）与前置阶段「<...>」（<...>~<...>）日期重叠，项目各阶段需串联执行，开始日必须晚于前置阶段结束日"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段「<...>」（<...>~<...>）不能晚于后续阶段「<...>」（<...>~<...>）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段「<...>」开始日（<...>）不能晚于后续阶段「<...>」排期开始日（<...>）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段「<...>」在 <...> 已有已派工/已报工记录，开始日不可晚于该日期"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段「<...>」在 <...> 已有已派工/已报工记录，结束日不可早于该日期"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效的摊分权重曲线：<...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "手工周工时覆盖参数格式无效"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效的手工周覆盖项：<...> = <...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "手工周工时覆盖合计（<...>h）不能超过阶段可摊分计划工时（<...>h）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 404,
+      "message": "项目或阶段不存在"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段名称不能为空"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "项目「<...>」当前状态为「<...>」，不可删除阶段"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段「<...>」已完成，不可删除"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "至少保留 1 个阶段，无法删除"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "不能删除当前所处阶段，请先流转至其他阶段"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段「<...>」已有 <...> 条岗位需求 / <...> 条派工 / <...> 条报工记录，禁止删除"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "工程师、组内角色、承担岗位为必填项"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "所选岗位需求槽位不属于当前项目"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "预估投入工时必须为非负数字"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "项目「<...>」当前状态为「<...>」，不可新增项目组成员"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 404,
+      "message": "工程师不存在"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "工程师「<...>」账号已停用，不可加入项目组"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "<...> 已在当前项目组中（在组状态）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 404,
+      "message": "项目组成员记录不存在"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "项目「<...>」当前状态为「<...>」，不可变更项目组成员状态"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "成员退出或角色调整必须填写变更原因（留痕要求）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "成员状态必须为「在组」或「已退出」"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "项目「<...>」当前状态为「<...>」，不可恢复成员入组"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "工程师「<...>」档案已停用，不可恢复入组"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "该工程师已在当前项目组中（在组状态）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "已终止项目不可套用岗位模板，请先重新启动项目"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "该项目已存在 <...> 条岗位需求，为防止重复叠加已拦截套用"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "岗位和职级必须分开填写且不能为空"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "岗位需求计划起止日期格式无效"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "岗位需求计划结束日不能早于开始日"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效的职级：<...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "需求人数必须为大于等于 1 的数字"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "需求工时必须为非负数字"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "已终止或已归档项目不可新增岗位需求"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 404,
+      "message": "岗位需求记录不存在"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 404,
+      "message": "关联项目不存在"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "项目「<...>」当前状态为「<...>」，不可修改岗位需求"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效的岗位名称：<...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "项目「<...>」当前状态为「<...>」，不可删除岗位需求"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "未绑定工程师档案，无法自主报名认领"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 404,
+      "message": "工程师档案不存在"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "工程师「<...>」档案已停用，不可报名认领项目"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 403,
+      "message": "仅浮动（弹性）工程师可自主报名认领开放项目，Core 工程师请通过资源借用审批"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "该项目未开放自主认领或当前不在「进行中」状态"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "您已在该项目组中，无需重复认领"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "您已提交过该项目的认领申请，请等待审批"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "每周可投入工时必须为 1 ~ 168 之间的正整数小时"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "审批决定必须为 已通过 或 已拒绝"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 404,
+      "message": "认领记录不存在"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "该认领单当前状态为「<...>」，仅「待确认」单据可审批"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "项目「<...>」当前状态为「<...>」，不可同意入组"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 404,
+      "message": "关联工程师档案不存在"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "工程师「<...>」档案已停用，不可审核通过入组"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "请填写完整的借用信息与主业风险评估"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "借用开始日期或预计归还日格式无效"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "预计归还日不能早于借用开始日期"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "工程师「<...>」账号已停用，不可发起借用"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "仅 Core 核心资源需要发起跨业务借用审批，浮动资源可直接入组"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 404,
+      "message": "目标项目不存在"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "项目「<...>」当前状态为「<...>」，不可发起借用申请"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "该 Core 工程师与目标项目属于同一业务线，无需跨业务借用审批"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "该工程师在本项目已存在状态为「<...>」的借用单，不可重复发起"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "审批状态必须为 通过 / 驳回 / 已归还"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 404,
+      "message": "借用审批单不存在"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "当前借用单状态为「<...>」，仅「待批」单据可执行审批通过/驳回"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "当前借用单状态为「<...>」，仅已「通过」借出的单据可标记归还"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 404,
+      "message": "被借工程师档案不存在"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "工程师「<...>」档案已停用，不可审批通过借用"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "目标项目「<...>」当前状态为「<...>」，不可审批通过借用"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效周次：<...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "缺少工程师或派工周次参数"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效在岗开始日期：<...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效在岗结束日期：<...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 403,
+      "message": "权限不足：项目经理仅可维护本人负责项目在组工程师的周额度"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "周六加班工时必须在 0 ~ 16h 之间"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "周日加班工时必须在 0 ~ 16h 之间"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "请假工时必须在 0 ~ 56h 之间"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "工作日基准工时必须在 0 ~ 40h 之间"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "每周非项目预留免审额度必须在 0 ~ 40h 之间"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 403,
+      "message": "权限不足：不可修改其他项目经理已批准的周六加班"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 403,
+      "message": "权限不足：不可修改其他项目经理已批准的周日加班"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "周六加班须填写加班事由"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "周六加班须选择所属项目，以便路由对应项目经理（PM）审批"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "周六加班所选项目无效：该工程师不是该项目组的在组成员"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "周六加班所选项目「<...>」当前状态为「<...>」"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 403,
+      "message": "权限不足：项目经理仅可申报本人负责项目的周六加班"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "周日加班为例外加班，须填写加班事由"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "周日加班须选择所属项目，以便路由对应项目经理（PM）审批"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "周日加班所选项目无效：该工程师不是该项目组的在组成员"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "周日加班所选项目「<...>」当前状态为「<...>」"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 403,
+      "message": "权限不足：项目经理仅可申报本人负责项目的周日加班"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "在岗结束日期不能早于在岗开始日期"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "参数错误：dayType 需为 sat/sun，decision 需为 已批准/驳回"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 404,
+      "message": "周额度记录不存在"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "该工程师本周未提交对应周末加班申请，不可审批"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 403,
+      "message": "权限不足：该加班申请未关联具体项目，请由系统管理员处理"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 403,
+      "message": "权限不足：仅对应项目的项目经理（PM）可审批该周末加班申请"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "所属项目「<...>」当前状态为「<...>」，不可审批加班"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "所属项目「<...>」当前状态为「<...>」，不可审批通过加班"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "请选择派工项目"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "项目「<...>」当前状态为「<...>」，不可新增派工"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "该项目尚未完成立项建组，不得进入派工环节"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "请填写派工周次、派工项目并至少添加 1 行派工明细"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 404,
+      "message": "派工单不存在"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "当前派工单状态为「<...>」，终态单据不可修订"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "所属项目「<...>」当前状态为「<...>」，不可修订派工"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效的派工状态：<...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "修改派工单必须填写修订原因（留痕要求）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效任务截止日期：<...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "截止日期 <...> 必须属于派工周次 <...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "截止日期 <...> 不能早于任务开始日期 <...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "项目不存在阶段「<...>」"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段「<...>」已完成，不可将派工转入已完成阶段"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "派工工时必须为 >= 1 的整数小时，且不可低于已报工时（<...>h）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "该派工单已有 <...>h 报工记录，不可直接撤销"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "当前派工单状态为「<...>」，终态单据不可执行协调操作"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "所属项目「<...>」当前状态为「<...>」，不可协调派工"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "所属项目「<...>」当前处于「暂停」状态，仅允许执行撤销/减派/顺延以释放周容量，不可放行继续执行"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "减派工时必须为 >= 1 的整数小时"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "减派后工时（<...>h）必须小于原派工工时（<...>h）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "减派后工时不可低于已报工时（<...>h）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "改派必须选择同项目组内的目标工程师"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "改派目标工程师不能与原派工工程师相同"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "改派目标工程师必须为该项目组的在组成员"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "改派目标工程师「<...>」账号已停用"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "改派目标工程师「<...>」当前状态为「休假」，不可改派"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "改派失败：该派工单已全部报满（<...>h），无可转出的剩余工时"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "该派工单已有 <...>h 报工记录，禁止整单顺延，请改用「改派/减派」并新开下周派工"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效目标周次：<...>（需为合法的 YYYY-W##，如 2026-W51）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "顺延目标周次（<...>）必须晚于原派工周次（<...>）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "该派工单已有 <...>h 报工记录，不可撤销，如需收口请改用减派"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效的协调动作"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效起始周次：<...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效年份：<...>（需为 1970 ~ 2100 之间的整数）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效的供给调整粒度（应为 week_person 或 month_role）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效的供给变动类型：<...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "短期调整周期须为合法 ISO 周次（如 2026-W51）：<...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "短期按周/人调整仅支持：请假 / 调出 / 新入职"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "中长期调整周期须为 YYYY-MM 月份格式：<...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "中长期按月调整仅支持：增员 / 减员"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 404,
+      "message": "所选工程师不存在"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "请假或调出必须选择具体工程师"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "新入职占位请填写姓名或备注标识"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效的岗位：<...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "调整人数与工时必须为非负数字"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "请假调整请填写请假工时（小时数 > 0）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "按月增减员请填写人数（> 0）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 404,
+      "message": "未来供给调整记录不存在"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "人数与工时必须为非负数字"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "<...>人数必须至少为 1"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "请假工时必须大于 0"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "请填写候选方案名称"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 404,
+      "message": "候选方案不存在"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "AI 接口地址仅支持 http 或 https 协议"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "安全限制：AI 接口地址不允许指向本机或内网私有地址（如需启用私有模型请设置 ERS_ALLOW_PRIVATE_LLM=1）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效的 AI 接口地址：<...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "模型名称不能为空"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "请求超时时间必须为有效数字（毫秒）"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "无效周次：<...>"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 404,
+      "message": "工程师档案不存在"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "无效月份格式：<...>（应为 YYYY-MM）"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "缺少报工工程师标识"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 403,
+      "message": "权限不足：资源调度岗不可代报项目有效工时，仅所属项目经理（PM）或系统管理员可操作"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 403,
+      "message": "权限不足：项目经理仅可为本人负责项目的派工单代报工时"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 403,
+      "message": "权限不足：项目经理不可为他人代报非项目工时"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "该月份考勤快照已结算锁定，不可补报或改动该月工时，如需调整请联系管理员解锁快照"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "请提供批量代报明细"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 404,
+      "message": "报工单不存在"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "已通过的报工单不可直接修改工时（防止沿用原审批结果）；如需更正请先驳回或重新提报"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 403,
+      "message": "权限不足：项目工时仅可由所属项目经理（PM）或系统管理员更正"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 403,
+      "message": "权限不足：非项目工时仅可由系统管理员或资源调度岗更正"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 403,
+      "message": "权限不足：项目负责人仅可处理本人负责项目的报工"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "该月份考勤快照已结算锁定，不可修改历史报工工时"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "修改后的工时必须为 1 ~ 24 之间的正整数小时（按每小时计，不可填小数）"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "修改后单日累计工时（<...>h）不可超过 24 小时"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "已完结派工单的待审报工不可调增超出当前派工工时"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "审批结果必须为 通过 / 驳回"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "驳回时请填写驳回原因"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "该报工单当前已处于「<...>」状态，无需重复操作"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "该月份考勤快照已结算锁定，不可审批/更改历史报工状态"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 403,
+      "message": "权限不足：项目工时审批已简化为所属项目经理（PM）一审或系统管理员兜底"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 403,
+      "message": "权限不足：项目负责人仅可审批本人负责项目的报工"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 403,
+      "message": "权限不足：非项目工时请由系统管理员或资源调度岗审批"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "审批拦截：项目「<...>」当前状态为「<...>」，不可通过或驳回历史报工"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "审批拦截：项目「<...>」当前处于「暂停」状态，不可审批通过报工"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "审批拦截：该报工单工作日期无效（<...>），请驳回后重新填报"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "审批拦截：关联派工单不存在"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "审批拦截：关联派工单已改派给其他工程师，不可通过/恢复"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "审批拦截：关联派工单周次无效（<...>），不可通过/恢复"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "审批拦截：关联派工单周次（<...>）与报工日期所属周次（<...>）不一致（派工可能已顺延），不可通过/恢复"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "重新审核拦截：关联派工单当前状态为「<...>」，不可恢复通过"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "审批拦截：关联派工单当前状态为「<...>」，须经主管/调度岗确认生效后方可通过报工"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "恢复通过拦截：当日累计工时（<...>h）超出 24 小时上限"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "重新审核拦截：该工程师当前不在所属项目组中，不可恢复通过"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "重新审核拦截：跨业务 Core 借用已归还或未通过，不可恢复通过"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "恢复通过拦截：该派工单剩余可报工时仅 <...>h，不足 <...>h"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "恢复通过拦截：恢复后周累计报工（<...>h）超出周可用额度（<...>h）"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 403,
+      "message": "权限不足：仅工程师本人或系统管理员可撤回报工单"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "当前报工单状态为「<...>」，已通过记录不可直接撤回"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "该月份考勤快照已结算锁定，不可撤回历史报工"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "请填写完整的维保工单信息"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "无效的开始日期：<...>"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "无效的结束日期：<...>"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "结束日期不能早于开始日期"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "计划工时必须为非负数字"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 404,
+      "message": "关联项目不存在"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "售前项目不可创建售后维保工单"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "项目「<...>」当前状态为「<...>」，不可新建维保工单"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 403,
+      "message": "权限不足：项目经理仅可为本人负责项目创建维保工单"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 404,
+      "message": "关联工程师不存在"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 404,
+      "message": "维保工单不存在"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 403,
+      "message": "权限不足：项目经理仅可更新本人负责项目的维保工单"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "无效的维保工单状态：<...>"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "已闭环维保工单不可重新开启"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "请填写完整的投诉与设计质量记录信息"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "无效的发生日期：<...>"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "DCN 物料/人工成本与质量扣分必须为非负数字"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "售前项目不可登记质量/投诉记录"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "项目「<...>」当前状态为「<...>」，不可登记质量/投诉记录"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 403,
+      "message": "权限不足：项目经理仅可为本人负责项目登记质量/投诉记录"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 404,
+      "message": "记录不存在"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 403,
+      "message": "权限不足：项目经理仅可更新本人负责项目的质量记录"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "质量扣分必须为非负数字"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "请上传或粘贴考勤 CSV 内容"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "CSV 至少包含表头和一条数据行"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "请指定有效的月份（如 2026-12）"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "<...> 月仍有 <...> 条待审报工（涉及：<...><...>），请全部完成审批或驳回后再锁定考勤快照"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "<...> 月暂无可锁定的考勤快照，请先导入考勤数据"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "解锁或更正已结算快照必须填写更正原因"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 404,
+      "message": "考勤快照不存在"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "仅可基于当前最新版本的考勤快照操作，请刷新页面后重试"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "实际出勤工时与请假工时必须为 0~744 之间的数字"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 404,
+      "message": "结算单不存在"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 403,
+      "message": "权限不足：项目经理仅可确认在对应结算月份内归属本人项目的成员绩效等级"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 403,
+      "message": "该月绩效等级已确认锁定，如需变更请联系 HR 或系统管理员"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "综合绩效等级必须为 A / B / C / D"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "该工程师在 <...> 尚有 <...> 条待审报工，请先完成审批或驳回后再确认月度结算"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "撤销月度结算确认必须填写原因"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 403,
+      "message": "权限不足：当前角色无权导出月度绩效结算表"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 403,
+      "message": "权限不足：当前角色无权导出考勤快照台账"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 403,
+      "message": "权限不足：当前角色无权导出派工台账"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "无效起始周次：<...>"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "未知导出类型: <...>"
+    },
+    {
+      "module": "wecom",
+      "status": 429,
+      "message": "请求过于频繁，请 1 分钟后再试"
+    },
+    {
+      "module": "wecom",
+      "status": 400,
+      "message": "企业微信登录尚未启用或参数未配置完整"
+    },
+    {
+      "module": "wecom",
+      "status": 429,
+      "message": "登录请求过于频繁，请 1 分钟后再试"
+    },
+    {
+      "module": "wecom",
+      "status": 400,
+      "message": "缺少企业微信授权 code 或 state 参数"
+    },
+    {
+      "module": "wecom",
+      "status": 400,
+      "message": "企业微信登录状态已过期或无效，请重试"
+    },
+    {
+      "module": "wecom",
+      "status": 400,
+      "message": "企业微信登录尚未启用"
+    },
+    {
+      "module": "wecom",
+      "status": 403,
+      "message": "您的企业微信账号（<...>）尚未开通本系统权限，请联系管理员、调度岗或 HR 建档并绑定后使用"
+    },
+    {
+      "module": "wecom",
+      "status": 403,
+      "message": "该账号已被停用，请联系系统管理员"
+    },
+    {
+      "module": "wecom",
+      "status": 400,
+      "message": "域名校验文件名格式必须类似 WW_verify_xxxxxx.txt"
+    },
+    {
+      "module": "wecom",
+      "status": 400,
+      "message": "系统访问域名格式无效，必须以 http:// 或 https:// 开头"
+    },
+    {
+      "module": "wecom",
+      "status": 400,
+      "message": "系统访问域名格式无效，请填写完整 URL（如 https://dispatch.colibri.com.cn:15081）"
+    },
+    {
+      "module": "wecom",
+      "status": 400,
+      "message": "企业微信 AgentId 必须为纯数字"
+    },
+    {
+      "module": "wecom",
+      "status": 400,
+      "message": "定时提醒小时数必须为 0 ~ 23 之间的整数"
+    },
+    {
+      "module": "wecom",
+      "status": 400,
+      "message": "请至少选择一个研发/工程相关部门"
+    }
+  ]
+}
