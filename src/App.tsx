@@ -17,6 +17,7 @@ import {
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
+  BookOpen,
 } from 'lucide-react';
 import { apiFetch, getToken, setToken, type CurrentUser } from './api';
 import { ROLE_LABELS, type UserRole } from './shared/domain';
@@ -51,6 +52,9 @@ const ReportsPage = lazy(() =>
 );
 const AdminSettingsPage = lazy(() =>
   import('./pages/AdminSettingsPage').then((m) => ({ default: m.AdminSettingsPage }))
+);
+const ManualsPage = lazy(() =>
+  import('./pages/ManualsPage').then((m) => ({ default: m.ManualsPage }))
 );
 
 interface NavItem {
@@ -131,6 +135,13 @@ const NAV_ITEMS: NavItem[] = [
     shortLabel: '配置',
     icon: Shield,
     roles: ['admin'],
+  },
+  {
+    key: 'manuals',
+    label: '帮助与手册',
+    shortLabel: '手册',
+    icon: BookOpen,
+    roles: ['admin', 'dispatcher', 'pm', 'hr', 'engineer'],
   },
 ];
 
@@ -598,6 +609,7 @@ export default function App() {
             {currentTab === 'settlement' && <SettlementPage user={user} />}
             {currentTab === 'reports' && <ReportsPage />}
             {currentTab === 'admin' && user.role === 'admin' && <AdminSettingsPage />}
+            {currentTab === 'manuals' && <ManualsPage user={user} />}
           </Suspense>
         </div>
       </main>

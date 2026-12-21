@@ -104,7 +104,7 @@ export async function apiFetch<T = any>(
   return text as unknown as T;
 }
 
-export async function downloadCsv(url: string, fallbackName: string): Promise<void> {
+export async function downloadBinaryFile(url: string, fallbackName: string): Promise<void> {
   const token = getToken();
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 30000);
@@ -139,15 +139,33 @@ export async function downloadCsv(url: string, fallbackName: string): Promise<vo
     }
     throw new ApiError(msg, res.status);
   }
+  let filename = fallbackName;
+  const cd = res.headers.get('content-disposition') || '';
+  const utf8Match = cd.match(/filename\*=UTF-8''([^;]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      filename = decodeURIComponent(utf8Match[1].trim());
+    } catch {
+      // keep fallback
+    }
+  } else {
+    const plainMatch = cd.match(/filename="([^"]+)"/i);
+    if (plainMatch?.[1]) filename = plainMatch[1];
+  }
+
   const blob = await res.blob();
   const objUrl = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = objUrl;
-  a.download = fallbackName;
+  a.download = filename;
   document.body.appendChild(a);
   a.click();
   a.remove();
   window.setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
+}
+
+export async function downloadCsv(url: string, fallbackName: string): Promise<void> {
+  return downloadBinaryFile(url, fallbackName);
 }
 
 export async function readCsvFileWithEncoding(file: File): Promise<string> {

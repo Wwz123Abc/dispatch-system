@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+import argparse
+import datetime
+import hashlib
+import json
 import os
 import re
+import sys
+import zipfile
 from pathlib import Path
 from typing import List, Tuple
 
@@ -335,18 +341,140 @@ def convert_md_to_docx(md_path: Path, docx_path: Path):
     doc.save(str(docx_path))
 
 
-def main():
-    root = Path(__file__).resolve().parent.parent
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def load_catalog(docs_dir: Path) -> list[dict]:
+    catalog_path = docs_dir / "manuals-catalog.json"
+    if not catalog_path.exists():
+        raise FileNotFoundError(f"缺少手册目录注册表: {catalog_path}")
+    return json.loads(catalog_path.read_text(encoding="utf-8"))
+
+
+def read_app_version(root: Path) -> str:
+    pkg_path = root / "package.json"
+    if pkg_path.exists():
+        try:
+            ver = json.loads(pkg_path.read_text(encoding="utf-8")).get("version")
+            if ver:
+                return f"v{ver}" if not str(ver).startswith("v") else str(ver)
+        except Exception:
+            pass
+    return "v2.6.3"
+
+
+def sync_docs(root: Path) -> int:
     docs_dir = root / "docs"
     word_dir = docs_dir / "word"
     word_dir.mkdir(parents=True, exist_ok=True)
 
-    skip_prefixes = ("07-", "08-")
-    md_files = [p for p in sorted(docs_dir.glob("*.md")) if not p.name.startswith(skip_prefixes)]
-    for md_file in md_files:
-        out_file = word_dir / f"{md_file.stem}.docx"
+    catalog = load_catalog(docs_dir)
+    manifest_items = []
+
+    for item in catalog:
+        md_file = docs_dir / item["mdFile"]
+        if not md_file.exists():
+            print(f"[ERROR] 缺少源 Markdown 文件: {md_file}", file=sys.stderr)
+            return 1
+        out_file = word_dir / item["docxFile"]
         convert_md_to_docx(md_file, out_file)
-        print(f"Exported: {out_file}")
+
+        stat_md = md_file.stat()
+        stat_docx = out_file.stat()
+        updated_at = datetime.datetime.fromtimestamp(stat_md.st_mtime).strftime("%Y-%m-%d %H:%M")
+        manifest_items.append(
+            {
+                "id": item["id"],
+                "mdFile": item["mdFile"],
+                "docxFile": item["docxFile"],
+                "mdSha256": sha256_file(md_file),
+                "mdBytes": stat_md.st_size,
+                "docxBytes": stat_docx.st_size,
+                "updatedAt": updated_at,
+            }
+        )
+        print(f"Exported: {out_file.name} ({stat_docx.st_size} bytes)")
+
+    manifest = {
+        "version": read_app_version(root),
+        "syncedAt": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "count": len(manifest_items),
+        "items": manifest_items,
+    }
+    manifest_path = docs_dir / "manuals-manifest.json"
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"Manifest: {manifest_path.name} ({len(manifest_items)} items)")
+
+    zip_path = docs_dir / "操作手册.zip"
+    tmp_zip = docs_dir / "操作手册.zip.tmp"
+    with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED) as zout:
+        for item in catalog:
+            docx_file = word_dir / item["docxFile"]
+            zout.write(docx_file, item["docxFile"])
+    tmp_zip.replace(zip_path)
+    print(f"Bundle: {zip_path.name} ({zip_path.stat().st_size} bytes)")
+    return 0
+
+
+def check_docs(root: Path) -> int:
+    docs_dir = root / "docs"
+    word_dir = docs_dir / "word"
+    manifest_path = docs_dir / "manuals-manifest.json"
+
+    catalog = load_catalog(docs_dir)
+    if not manifest_path.exists():
+        print(f"[FAIL] 缺少文档同步清单 {manifest_path}，请先执行 npm run docs:sync", file=sys.stderr)
+        return 1
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest_map = {x["id"]: x for x in manifest.get("items", [])}
+    app_ver = read_app_version(root)
+    if manifest.get("version") != app_ver:
+        print(f"[FAIL] 文档清单版本 ({manifest.get('version')}) 与 package.json ({app_ver}) 不一致，请执行 npm run docs:sync", file=sys.stderr)
+        return 1
+
+    errors = []
+    for item in catalog:
+        mid = item["id"]
+        md_file = docs_dir / item["mdFile"]
+        docx_file = word_dir / item["docxFile"]
+        if not md_file.exists() or md_file.stat().st_size == 0:
+            errors.append(f"{mid}: 缺少或空 Markdown 文件 {md_file.name}")
+            continue
+        if not docx_file.exists() or docx_file.stat().st_size == 0:
+            errors.append(f"{mid}: 缺少或空 Word 文件 {docx_file.name}")
+            continue
+        rec = manifest_map.get(mid)
+        if not rec:
+            errors.append(f"{mid}: 未在 manuals-manifest.json 中登记")
+            continue
+        actual_hash = sha256_file(md_file)
+        if rec.get("mdSha256") != actual_hash:
+            errors.append(f"{mid}: {md_file.name} 已修改但未重新同步 Word（SHA-256 不一致）")
+
+    if errors:
+        print("[FAIL] 操作手册一致性检查未通过：", file=sys.stderr)
+        for e in errors:
+            print(f"  - {e}", file=sys.stderr)
+        print("请运行 `npm run docs:sync` 更新 Word 与清单后再提交/部署。", file=sys.stderr)
+        return 1
+
+    print(f"[OK] 全套 {len(catalog)} 份操作手册 (.md <-> .docx <-> manifest) 校验一致 ({app_ver})。")
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Sync or check operation manuals.")
+    parser.add_argument("--check", action="store_true", help="Verify md/docx/manifest consistency")
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parent.parent
+    rc = check_docs(root) if args.check else sync_docs(root)
+    sys.exit(rc)
 
 
 if __name__ == "__main__":

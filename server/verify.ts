@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10926,7 +10927,116 @@ async function run() {
 
     console.log('✅ Test 49 (工号必填 + 默认待派 + 零默认标签组库 + 方案B动态标签分列导入) 验证通过');
 
-    console.log('✅ 全部 49 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
+    // 50. [v2.6.3] 系统内置「帮助与手册」中心（RBAC 权限隔离、全文搜索、Word/ZIP 导出与 manifest 一致性）
+    console.log('50. [v2.6.3] 测试系统内置「帮助与手册」权限隔离、全文搜索、Word/ZIP 导出与同步清单...');
+    const mEngRes = await req('/api/manuals', {}, engToken);
+    assert.equal(mEngRes.status, 200);
+    const engIds = (mEngRes.data.manuals || []).map((m: any) => m.id).sort();
+    assert.deepEqual(
+      engIds,
+      ['changelog', 'engineer', 'overview', 'wecom'],
+      '50a: 工程师应仅可见 4 份通用与本岗手册'
+    );
+    assert.equal(mEngRes.data.manuals[0]?.id, 'engineer', '50a: 工程师列表应优先置顶推荐本岗手册');
+
+    const mPmRes = await req('/api/manuals', {}, pmToken);
+    assert.equal(mPmRes.status, 200);
+    assert.equal((mPmRes.data.manuals || []).length, 7, '50a: PM 应可见 7 份手册');
+
+    const mDispRes = await req('/api/manuals', {}, dispToken);
+    assert.equal(mDispRes.status, 200);
+    assert.equal((mDispRes.data.manuals || []).length, 8, '50a: 资源调度岗应可见 8 份手册');
+
+    const mHrRes = await req('/api/manuals', {}, hrToken);
+    assert.equal(mHrRes.status, 200);
+    assert.equal((mHrRes.data.manuals || []).length, 8, '50a: HR 应可见 8 份手册');
+
+    const mAdminRes = await req('/api/manuals', {}, adminToken);
+    assert.equal(mAdminRes.status, 200);
+    assert.equal((mAdminRes.data.manuals || []).length, 13, '50a: 管理员应可见全部 13 份手册');
+
+    // 50b: 越权查阅正文与导出 Word 拦截 + 路径穿越拦截
+    assert.equal((await req('/api/manuals/admin', {}, engToken)).status, 403, '50b: 工程师查管理员手册应 403');
+    assert.equal((await req('/api/manuals/tech', {}, pmToken)).status, 403, '50b: PM 查技术说明手册应 403');
+    assert.equal((await req('/api/manuals/standards', {}, engToken)).status, 403, '50b: 工程师查口径表应 403');
+    const engDocxForbid = await fetch(`${baseUrl}/api/manuals/tech/docx`, {
+      headers: { Authorization: `Bearer ${engToken}` },
+    });
+    assert.equal(engDocxForbid.status, 403, '50b: 工程师下载技术手册 Word 应 403');
+    assert.equal((await req('/api/manuals/..%2Fpackage.json', {}, adminToken)).status, 404, '50b: 路径穿越应拦截');
+
+    // 50c: 全文搜索仅限可见文档
+    const qEngRes = await req(`/api/manuals?q=${encodeURIComponent('报工')}`, {}, engToken);
+    assert.equal(qEngRes.status, 200);
+    assert.ok(qEngRes.data.manuals.length >= 1, '50c: 工程师搜索「报工」应命中');
+    const qEngSecret = await req(`/api/manuals?q=${encodeURIComponent('allow_wipe_prod_db')}`, {}, engToken);
+    assert.equal(qEngSecret.status, 200);
+    assert.equal(qEngSecret.data.manuals.length, 0, '50c: 工程师不可搜出仅管理员可见文档内容');
+
+    // 50d: 单篇 Word 下载魔数校验 & 按角色动态 ZIP 内容精确校验
+    const overviewDocxRes = await fetch(`${baseUrl}/api/manuals/overview/docx`, {
+      headers: { Authorization: `Bearer ${engToken}` },
+    });
+    assert.equal(overviewDocxRes.status, 200);
+    const overviewBuf = Buffer.from(await overviewDocxRes.arrayBuffer());
+    assert.equal(overviewBuf.subarray(0, 2).toString('utf8'), 'PK', '50d: 导出 .docx 应为有效 ZIP/OOXML 包');
+
+    function parseZipEntryNames(buf: Buffer): string[] {
+      const names: string[] = [];
+      let eocdOffset = -1;
+      for (let off = buf.length - 22; off >= 0; off--) {
+        if (buf.readUInt32LE(off) === 0x06054b50) {
+          eocdOffset = off;
+          break;
+        }
+      }
+      assert.ok(eocdOffset >= 0, '应存在 ZIP EOCD 尾记录');
+      const total = buf.readUInt16LE(eocdOffset + 10);
+      let ptr = buf.readUInt32LE(eocdOffset + 16);
+      for (let k = 0; k < total; k++) {
+        assert.equal(buf.readUInt32LE(ptr), 0x02014b50, '中央目录签名应正确');
+        const nameLen = buf.readUInt16LE(ptr + 28);
+        const extraLen = buf.readUInt16LE(ptr + 30);
+        const commentLen = buf.readUInt16LE(ptr + 32);
+        names.push(buf.subarray(ptr + 46, ptr + 46 + nameLen).toString('utf8'));
+        ptr += 46 + nameLen + extraLen + commentLen;
+      }
+      return names;
+    }
+
+    const engZipRes = await fetch(`${baseUrl}/api/manuals/bundle.zip`, {
+      headers: { Authorization: `Bearer ${engToken}` },
+    });
+    assert.equal(engZipRes.status, 200);
+    const engZipNames = parseZipEntryNames(Buffer.from(await engZipRes.arrayBuffer()));
+    assert.equal(engZipNames.length, 4, '50d: 工程师打包 ZIP 应精确包含 4 份 Word');
+    assert.ok(
+      !engZipNames.some((n) => n.includes('11-项目技术说明手册') || n.includes('05-系统管理员')),
+      '50d: 工程师 ZIP 绝不可包含管理/技术手册'
+    );
+
+    const adminZipRes = await fetch(`${baseUrl}/api/manuals/bundle.zip`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(adminZipRes.status, 200);
+    const adminZipNames = parseZipEntryNames(Buffer.from(await adminZipRes.arrayBuffer()));
+    assert.equal(adminZipNames.length, 13, '50d: 管理员打包 ZIP 应精确包含全部 13 份 Word');
+
+    // 50e: 校验 manuals-manifest.json 与磁盘 .md SHA-256 完全一致
+    const docsDir50 = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs');
+    const manifest50 = JSON.parse(fs.readFileSync(path.join(docsDir50, 'manuals-manifest.json'), 'utf8'));
+    assert.equal(manifest50.count, 13, '50e: manifest 应登记 13 份手册');
+    for (const item of manifest50.items) {
+      const actualHash = crypto
+        .createHash('sha256')
+        .update(fs.readFileSync(path.join(docsDir50, item.mdFile)))
+        .digest('hex');
+      assert.equal(item.mdSha256, actualHash, `50e: ${item.mdFile} 应与 manifest 哈希一致`);
+    }
+
+    console.log('✅ Test 50 (内置「帮助与手册」RBAC 隔离、全文搜索、Word/ZIP 导出与同步清单) 验证通过');
+
+    console.log('✅ 全部 50 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
   } finally {
     server.close();
     try {

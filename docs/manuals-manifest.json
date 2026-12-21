@@ -1,0 +1,124 @@
+{
+  "version": "v2.6.3",
+  "syncedAt": "2026-12-21 15:54:37",
+  "count": 13,
+  "items": [
+    {
+      "id": "overview",
+      "mdFile": "00-总览与通用入门手册.md",
+      "docxFile": "00-总览与通用入门手册.docx",
+      "mdSha256": "ef05ea78b2bdab16e5507b47aaac8c778dbd8739c4ef8088c444de15a8244560",
+      "mdBytes": 11117,
+      "docxBytes": 43705,
+      "updatedAt": "2026-12-21 15:54"
+    },
+    {
+      "id": "engineer",
+      "mdFile": "01-工程师操作手册.md",
+      "docxFile": "01-工程师操作手册.docx",
+      "mdSha256": "fa05c73cc6ebfb0207d456d1071438cb0989f829ced94718288a193d364e885e",
+      "mdBytes": 14084,
+      "docxBytes": 45749,
+      "updatedAt": "2026-12-21 15:51"
+    },
+    {
+      "id": "pm",
+      "mdFile": "02-PM操作手册.md",
+      "docxFile": "02-PM操作手册.docx",
+      "mdSha256": "665b2fb53611cb53b305e43023e0c6d4a61c381830962ddf786354eee7da4318",
+      "mdBytes": 18831,
+      "docxBytes": 48215,
+      "updatedAt": "2026-12-21 15:54"
+    },
+    {
+      "id": "dispatcher",
+      "mdFile": "03-资源调度岗操作手册.md",
+      "docxFile": "03-资源调度岗操作手册.docx",
+      "mdSha256": "4ed7e0ea96684d0935b5daa1afeb992ff593b02f9720842a528acb5a8ffcba95",
+      "mdBytes": 12092,
+      "docxBytes": 44390,
+      "updatedAt": "2026-12-21 15:54"
+    },
+    {
+      "id": "hr",
+      "mdFile": "04-HR操作手册.md",
+      "docxFile": "04-HR操作手册.docx",
+      "mdSha256": "4f76633ad6ef4507332431fce9bd110ce8816283165dad1df5ac2f909e48cbb4",
+      "mdBytes": 11288,
+      "docxBytes": 44037,
+      "updatedAt": "2026-12-21 15:54"
+    },
+    {
+      "id": "admin",
+      "mdFile": "05-系统管理员操作手册.md",
+      "docxFile": "05-系统管理员操作手册.docx",
+      "mdSha256": "b9fee9dfa2eb44f314d017597ad9fb66521a2a8ea55a4196ead19934fa7f27c8",
+      "mdBytes": 16351,
+      "docxBytes": 47246,
+      "updatedAt": "2026-12-21 15:51"
+    },
+    {
+      "id": "standards",
+      "mdFile": "06-系统标准口径与核心逻辑表.md",
+      "docxFile": "06-系统标准口径与核心逻辑表.docx",
+      "mdSha256": "bd6bfef2f051829aa01c97f9009440aee6fb15451669f326c2bd3d6ac6db500d",
+      "mdBytes": 39040,
+      "docxBytes": 61435,
+      "updatedAt": "2026-12-21 15:51"
+    },
+    {
+      "id": "wecom",
+      "mdFile": "09-企业微信集成与使用说明.md",
+      "docxFile": "09-企业微信集成与使用说明.docx",
+      "mdSha256": "5d10a9afcea2674b7c97e6b566a0fc6a3460c294c41c4560ed45682ad35a6a42",
+      "mdBytes": 12022,
+      "docxBytes": 44463,
+      "updatedAt": "2026-12-21 15:52"
+    },
+    {
+      "id": "master-plan",
+      "mdFile": "10-人力资源主计划与派工指引使用说明.md",
+      "docxFile": "10-人力资源主计划与派工指引使用说明.docx",
+      "mdSha256": "83093ea068ae1f684181ebcc55a5d8b49a9e6f80fcca9a29f8017227b7070e72",
+      "mdBytes": 13515,
+      "docxBytes": 45573,
+      "updatedAt": "2026-12-21 15:52"
+    },
+    {
+      "id": "hr-import",
+      "mdFile": "12-HR录入与导入工程师操作手册.md",
+      "docxFile": "12-HR录入与导入工程师操作手册.docx",
+      "mdSha256": "af23f84ca2c9bde67f8a590cd9840324a29fcc164d34337756dc99cc35b9130d",
+      "mdBytes": 11303,
+      "docxBytes": 44824,
+      "updatedAt": "2026-12-21 15:51"
+    },
+    {
+      "id": "tag-library",
+      "mdFile": "13-工程师标签库与模板导入操作说明.md",
+      "docxFile": "13-工程师标签库与模板导入操作说明.docx",
+      "mdSha256": "143cf5a74508d25331b5f0389a606cc86cb3205b3e2de03a5adc3ff073328c78",
+      "mdBytes": 8107,
+      "docxBytes": 42762,
+      "updatedAt": "2026-12-21 15:51"
+    },
+    {
+      "id": "tech",
+      "mdFile": "11-项目技术说明手册.md",
+      "docxFile": "11-项目技术说明手册.docx",
+      "mdSha256": "a5eadea0bef706f08cef9573364ce1c286e2e68fd04c015268131fcf56670c91",
+      "mdBytes": 28952,
+      "docxBytes": 58153,
+      "updatedAt": "2026-12-21 15:52"
+    },
+    {
+      "id": "changelog",
+      "mdFile": "CHANGELOG.md",
+      "docxFile": "CHANGELOG.docx",
+      "mdSha256": "9cb2804279f73884da941b0985fcac917316e0aec07fb97a95270d6cd6c42e1e",
+      "mdBytes": 8448,
+      "docxBytes": 41748,
+      "updatedAt": "2026-12-21 15:52"
+    }
+  ]
+}

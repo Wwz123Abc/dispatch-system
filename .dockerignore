@@ -1,7 +1,7 @@
 node_modules
 dist
 data
-docs/word
+docs/word/售前项目流程与看板区分_实施方案报告.docx
 .git
 *.log
 *.sqlite*
