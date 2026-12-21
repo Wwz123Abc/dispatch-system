@@ -11022,6 +11022,32 @@ async function run() {
     const adminZipNames = parseZipEntryNames(Buffer.from(await adminZipRes.arrayBuffer()));
     assert.equal(adminZipNames.length, 13, '50d: 管理员打包 ZIP 应精确包含全部 13 份 Word');
 
+    // 50d-2: 校验更新日志按北京时间每日自动呈现为当天日期文件名
+    const bjToday = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Shanghai',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+    const changelogMeta = (mEngRes.data.manuals || []).find((m: any) => m.id === 'changelog');
+    assert.ok(changelogMeta, '50d-2: 应返回 changelog 元数据');
+    assert.equal(changelogMeta.mdFile, `系统更新日志-${bjToday}.md`, '50d-2: 更新日志 mdFile 应为当天日期格式');
+    assert.equal(changelogMeta.docxFile, `系统更新日志-${bjToday}.docx`, '50d-2: 更新日志 docxFile 应为当天日期格式');
+    assert.ok(changelogMeta.shortTitle.includes(bjToday), '50d-2: 更新日志目录名称应包含当天日期');
+    assert.ok(
+      adminZipNames.includes(`系统更新日志-${bjToday}.docx`),
+      '50d-2: 打包 ZIP 内更新日志文件名应为当天日期格式'
+    );
+    const changelogDocxRes = await fetch(`${baseUrl}/api/manuals/changelog/docx`, {
+      headers: { Authorization: `Bearer ${engToken}` },
+    });
+    assert.equal(changelogDocxRes.status, 200);
+    const cdHeader = changelogDocxRes.headers.get('content-disposition') || '';
+    assert.ok(
+      cdHeader.includes(encodeURIComponent(`系统更新日志-${bjToday}.docx`)),
+      '50d-2: 单篇导出响应头应包含当天日期文件名'
+    );
+
     // 50e: 校验 manuals-manifest.json 与磁盘 .md SHA-256 完全一致
     const docsDir50 = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs');
     const manifest50 = JSON.parse(fs.readFileSync(path.join(docsDir50, 'manuals-manifest.json'), 'utf8'));

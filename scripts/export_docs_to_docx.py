@@ -412,10 +412,12 @@ def sync_docs(root: Path) -> int:
 
     zip_path = docs_dir / "操作手册.zip"
     tmp_zip = docs_dir / "操作手册.zip.tmp"
+    today_str = datetime.datetime.now().strftime("%Y-%m-%d")
     with zipfile.ZipFile(tmp_zip, "w", zipfile.ZIP_DEFLATED) as zout:
         for item in catalog:
             docx_file = word_dir / item["docxFile"]
-            zout.write(docx_file, item["docxFile"])
+            arc_name = f"系统更新日志-{today_str}.docx" if item["id"] == "changelog" else item["docxFile"]
+            zout.write(docx_file, arc_name)
     tmp_zip.replace(zip_path)
     print(f"Bundle: {zip_path.name} ({zip_path.stat().st_size} bytes)")
     return 0

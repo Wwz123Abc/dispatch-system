@@ -130,6 +130,33 @@ function searchMarkdown(content: string, queryLower: string): { matchCount: numb
   return { matchCount, snippets };
 }
 
+function getBeijingToday(): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
+function resolveDisplayNames(item: ManualCatalogItem) {
+  if (item.id === 'changelog') {
+    const today = getBeijingToday();
+    return {
+      title: `系统更新日志-${today}`,
+      shortTitle: `系统更新日志（${today}）`,
+      mdFile: `系统更新日志-${today}.md`,
+      docxFile: `系统更新日志-${today}.docx`,
+    };
+  }
+  return {
+    title: item.title,
+    shortTitle: item.shortTitle,
+    mdFile: item.mdFile,
+    docxFile: item.docxFile,
+  };
+}
+
 function buildManualMeta(
   item: ManualCatalogItem,
   role: UserRole,
@@ -141,15 +168,16 @@ function buildManualMeta(
   const mdStat = mdPath ? fs.statSync(mdPath) : null;
   const docxStat = docxPath ? fs.statSync(docxPath) : null;
   const recommended = item.recommendedFor.includes(role);
+  const display = resolveDisplayNames(item);
 
   return {
     id: item.id,
-    title: item.title,
-    shortTitle: item.shortTitle,
+    title: display.title,
+    shortTitle: display.shortTitle,
     category: item.category,
     summary: item.summary,
-    mdFile: item.mdFile,
-    docxFile: item.docxFile,
+    mdFile: display.mdFile,
+    docxFile: display.docxFile,
     order: item.order,
     recommended,
     updatedAt: m?.updatedAt || (mdStat ? mdStat.mtime.toISOString().slice(0, 16).replace('T', ' ') : ''),
@@ -188,7 +216,11 @@ manualsRouter.get('/manuals', requireAuth, (req, res) => {
       }
       const mdPath = resolveDocFile(DOCS_DIR, item.mdFile);
       const content = mdPath ? fs.readFileSync(mdPath, 'utf8') : '';
-      const titleHit = item.title.toLowerCase().includes(qLower) || item.summary.toLowerCase().includes(qLower);
+      const display = resolveDisplayNames(item);
+      const titleHit =
+        display.title.toLowerCase().includes(qLower) ||
+        display.mdFile.toLowerCase().includes(qLower) ||
+        item.summary.toLowerCase().includes(qLower);
       const bodyHit = searchMarkdown(content, qLower);
       const totalHits = bodyHit.matchCount + (titleHit ? 1 : 0);
       return {
@@ -223,8 +255,9 @@ manualsRouter.get('/manuals/bundle.zip', requireAuth, (req, res) => {
     const docxPath = resolveDocFile(WORD_DIR, item.docxFile);
     if (!docxPath) continue;
     const stat = fs.statSync(docxPath);
+    const display = resolveDisplayNames(item);
     entries.push({
-      name: item.docxFile,
+      name: display.docxFile,
       data: fs.readFileSync(docxPath),
       mtime: stat.mtime,
     });
@@ -311,11 +344,13 @@ manualsRouter.get('/manuals/:id/docx', requireAuth, (req, res) => {
     return;
   }
 
+  const display = resolveDisplayNames(item);
+
   writeAuditLog({
     module: '帮助与手册',
     action: '导出Word手册',
     targetCode: item.id,
-    detail: `${req.user!.displayName} (${role}) 导出了手册《${item.docxFile}》[IP: ${req.ip || 'unknown'}]`,
+    detail: `${req.user!.displayName} (${role}) 导出了手册《${display.docxFile}》[IP: ${req.ip || 'unknown'}]`,
     operatorName: req.user!.displayName,
     operatorRole: role,
   });
@@ -326,7 +361,7 @@ manualsRouter.get('/manuals/:id/docx', requireAuth, (req, res) => {
   );
   res.setHeader(
     'Content-Disposition',
-    `attachment; filename="${item.id}.docx"; filename*=UTF-8''${encodeURIComponent(item.docxFile)}`
+    `attachment; filename="${item.id}.docx"; filename*=UTF-8''${encodeURIComponent(display.docxFile)}`
   );
   res.sendFile(docxPath);
 });

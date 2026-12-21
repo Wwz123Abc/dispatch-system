@@ -175,7 +175,11 @@ export const ManualsPage: React.FC<ManualsPageProps> = ({
   }, [manuals, user.role]);
 
   const handleNavigateManualByFile = (mdFileName: string) => {
-    const target = manuals.find((m) => m.mdFile === mdFileName);
+    const target = manuals.find(
+      (m) =>
+        m.mdFile === mdFileName ||
+        (mdFileName.toUpperCase() === 'CHANGELOG.MD' && m.id === 'changelog')
+    );
     if (target) {
       setSelectedId(target.id);
       setMobileTocOpen(false);

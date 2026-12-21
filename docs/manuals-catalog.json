@@ -145,14 +145,14 @@
   },
   {
     "id": "changelog",
-    "title": "CHANGELOG（系统更新日志）",
+    "title": "系统更新日志（按日更新）",
     "shortTitle": "系统更新日志",
     "category": "通用与变更",
     "mdFile": "CHANGELOG.md",
     "docxFile": "CHANGELOG.docx",
     "roles": ["admin", "dispatcher", "pm", "hr", "engineer"],
     "recommendedFor": [],
-    "summary": "各里程碑版本的核心功能新增、业务口径调整与安全运维变更记录。",
+    "summary": "按日期（YYYY-MM-DD）每日汇总记录系统核心功能新增、业务口径调整与安全运维变更。",
     "order": 3
   }
 ]
