@@ -11151,6 +11151,31 @@ async function run() {
     assert.ok(listEng51.toolsUsed.includes('inspect_engineer'), '51e: 应触发无关键字空闲工程师列表查询');
     assert.ok(!listEng51.fullText.includes('standard_rate'), '51e: 列表查询不应泄露单价字段');
 
+    // 51f: 校验 fieldGlossary 字段词典提取、PM 精准口径作答及工程师脱敏摘要
+    assert.ok(
+      Array.isArray(sk51.fieldGlossary) && sk51.fieldGlossary.length >= 8,
+      '51f: system-knowledge.json 应包含 >= 8 条关键表单字段词典'
+    );
+    const pmQuote51 = await readSseChat(pmToken, {
+      message: '项目立项里面的基准报价是什么？',
+      currentTab: 'projects',
+    });
+    assert.ok(pmQuote51.toolsUsed.includes('search_system_knowledge'), '51f: PM 问基准报价应触发知识检索');
+    assert.ok(
+      pmQuote51.fullText.includes('60%') &&
+        pmQuote51.fullText.includes('项目立项登记') &&
+        pmQuote51.fullText.includes('售前'),
+      `51f: PM 回答应包含真实 60% 预警、项目立项登记与售前差异，实际: ${pmQuote51.fullText.slice(0, 200)}`
+    );
+    const engQuote51 = await readSseChat(engToken, {
+      message: '项目立项里面的基准报价是什么？',
+      currentTab: 'projects',
+    });
+    assert.ok(
+      engQuote51.fullText.includes('隐藏') && !engQuote51.fullText.includes('500000'),
+      '51f: 工程师问基准报价应提示对其隐藏且不泄露管理配置细节'
+    );
+
     console.log('✅ Test 51 (Agentic AI 智能助手：源码知识、RBAC 诊断、零财务脱敏、会话隔离与管理洞察) 验证通过');
 
     console.log('✅ 全部 51 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');

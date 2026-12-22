@@ -117,7 +117,7 @@ const ALL_TOOL_SCHEMAS: (OpenAiToolSchema & { roles: UserRole[] })[] = [
     function: {
       name: 'search_system_knowledge',
       description:
-        '检索系统核心业务规则、菜单权限、源码真实报错拦截原因以及当前登录角色可见的操作手册原文。',
+        '检索系统关键表单字段词典（精确按钮名、计算公式、预警阈值、可见权限）、核心业务规则、菜单权限、源码真实报错拦截原因以及当前登录角色可见的操作手册原文。凡被问及表单字段含义、按钮位置、权限归属或报错原因时应优先调用。',
       parameters: {
         type: 'object',
         properties: {
@@ -174,6 +174,7 @@ const SYNONYM_GROUPS: string[][] = [
   ['报工', '工时', '填报', '报不了', '不能报', '超派工', '待审', '驳回', '免审', '直通'],
   ['请假', '额度', '加班', '周六', '周日', '可用上限', '非项目', '预留'],
   ['归档', '结项', '验收', '暂停', '终止', '重启'],
+  ['立项', '项目立项登记', '基准报价', '报价', '售前', '转正', '转为正式项目', 'cbb', '物料', '周期标记', '重要度', 'd3', '归属维度'],
   ['入组', '成员', '借用', 'core', '跨业务', '认领', '开放池'],
   ['标签', '模板', '导入', 'csv', 'excel', '工号', '职级', '单价'],
   ['企微', '企业微信', '扫码', '免登', '部门树', '通讯录'],
@@ -267,8 +268,15 @@ export function searchKnowledgeForRole(role: UserRole, query: string) {
   sectionHits.sort((a, b) => b.score - a.score);
   const topSections = sectionHits.slice(0, 4);
 
-  // 同时检索源码提取的 system-knowledge.json（规则 + 真实拦截错误目录）
+  // 同时检索源码提取的 system-knowledge.json（字段词典 + 规则 + 真实拦截错误目录）
   const knowledgePath = path.join(DOCS_DIR, 'system-knowledge.json');
+  let matchedGlossary: {
+    field: string;
+    location: string;
+    meaning: string;
+    rules: string;
+    visibility: string;
+  }[] = [];
   let matchedRules: { topic: string; detail: string }[] = [];
   let matchedErrors: { module: string; status: number; message: string }[] = [];
   let menusSummary: { key: string; label: string }[] = [];
@@ -279,6 +287,43 @@ export function searchKnowledgeForRole(role: UserRole, query: string) {
       menusSummary = (k.menus || [])
         .filter((m: any) => Array.isArray(m.roles) && m.roles.includes(role))
         .map((m: any) => ({ key: m.key, label: m.label }));
+
+      const cleanQ = query.trim().toLowerCase();
+      matchedGlossary = (k.fieldGlossary || [])
+        .map((g: any) => {
+          const aliases = Array.isArray(g.aliases) ? g.aliases.join(' ') : '';
+          const fieldHay = `${g.field} ${aliases}`.toLowerCase();
+          const fullHay = `${fieldHay} ${g.location} ${g.meaning} ${g.rules}`.toLowerCase();
+          let sc = 0;
+          if (cleanQ.length >= 2 && fieldHay.includes(cleanQ)) sc += 8;
+          for (const t of terms) {
+            if (fieldHay.includes(t)) sc += 4;
+            else if (fullHay.includes(t)) sc += 1.5;
+          }
+          return { g, sc };
+        })
+        .filter((x: any) => x.sc > 0)
+        .sort((a: any, b: any) => b.sc - a.sc)
+        .slice(0, 3)
+        .map((x: any) => {
+          const g = x.g;
+          if (role === 'engineer' && g.managementOnly) {
+            return {
+              field: g.field,
+              location: '管理侧项目立项/档案配置表单（不对工程师角色开放）',
+              meaning: '该字段属于管理侧商务/核算配置项，系统已对「工程师」角色自动隐藏脱敏，不影响您的日常入组与报工操作。',
+              rules: '如需了解具体项目工时或阶段安排，可在「项目与项目组」查看阶段工时计划或联系项目 PM。',
+              visibility: g.visibility,
+            };
+          }
+          return {
+            field: g.field,
+            location: g.location,
+            meaning: g.meaning,
+            rules: g.rules,
+            visibility: g.visibility,
+          };
+        });
 
       matchedRules = (k.coreRules || [])
         .map((r: any) => {
@@ -319,6 +364,7 @@ export function searchKnowledgeForRole(role: UserRole, query: string) {
     citations,
     data: {
       visibleMenusForCurrentRole: menusSummary,
+      matchedFieldGlossary: matchedGlossary,
       matchedCoreRules: matchedRules,
       matchedBackendGuards: matchedErrors,
       matchedManualSections: topSections,

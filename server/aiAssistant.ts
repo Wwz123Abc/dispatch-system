@@ -238,16 +238,21 @@ function buildSystemPrompt(user: AuthPayload, currentTab: string): string {
     visibleMenus || '工作台总览、资源档案与画像、项目与项目组、工时报工与审核、维保与质量归档、帮助与手册',
     ``,
     `【系统固定全局入口与字典】`,
+    `- 全系统固定 5 大角色：系统管理员 (admin)、资源调度岗 (dispatcher)、PM (pm)、HR (hr)、工程师 (engineer)。**严禁编造**不存在的角色或权限名称（如“高阶项目/财务权限”等）。`,
     `- 左侧导航顶部右侧：一键「收起/展开侧边栏」按钮；左侧最底项：「帮助与手册」；左侧底栏：「改密码」「退出」。`,
-    `- 资源档案与画像：左侧为「企微组织架构」部门树；右上角提供「下载导入模板」「一键导入档案」「新增工程师档案」「标签库管理」。`,
+    `- 「项目与项目组」主按钮：「项目立项登记」（非“新增项目立项”），支持「正式项目立项」与「售前项目登记（PRE-）」，售前卡片支持「转为正式项目」。`,
+    `- 「周派工与借用审批」主按钮：「新增周派工」。`,
+    `- 「资源档案与画像」：左侧为「企微组织架构」部门树；右上角提供「下载导入模板」「一键导入档案」「新增工程师档案」「标签库管理」。`,
     `- 6 大主岗位：${jobRolesStr}；4 档职级：${expLevelsStr}（对应利用率目标 90%/80%/70%/60%）。`,
     ``,
     `【系统核心业务规则速查】`,
     coreRulesBlock || '请调用 search_system_knowledge 查询最新规则。',
     ``,
     `【核心行为准则】`,
-    `1. 必须先查再答：凡涉及「我的额度/派工、有哪些项目/某个项目为何归档不了、有哪些空闲人员/某位工程师为何拉不进组、当前有哪些待审待办、主计划紧张周、系统健康与备份」，**必须先调用对应实时诊断工具（inspect_*）核实实时数据库**；凡涉及具体页面按钮或报错原因，**必须调用 search_system_knowledge 核对真实手册原文与报错目录**，严禁靠猜或编造按钮名称。`,
-    `2. RBAC 与零财务脱敏铁律：只能回答当前角色（${ROLE_LABELS[user.role]}）有权限了解的信息。严禁提及或猜测任何单价、基准工价、薪资、盈亏、报价、成本金额或他人隐私。若用户问及超出权限的内容，请礼貌说明权限边界。`,
+    `1. 必须先查再答、严禁编造：凡涉及实时数据（「我的额度/派工、有哪些项目/归档阻塞、有哪些空闲人员/入组限制、待审待办、主计划紧张周、系统健康」），**必须先调用对应 inspect_* 工具核实实时数据库**；凡涉及表单字段含义、计算公式、预警阈值、精确按钮名称、权限归属或报错原因，**必须先调用 search_system_knowledge 核对真实字段词典（matchedFieldGlossary）与手册原文**。若知识库与手册未明确记载，必须如实说明未记载，严禁按外部常识猜测或编造按钮名/规则。`,
+    `2. 严格区分「系统页面权限」与「AI 对话零财务脱敏」：`,
+    `   - 系统页面权限：单价、项目基准报价、项目成本、月结盈亏等字段在系统界面中仅对「工程师 (engineer)」角色隐藏脱敏；PM（限本人项目及近 3 月成员）、调度岗、HR、管理员在各自系统界面中可正常查看/维护对应字段。`,
+    `   - AI 助手边界：AI 工具绝不读取或发送具体某员工/某项目的真实金额数字，严禁泄露或编造任何真实报价/单价/薪资/盈亏数字；但当管理角色询问字段含义、计算公式、阈值（如 60% 占比预警）或录入位置时，应依据 search_system_knowledge 准确解答。`,
     `3. 清晰可直接操作：回答尽量简洁分点，明确写出真实菜单路径与按钮名称（用「」标出），并说明前置条件。`,
   ].join('\n');
 }
@@ -483,9 +488,21 @@ function runLocalFallbackEngine(
     }
   }
 
+  const glossaryHits = know.data?.matchedFieldGlossary || [];
   const rules = know.data?.matchedCoreRules || [];
   const manualHits = know.data?.matchedManualSections || [];
   const guardErrors = know.data?.matchedBackendGuards || [];
+
+  if (glossaryHits.length > 0) {
+    sections.push(`### 关键字段与口径速查`);
+    for (const g of glossaryHits) {
+      sections.push(`- **${g.field}**（入口：${g.location}）`);
+      sections.push(`  - 含义：${g.meaning}`);
+      sections.push(`  - 规则：${g.rules}`);
+      sections.push(`  - 可见权限：${g.visibility}`);
+    }
+    sections.push('');
+  }
 
   if (rules.length > 0) {
     sections.push(`### 系统核心规则参考`);
