@@ -4401,6 +4401,22 @@ async function run() {
     assert.equal(fs.existsSync(keepOtherPath), true, '非备份文件不应被清理');
     assert.ok(fs.existsSync(path.join(bkDir, createdBkName)), '新创建的备份应保留');
 
+    // 兼容宿主机 cron / pre_deploy 快照展示与过期清理
+    const cronBkName = 'ers_backup_20261222_030000.sqlite';
+    const preDeployBkName = 'pre_deploy_20200101_010000.sqlite';
+    fs.writeFileSync(path.join(bkDir, cronBkName), 'cron-dummy');
+    fs.writeFileSync(path.join(bkDir, preDeployBkName), 'predeploy-dummy');
+    const listCompatRes = await req('/api/admin/backups', {}, adminToken);
+    assert.equal(listCompatRes.status, 200);
+    const cronItem = (listCompatRes.data.backups || []).find((b: any) => b.filename === cronBkName);
+    const preDeployItem = (listCompatRes.data.backups || []).find((b: any) => b.filename === preDeployBkName);
+    assert.equal(cronItem?.source, 'cron', '应识别宿主机定时备份源为 cron');
+    assert.equal(preDeployItem?.source, 'pre_deploy', '应识别发版前快照源为 pre_deploy');
+    fs.utimesSync(path.join(bkDir, preDeployBkName), oldTime, oldTime);
+    const prunedPreDeploy = pruneExpiredBackups(30);
+    assert.equal(prunedPreDeploy, 1, '过期 pre_deploy 快照应被自动清理');
+    assert.equal(fs.existsSync(path.join(bkDir, preDeployBkName)), false);
+
     // 24. v2.1.3 工程师端体验优化与整小时工时强制校验回归测试
     console.log('24. [v2.1.3] 测试开放池认领三态字段与整小时工时强制校验...');
 
@@ -11263,6 +11279,68 @@ async function run() {
     assert.ok(
       engQuote51.fullText.includes('隐藏') && !engQuote51.fullText.includes('500000'),
       '51f: 工程师问基准报价应提示对其隐藏且不泄露管理配置细节'
+    );
+
+    // 51g: 复核 P0-NEW-1 (主计划瓶颈真实口径+零财务脱敏)、P1-NEW-1 (/api/ai-llm/test SSRF+禁跨地址复用密钥)、P1-NEW-3 (多账号不翻倍)
+    const ssrfTestRes = await req(
+      '/api/ai-llm/test',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          apiBaseUrl: 'http://127.0.0.1:3080/v1',
+          apiKey: 'sk-test-1234',
+          modelName: 'test-model',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(ssrfTestRes.status, 400, '51g: /api/ai-llm/test 应拦截私网/本机 SSRF 地址');
+
+    db.prepare(
+      `UPDATE ai_llm_config SET api_base_url = 'https://api.deepseek.com/v1', api_key = 'sk-saved-secret' WHERE id = 1`
+    ).run();
+    const crossBaseKeyRes = await req(
+      '/api/ai-llm/test',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          apiBaseUrl: 'https://evil-example.com/v1',
+          apiKey: 'sk-s****cret',
+          modelName: 'deepseek-chat',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(crossBaseKeyRes.status, 400, '51g: 更换 Base URL 测试时严禁复用库内已保存密钥');
+    db.prepare(`UPDATE ai_llm_config SET enabled = 0, api_key = '' WHERE id = 1`).run();
+
+    const mpChat51 = await readSseChat(pmToken, {
+      message: '帮我看看未来 6 周主计划有哪些紧张周和缺口岗位',
+      currentTab: 'master-plan',
+    });
+    assert.ok(mpChat51.toolsUsed.includes('inspect_master_plan_bottleneck'), '51g: 主计划提问应触发瓶颈诊断工具');
+    assert.ok(
+      !mpChat51.fullText.includes('totalDemandCost'),
+      '51g: 主计划诊断结果绝不可泄露 totalDemandCost 等财务字段'
+    );
+
+    const engRow51 = db.prepare(`SELECT id, engineer_code FROM engineers WHERE is_active = 1 LIMIT 1`).get() as {
+      id: number;
+      engineer_code: string;
+    };
+    const beforeCnt51 = (db.prepare(`SELECT COUNT(*) as c FROM engineers WHERE is_active = 1`).get() as { c: number }).c;
+    db.prepare(
+      `INSERT INTO users (username, password_hash, display_name, role, engineer_id, is_active) VALUES (?, ?, ?, 'engineer', ?, 0)`
+    ).run(`old_dup_${Date.now()}`, 'dummy', '历史停用副号', engRow51.id);
+    const listDupCheck51 = await readSseChat(adminToken, {
+      message: '现在公司共有多少在职工程师？',
+      currentTab: 'engineers',
+    });
+    assert.ok(listDupCheck51.toolsUsed.includes('inspect_engineer'), '51g: 应触发工程师统计');
+    assert.ok(
+      listDupCheck51.fullText.includes(`匹配 ${beforeCnt51} 人`) ||
+        listDupCheck51.fullText.includes(`共 ${beforeCnt51} 人`),
+      `51g: 多账号历史停用记录不应导致工程师人数翻倍（应为 ${beforeCnt51} 人）`
     );
 
     console.log('✅ Test 51 (Agentic AI 智能助手：源码知识、RBAC 诊断、零财务脱敏、会话隔离与管理洞察) 验证通过');

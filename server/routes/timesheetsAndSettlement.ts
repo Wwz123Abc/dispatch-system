@@ -2604,6 +2604,7 @@ timesheetsAndSettlementRouter.get('/dashboard/overview', requireAuth, (req, res)
              LEFT JOIN timesheets t ON t.engineer_id = e.id AND t.status = '通过'
              LEFT JOIN projects p ON p.id = t.project_id
              WHERE e.resource_type = 'CORE'
+               AND COALESCE(e.is_active, 1) = 1
                AND EXISTS (
                  SELECT 1 FROM project_members pm
                  JOIN projects mp ON mp.id = pm.project_id
@@ -2621,6 +2622,7 @@ timesheetsAndSettlementRouter.get('/dashboard/overview', requireAuth, (req, res)
              LEFT JOIN timesheets t ON t.engineer_id = e.id AND t.status = '通过'
              LEFT JOIN projects p ON p.id = t.project_id
              WHERE e.resource_type = 'CORE'
+               AND COALESCE(e.is_active, 1) = 1
              GROUP BY e.id`
           )
           .all()

@@ -79,6 +79,53 @@ export function isLlmReady(cfg = getAiLlmConfig()): boolean {
   return Number(cfg.enabled) === 1 && Boolean(String(cfg.api_key || '').trim());
 }
 
+export function validateExternalLlmBaseUrl(
+  rawUrl: string
+): { ok: true; normalizedUrl: string } | { ok: false; error: string } {
+  const normalizedUrl = String(rawUrl || '').trim().replace(/\/+$/, '');
+  if (!normalizedUrl) {
+    return { ok: false, error: 'AI 接口地址不能为空' };
+  }
+  try {
+    const parsedUrl = new URL(normalizedUrl);
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      return { ok: false, error: 'AI 接口地址仅支持 http 或 https 协议' };
+    }
+    if (process.env.ERS_ALLOW_PRIVATE_LLM !== '1') {
+      const host = parsedUrl.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+      const isPrivateOrLocal =
+        host === 'localhost' ||
+        host === '0.0.0.0' ||
+        host === '::1' ||
+        host === '::' ||
+        host.startsWith('127.') ||
+        host.startsWith('::ffff:127.') ||
+        host.startsWith('10.') ||
+        host.startsWith('::ffff:10.') ||
+        host.startsWith('192.168.') ||
+        host.startsWith('::ffff:192.168.') ||
+        host.startsWith('169.254.') ||
+        host.startsWith('::ffff:169.254.') ||
+        host.startsWith('fc') ||
+        host.startsWith('fd') ||
+        host.startsWith('fe80:') ||
+        /^(?:::ffff:)?172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+        host.endsWith('.local') ||
+        host.endsWith('.internal');
+      if (isPrivateOrLocal) {
+        return {
+          ok: false,
+          error:
+            '安全限制：AI 接口地址不允许指向本机或内网私有地址（如需启用私有模型请设置 ERS_ALLOW_PRIVATE_LLM=1）',
+        };
+      }
+    }
+    return { ok: true, normalizedUrl };
+  } catch {
+    return { ok: false, error: `无效的 AI 接口地址：${normalizedUrl}` };
+  }
+}
+
 const TAB_LABELS: Record<string, { label: string; roles: UserRole[] }> = {
   dashboard: { label: '工作台总览', roles: ['admin', 'dispatcher', 'pm', 'hr', 'engineer'] },
   engineers: { label: '资源档案与画像', roles: ['admin', 'dispatcher', 'pm', 'hr', 'engineer'] },
@@ -475,6 +522,13 @@ function runLocalFallbackEngine(
       } else {
         sections.push(`- ✅ 未来 6 周供需总体平稳，暂无明显超载缺口。`);
       }
+      if (res.data.bottleneckRoles?.length > 0) {
+        sections.push(
+          `- **主要瓶颈岗位**：${res.data.bottleneckRoles
+            .map((r: any) => `${r.jobRole}（累计缺口 \`${r.totalGapHours}h\`，峰值 \`${r.peakGapWeek}\` \`${r.peakGapHours}h\`）`)
+            .join('；')}`
+        );
+      }
       sections.push('');
     } else if (res.toolName === 'inspect_system_health' && res.data?.dbIntegrity) {
       sections.push(`### 系统运行健康状态`);
@@ -596,6 +650,7 @@ export async function runAiAssistantStream(params: {
             tools,
             tool_choice: round < 3 ? 'auto' : 'none',
           }),
+          redirect: 'error',
           signal: AbortSignal.timeout(timeoutMs),
         });
         if (!resp.ok) {
@@ -650,6 +705,7 @@ export async function runAiAssistantStream(params: {
             max_tokens: 1600,
             messages,
           }),
+          redirect: 'error',
           signal: AbortSignal.timeout(timeoutMs),
         });
         if (!finalResp.ok) throw new Error(`HTTP ${finalResp.status}`);

@@ -4,7 +4,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { db, DB_PATH, writeAuditLog } from './db.js';
 import { getLocalDateStr, getLocalDateTimeStr } from '../src/shared/domain.js';
 
-export type BackupSource = 'auto' | 'manual';
+export type BackupSource =
+  | 'auto'
+  | 'manual'
+  | 'cron'
+  | 'pre_deploy'
+  | 'pre_restore'
+  | 'pre_initprod';
 
 export interface BackupConfig {
   enabled: boolean;
@@ -22,8 +28,43 @@ export interface BackupItem {
   createdAt: string;
 }
 
-const BACKUP_FILENAME_RE =
+const BACKUP_APP_RE =
   /^ers_(auto|manual)_(\d{4}-\d{2}-\d{2})_(\d{2}-\d{2}-\d{2})(?:_\d{1,3})?\.sqlite$/;
+const BACKUP_CRON_RE = /^ers_backup_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})\.sqlite$/;
+const BACKUP_PRE_DEPLOY_RE = /^pre_deploy_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})\.sqlite$/;
+const BACKUP_PRE_OP_ISO_RE =
+  /^ers_(pre_restore|pre_initprod)_(\d{4}-\d{2}-\d{2})[_T](\d{2}-\d{2}-\d{2})\.sqlite$/;
+const BACKUP_PRE_RESTORE_COMPACT_RE =
+  /^ers_pre_restore_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})\.sqlite$/;
+
+export function parseBackupFilename(
+  name: string
+): { source: BackupSource; createdAt: string } | null {
+  if (!name || name.includes('/') || name.includes('\\') || name.includes('..')) {
+    return null;
+  }
+  let m = name.match(BACKUP_APP_RE);
+  if (m) {
+    return { source: m[1] as BackupSource, createdAt: `${m[2]} ${m[3].replace(/-/g, ':')}` };
+  }
+  m = name.match(BACKUP_CRON_RE);
+  if (m) {
+    return { source: 'cron', createdAt: `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}` };
+  }
+  m = name.match(BACKUP_PRE_DEPLOY_RE);
+  if (m) {
+    return { source: 'pre_deploy', createdAt: `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}` };
+  }
+  m = name.match(BACKUP_PRE_OP_ISO_RE);
+  if (m) {
+    return { source: m[1] as BackupSource, createdAt: `${m[2]} ${m[3].replace(/-/g, ':')}` };
+  }
+  m = name.match(BACKUP_PRE_RESTORE_COMPACT_RE);
+  if (m) {
+    return { source: 'pre_restore', createdAt: `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}` };
+  }
+  return null;
+}
 
 function clampInt(raw: string | undefined, fallback: number, min: number, max: number): number {
   if (raw === undefined || raw.trim() === '') return fallback;
@@ -59,10 +100,7 @@ export function getBackupConfig(): BackupConfig {
 }
 
 export function isSafeBackupFilename(name: string): boolean {
-  if (!name || name.includes('/') || name.includes('\\') || name.includes('..')) {
-    return false;
-  }
-  return BACKUP_FILENAME_RE.test(name);
+  return parseBackupFilename(name) !== null;
 }
 
 export function pruneExpiredBackups(retentionDays = getBackupConfig().retentionDays): number {
@@ -157,8 +195,8 @@ export function createBackupSnapshot(
     operatorRole,
   });
 
-  const m = filename.match(BACKUP_FILENAME_RE);
-  const createdAt = m ? `${m[2]} ${m[3].replace(/-/g, ':')}` : getLocalDateTimeStr();
+  const parsed = parseBackupFilename(filename);
+  const createdAt = parsed ? parsed.createdAt : getLocalDateTimeStr();
 
   return {
     filename,
@@ -175,8 +213,8 @@ export function listBackupSnapshots(): { backups: BackupItem[]; config: BackupCo
   const items: { item: BackupItem; mtimeMs: number }[] = [];
 
   for (const entry of fs.readdirSync(dir)) {
-    const m = entry.match(BACKUP_FILENAME_RE);
-    if (!m) continue;
+    const parsed = parseBackupFilename(entry);
+    if (!parsed) continue;
     const fullPath = path.join(dir, entry);
     try {
       const stat = fs.statSync(fullPath);
@@ -185,9 +223,9 @@ export function listBackupSnapshots(): { backups: BackupItem[]; config: BackupCo
         mtimeMs: stat.mtimeMs,
         item: {
           filename: entry,
-          source: m[1] as BackupSource,
+          source: parsed.source,
           sizeBytes: stat.size,
-          createdAt: `${m[2]} ${m[3].replace(/-/g, ':')}`,
+          createdAt: parsed.createdAt,
         },
       });
     } catch {

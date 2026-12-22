@@ -9,6 +9,11 @@ export function seedDatabase(forceReset = false): void {
   if (forceReset) {
     db.exec(`
       PRAGMA foreign_keys = OFF;
+      DROP TABLE IF EXISTS ai_chat_messages;
+      DROP TABLE IF EXISTS ai_chat_sessions;
+      DROP TABLE IF EXISTS engineer_tags;
+      DROP TABLE IF EXISTS engineer_tag_groups;
+      DROP TABLE IF EXISTS wecom_departments;
       DROP TABLE IF EXISTS wecom_notify_logs;
       DROP TABLE IF EXISTS wecom_config;
       DROP TABLE IF EXISTS master_plan_adjustments;

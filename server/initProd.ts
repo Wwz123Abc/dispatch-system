@@ -34,6 +34,11 @@ function initProduction() {
 
   db.exec(`
     PRAGMA foreign_keys = OFF;
+    DELETE FROM ai_chat_messages;
+    DELETE FROM ai_chat_sessions;
+    DELETE FROM engineer_tags;
+    DELETE FROM engineer_tag_groups;
+    DELETE FROM wecom_departments;
     DELETE FROM wecom_notify_logs;
     DELETE FROM wecom_config;
     DELETE FROM master_plan_adjustments;

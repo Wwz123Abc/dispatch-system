@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { db } from './db.js';
 import type { AuthPayload } from './auth.js';
 import { getEngineerWeeklyQuotaSummary } from './helpers.js';
-import { buildMasterResourcePlan } from './masterPlan.js';
+import { buildDemandSupplyPlan } from './masterPlanDemand.js';
 import { listBackupSnapshots } from './backup.js';
 import { getCurrentMonthCode, getCurrentWeekCode, type UserRole } from '../src/shared/domain.js';
 
@@ -722,6 +722,9 @@ export function executeAiTool(
     }
 
     let rows: Record<string, any>[] = [];
+    const singleUserJoin = `LEFT JOIN users u ON u.id = (
+      SELECT id FROM users WHERE engineer_id = e.id ORDER BY is_active DESC, id DESC LIMIT 1
+    )`;
     if (kw) {
       const like = `%${kw}%`;
       rows = db
@@ -730,29 +733,32 @@ export function executeAiTool(
                   e.status, e.is_active, e.skill_tags, u.department,
                   u.wecom_userid
            FROM engineers e
-           LEFT JOIN users u ON u.engineer_id = e.id
+           ${singleUserJoin}
            WHERE e.name LIKE ? OR e.engineer_code LIKE ?
            ORDER BY e.is_active DESC, e.id DESC LIMIT 5`
         )
         .all(like, like) as Record<string, any>[];
     } else {
+      const conds: string[] = [`e.is_active = 1`];
+      const params: any[] = [];
+      if (jobRoleFilter) {
+        conds.push(`e.job_role = ?`);
+        params.push(jobRoleFilter);
+      }
+      if (onlyUnboundWecom) {
+        conds.push(`(u.wecom_userid IS NULL OR TRIM(u.wecom_userid) = '')`);
+      }
       rows = db
         .prepare(
           `SELECT e.id, e.engineer_code, e.name, e.job_role, e.exp_level, e.resource_type, e.home_business,
                   e.status, e.is_active, e.skill_tags, u.department,
                   u.wecom_userid
            FROM engineers e
-           LEFT JOIN users u ON u.engineer_id = e.id
-           WHERE e.is_active = 1
-           ORDER BY e.id DESC LIMIT 60`
+           ${singleUserJoin}
+           WHERE ${conds.join(' AND ')}
+           ORDER BY e.id DESC`
         )
-        .all() as Record<string, any>[];
-      if (jobRoleFilter) {
-        rows = rows.filter((r) => r.job_role === jobRoleFilter);
-      }
-      if (onlyUnboundWecom) {
-        rows = rows.filter((r) => !r.wecom_userid);
-      }
+        .all(...params) as Record<string, any>[];
     }
 
     if (rows.length === 0) {
@@ -1028,19 +1034,50 @@ export function executeAiTool(
       };
     }
     const sw = String(args?.startWeek || '').trim() || getCurrentWeekCode();
-    const plan = buildMasterResourcePlan({ granularity: 'week', startWeek: sw, horizon: 6 });
-    const kpis = (plan as any).kpis || {};
-    const timeline = Array.isArray((plan as any).timeline) ? (plan as any).timeline : [];
-    const tenseWeeks = timeline
-      .filter((w: any) => Number(w.gapHours || 0) > 0 || Number(w.gapRate || 0) > 0.15)
+    const plan = buildDemandSupplyPlan({ granularity: 'week', startWeek: sw, horizon: 6 });
+    const rawSummary = (plan as any).summary || {};
+    // 严格零财务脱敏：剔除 totalDemandCost，仅保留工时、人头与紧张/闲置计数
+    const kpis = {
+      totalDemandHours: Number(rawSummary.totalDemandHours || 0),
+      totalNormalSupplyHours: Number(rawSummary.totalNormalSupplyHours || 0),
+      totalEffectiveSupplyHours: Number(rawSummary.totalEffectiveSupplyHours || 0),
+      totalHardGapHours: Number(rawSummary.totalHardGapHours || 0),
+      tightCount: Number(rawSummary.tightCount || 0),
+      idleCount: Number(rawSummary.idleCount || 0),
+      avgDemandHeadcount: Number(rawSummary.avgDemandHeadcount || 0),
+      avgSupplyHeadcount: Number(rawSummary.avgSupplyHeadcount || 0),
+    };
+    const buckets = Array.isArray((plan as any).buckets) ? (plan as any).buckets : [];
+    const tenseWeeks = buckets
+      .filter((b: any) => b.tensionStatus === '紧张' || Number(b.normalGapHours || 0) > 0)
       .slice(0, 6)
-      .map((w: any) => ({
-        periodKey: w.periodKey,
-        demandHours: w.demandHours,
-        supplyHours: w.supplyHours,
-        gapHours: w.gapHours,
-        gapRatePct: Number((Number(w.gapRate || 0) * 100).toFixed(1)),
+      .map((b: any) => ({
+        periodKey: b.weekCode,
+        demandHours: Number(b.demandHours || 0),
+        supplyHours: Number(b.normalSupplyHours || 0),
+        gapHours: Number(b.normalGapHours || 0),
+        gapRatePct: Number((Number(b.normalGapRate || 0) * 100).toFixed(1)),
+        hardGapHours: Number(b.remainingHardGapHours || 0),
+        tensionStatus: b.tensionStatus,
       }));
+    const roleGapAcc = new Map<string, { totalGapHours: number; peakGapWeek: string; peakGapHours: number }>();
+    for (const r of (plan as any).overtimeByRole || []) {
+      const gap = Number(r.normalGapHours || 0);
+      if (gap <= 0) continue;
+      const roleName = String(r.category || '').trim();
+      if (!roleName) continue;
+      const prev = roleGapAcc.get(roleName) || { totalGapHours: 0, peakGapWeek: '', peakGapHours: 0 };
+      prev.totalGapHours = Math.round((prev.totalGapHours + gap) * 10) / 10;
+      if (gap > prev.peakGapHours) {
+        prev.peakGapHours = Math.round(gap * 10) / 10;
+        prev.peakGapWeek = String(r.weekCode || '');
+      }
+      roleGapAcc.set(roleName, prev);
+    }
+    const bottleneckRoles = Array.from(roleGapAcc.entries())
+      .sort((a, b) => b[1].totalGapHours - a[1].totalGapHours)
+      .slice(0, 3)
+      .map(([jobRole, stat]) => ({ jobRole, ...stat }));
     const scenarioCnt = (db.prepare(`SELECT COUNT(*) as c FROM master_plan_scenarios`).get() as { c: number }).c;
     const adjCnt = (db.prepare(`SELECT COUNT(*) as c FROM master_plan_adjustments`).get() as { c: number }).c;
 
@@ -1052,6 +1089,7 @@ export function executeAiTool(
         startWeek: sw,
         kpis,
         tenseWeeks,
+        bottleneckRoles,
         savedScenariosCount: scenarioCnt,
         appliedAdjustmentsCount: adjCnt,
       },

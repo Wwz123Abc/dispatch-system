@@ -74,9 +74,9 @@ cp /etc/nginx/sites-available/dispatch-prod "${TMP_CFG_DIR}/nginx-dispatch-prod.
 tar -czf "${CFG_TAR}" -C "${TMP_CFG_DIR}" .
 chmod 600 "${CFG_TAR}"
 
-# 5. 留存清理：主目录保留 30 天，二级目录常规快照保留 60 天，月度快照保留 365 天
-find "${PRIMARY_BACKUP_DIR}" \( -name 'ers_backup_*.sqlite' -o -name 'ers_backup_*.sqlite.sha256' \) -mtime +30 -delete 2>/dev/null || \
-  sudo -n find "${PRIMARY_BACKUP_DIR}" \( -name 'ers_backup_*.sqlite' -o -name 'ers_backup_*.sqlite.sha256' \) -mtime +30 -delete
+# 5. 留存清理：主目录保留 30 天（含发版前快照），二级目录常规快照保留 60 天，月度快照保留 365 天
+find "${PRIMARY_BACKUP_DIR}" \( -name 'ers_backup_*.sqlite' -o -name 'ers_backup_*.sqlite.sha256' -o -name 'pre_deploy_*.sqlite' \) -mtime +30 -delete 2>/dev/null || \
+  sudo -n find "${PRIMARY_BACKUP_DIR}" \( -name 'ers_backup_*.sqlite' -o -name 'ers_backup_*.sqlite.sha256' -o -name 'pre_deploy_*.sqlite' \) -mtime +30 -delete
 find "${SECONDARY_BACKUP_DIR}" \( -name 'ers_backup_*.sqlite' -o -name 'ers_backup_*.sqlite.sha256' \) -mtime +60 -delete
 find "${SECONDARY_BACKUP_DIR}" -name 'ers_monthly_*.sqlite' -mtime +365 -delete
 

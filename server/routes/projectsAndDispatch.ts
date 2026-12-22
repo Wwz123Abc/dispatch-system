@@ -1,6 +1,7 @@
 import { Router, type Response } from 'express';
 import { db, writeAuditLog } from '../db.js';
 import { requireAuth, requireRoles, type AuthPayload } from '../auth.js';
+import { validateExternalLlmBaseUrl } from '../aiAssistant.js';
 import {
   nextCode,
   countWeekdaysBetween,
@@ -5621,12 +5622,27 @@ projectsAndDispatchRouter.patch(
       res.status(400).json({ error: `当前派工单状态为「${existing.dispatch_status}」，终态单据不可修订` });
       return;
     }
-    if (dispProj && ['暂停', '已终止', '归档'].includes(dispProj.status)) {
+    if (dispProj && ['已终止', '归档'].includes(dispProj.status)) {
       res.status(400).json({ error: `所属项目「${dispProj.name}」当前状态为「${dispProj.status}」，不可修订派工` });
       return;
     }
     const { dispatchHours, dueDate, stageName, revisionReason, dispatchStatus } =
       req.body || {};
+    if (dispProj && dispProj.status === '暂停') {
+      const isCancelOnly = dispatchStatus === '已撤销';
+      const isPureReduce =
+        dispatchHours !== undefined &&
+        Number(dispatchHours) < Number(existing.dispatch_hours || 0) &&
+        (dispatchStatus === undefined || dispatchStatus === existing.dispatch_status) &&
+        stageName === undefined &&
+        dueDate === undefined;
+      if (!isCancelOnly && !isPureReduce) {
+        res.status(400).json({
+          error: `所属项目「${dispProj.name}」当前为「暂停」状态，仅允许减派工时或撤销派工以释放产能`,
+        });
+        return;
+      }
+    }
     if (dispatchStatus !== undefined && !['待确认', '已派工', '超派工待协调', '已完成', '已撤销'].includes(String(dispatchStatus))) {
       res.status(400).json({ error: `无效的派工状态：${dispatchStatus}` });
       return;
@@ -6672,37 +6688,13 @@ projectsAndDispatchRouter.put(
       | Record<string, any>
       | undefined;
     const nextEnabled = enabled ? 1 : 0;
-    const nextBaseUrl = String(apiBaseUrl || existing?.api_base_url || 'https://api.deepseek.com/v1').trim();
-    try {
-      const parsedUrl = new URL(nextBaseUrl);
-      if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-        res.status(400).json({ error: 'AI 接口地址仅支持 http 或 https 协议' });
-        return;
-      }
-      if (process.env.ERS_ALLOW_PRIVATE_LLM !== '1') {
-        const host = parsedUrl.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-        const isPrivateOrLocal =
-          host === 'localhost' ||
-          host === '0.0.0.0' ||
-          host === '::1' ||
-          host.startsWith('127.') ||
-          host.startsWith('10.') ||
-          host.startsWith('192.168.') ||
-          host.startsWith('169.254.') ||
-          host.startsWith('fc') ||
-          host.startsWith('fd') ||
-          /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-          host.endsWith('.local') ||
-          host.endsWith('.internal');
-        if (isPrivateOrLocal) {
-          res.status(400).json({ error: '安全限制：AI 接口地址不允许指向本机或内网私有地址（如需启用私有模型请设置 ERS_ALLOW_PRIVATE_LLM=1）' });
-          return;
-        }
-      }
-    } catch {
-      res.status(400).json({ error: `无效的 AI 接口地址：${nextBaseUrl}` });
+    const rawBaseUrl = String(apiBaseUrl || existing?.api_base_url || 'https://api.deepseek.com/v1').trim();
+    const urlCheck = validateExternalLlmBaseUrl(rawBaseUrl);
+    if (!urlCheck.ok) {
+      res.status(400).json({ error: urlCheck.error });
       return;
     }
+    const nextBaseUrl = urlCheck.normalizedUrl;
     const nextModel = String(modelName || existing?.model_name || 'deepseek-chat').trim();
     if (!nextModel) {
       res.status(400).json({ error: '模型名称不能为空' });

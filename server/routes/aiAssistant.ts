@@ -6,6 +6,7 @@ import {
   getQuickPromptsForUser,
   isLlmReady,
   runAiAssistantStream,
+  validateExternalLlmBaseUrl,
 } from '../aiAssistant.js';
 import { getLocalDateTimeStr } from '../../src/shared/domain.js';
 
@@ -225,12 +226,26 @@ aiAssistantRouter.post('/ai-assistant/chat', requireAuth, async (req, res) => {
 // 4. 管理员：测试 AI 大模型连通性
 aiAssistantRouter.post('/ai-llm/test', requireAuth, requireRoles('admin'), async (req, res) => {
   const saved = getAiLlmConfig();
-  const baseUrl = String(req.body?.apiBaseUrl || saved.api_base_url || 'https://api.deepseek.com/v1')
+  const savedBaseUrl = String(saved.api_base_url || 'https://api.deepseek.com/v1')
     .trim()
     .replace(/\/+$/, '');
+  const rawBaseUrl = String(req.body?.apiBaseUrl || savedBaseUrl).trim();
+  const urlCheck = validateExternalLlmBaseUrl(rawBaseUrl);
+  if (!urlCheck.ok) {
+    res.status(400).json({ error: urlCheck.error });
+    return;
+  }
+  const baseUrl = urlCheck.normalizedUrl;
+
   const rawInputKey = String(req.body?.apiKey || '').trim();
-  const apiKey =
-    rawInputKey && !rawInputKey.includes('****') ? rawInputKey : String(saved.api_key || '').trim();
+  const hasNewPlainKey = Boolean(rawInputKey && !rawInputKey.includes('****'));
+  if (!hasNewPlainKey && baseUrl !== savedBaseUrl) {
+    res.status(400).json({
+      error: '安全限制：更换 AI 接口地址测试时，请重新填写明文 API Key，禁止跨地址复用已保存密钥',
+    });
+    return;
+  }
+  const apiKey = hasNewPlainKey ? rawInputKey : String(saved.api_key || '').trim();
   const modelName = String(req.body?.modelName || saved.model_name || 'deepseek-chat').trim();
   const timeoutMs = Math.min(60000, Math.max(3000, Number(req.body?.timeoutMs || saved.timeout_ms || 15000)));
 
@@ -253,6 +268,7 @@ aiAssistantRouter.post('/ai-llm/test', requireAuth, requireRoles('admin'), async
         max_tokens: 24,
         messages: [{ role: 'user', content: '请回复：连接正常' }],
       }),
+      redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),
     });
     const latencyMs = Date.now() - startedAt;

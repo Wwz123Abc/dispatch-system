@@ -1,6 +1,6 @@
 {
   "version": "v2.6.3",
-  "generatedAt": "2026-12-22 02:26:40",
+  "generatedAt": "2026-12-22 02:41:23",
   "menus": [
     {
       "key": "dashboard",
@@ -985,6 +985,11 @@
       "module": "aiAssistant",
       "status": 403,
       "message": "权限不足：无权向他人会话追加消息"
+    },
+    {
+      "module": "aiAssistant",
+      "status": 400,
+      "message": "安全限制：更换 AI 接口地址测试时，请重新填写明文 API Key，禁止跨地址复用已保存密钥"
     },
     {
       "module": "aiAssistant",
@@ -2484,6 +2489,11 @@
     {
       "module": "projectsAndDispatch",
       "status": 400,
+      "message": "所属项目「<...>」当前为「暂停」状态，仅允许减派工时或撤销派工以释放产能"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
       "message": "无效的派工状态：<...>"
     },
     {
@@ -2715,21 +2725,6 @@
       "module": "projectsAndDispatch",
       "status": 404,
       "message": "候选方案不存在"
-    },
-    {
-      "module": "projectsAndDispatch",
-      "status": 400,
-      "message": "AI 接口地址仅支持 http 或 https 协议"
-    },
-    {
-      "module": "projectsAndDispatch",
-      "status": 400,
-      "message": "安全限制：AI 接口地址不允许指向本机或内网私有地址（如需启用私有模型请设置 ERS_ALLOW_PRIVATE_LLM=1）"
-    },
-    {
-      "module": "projectsAndDispatch",
-      "status": 400,
-      "message": "无效的 AI 接口地址：<...>"
     },
     {
       "module": "projectsAndDispatch",
