@@ -149,6 +149,15 @@ function resolveDisplayNames(item: ManualCatalogItem) {
       docxFile: `系统更新日志-${today}.docx`,
     };
   }
+  if (item.id === 'changelog-report') {
+    const today = getBeijingToday();
+    return {
+      title: `每日汇报版更新日志-${today}`,
+      shortTitle: `每日汇报版日志（${today}）`,
+      mdFile: `每日汇报版更新日志-${today}.md`,
+      docxFile: `每日汇报版更新日志-${today}.docx`,
+    };
+  }
   return {
     title: item.title,
     shortTitle: item.shortTitle,

@@ -11031,7 +11031,7 @@ async function run() {
 
     const mAdminRes = await req('/api/manuals', {}, adminToken);
     assert.equal(mAdminRes.status, 200);
-    assert.equal((mAdminRes.data.manuals || []).length, 13, '50a: 管理员应可见全部 13 份手册');
+    assert.equal((mAdminRes.data.manuals || []).length, 14, '50a: 管理员应可见全部 14 份手册');
 
     // 50b: 越权查阅正文与导出 Word 拦截 + 路径穿越拦截
     assert.equal((await req('/api/manuals/admin', {}, engToken)).status, 403, '50b: 工程师查管理员手册应 403');
@@ -11098,7 +11098,7 @@ async function run() {
     });
     assert.equal(adminZipRes.status, 200);
     const adminZipNames = parseZipEntryNames(Buffer.from(await adminZipRes.arrayBuffer()));
-    assert.equal(adminZipNames.length, 13, '50d: 管理员打包 ZIP 应精确包含全部 13 份 Word');
+    assert.equal(adminZipNames.length, 14, '50d: 管理员打包 ZIP 应精确包含全部 14 份 Word');
 
     // 50d-2: 校验更新日志按北京时间每日自动呈现为当天日期文件名
     const bjToday = new Intl.DateTimeFormat('en-CA', {
@@ -11116,6 +11116,14 @@ async function run() {
       adminZipNames.includes(`系统更新日志-${bjToday}.docx`),
       '50d-2: 打包 ZIP 内更新日志文件名应为当天日期格式'
     );
+    const reportMeta = (mAdminRes.data.manuals || []).find((m: any) => m.id === 'changelog-report');
+    assert.ok(reportMeta, '50d-2: 管理员应可见每日汇报版更新日志');
+    assert.equal(reportMeta.docxFile, `每日汇报版更新日志-${bjToday}.docx`, '50d-2: 汇报版日志应按当天日期命名');
+    assert.ok(
+      adminZipNames.includes(`每日汇报版更新日志-${bjToday}.docx`),
+      '50d-2: 管理员 ZIP 应包含当天日期汇报版 Word'
+    );
+    assert.equal((await req('/api/manuals/changelog-report', {}, engToken)).status, 403, '50d-2: 工程师不可查阅汇报版日志');
     const changelogDocxRes = await fetch(`${baseUrl}/api/manuals/changelog/docx`, {
       headers: { Authorization: `Bearer ${engToken}` },
     });
@@ -11129,7 +11137,7 @@ async function run() {
     // 50e: 校验 manuals-manifest.json 与磁盘 .md SHA-256 完全一致
     const docsDir50 = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'docs');
     const manifest50 = JSON.parse(fs.readFileSync(path.join(docsDir50, 'manuals-manifest.json'), 'utf8'));
-    assert.equal(manifest50.count, 13, '50e: manifest 应登记 13 份手册');
+    assert.equal(manifest50.count, 14, '50e: manifest 应登记 14 份手册');
     for (const item of manifest50.items) {
       const actualHash = crypto
         .createHash('sha256')

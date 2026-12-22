@@ -154,5 +154,17 @@
     "recommendedFor": [],
     "summary": "按日期（YYYY-MM-DD）每日汇总记录系统核心功能新增、业务口径调整与安全运维变更。",
     "order": 3
+  },
+  {
+    "id": "changelog-report",
+    "title": "每日汇报版更新日志",
+    "shortTitle": "每日汇报版日志",
+    "category": "通用与变更",
+    "mdFile": "CHANGELOG-汇报版.md",
+    "docxFile": "CHANGELOG-汇报版.docx",
+    "roles": ["admin"],
+    "recommendedFor": [],
+    "summary": "面向领导与日常站会的精炼汇报版更新日志，按日归纳核心成果、问题闭环与上线状态，可直接复制汇报或导出 Word。",
+    "order": 4
   }
 ]
