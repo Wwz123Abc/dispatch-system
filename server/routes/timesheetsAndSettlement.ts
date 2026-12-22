@@ -30,6 +30,18 @@ function isValidMonthCode(monthCode: string): boolean {
   return /^\d{4}-(0[1-9]|1[0-2])$/.test(String(monthCode || '').trim());
 }
 
+function hasConfirmedMonthlySettlement(engineerId: number, workDate: string): boolean {
+  const monthCode = normalizeIsoDate(workDate).slice(0, 7);
+  if (!/^\d{4}-\d{2}$/.test(monthCode)) return false;
+  const stlRow = db
+    .prepare(
+      `SELECT id FROM monthly_settlements
+       WHERE engineer_id = ? AND month_code = ? AND is_confirmed = 1`
+    )
+    .get(engineerId, monthCode);
+  return Boolean(stlRow);
+}
+
 function isMonthSettledLocked(engineerId: number, workDate: string): boolean {
   const monthCode = normalizeIsoDate(workDate).slice(0, 7);
   if (!/^\d{4}-\d{2}$/.test(monthCode)) return false;
@@ -40,13 +52,7 @@ function isMonthSettledLocked(engineerId: number, workDate: string): boolean {
     )
     .get(engineerId, monthCode);
   if (attRow) return true;
-  const stlRow = db
-    .prepare(
-      `SELECT id FROM monthly_settlements
-       WHERE engineer_id = ? AND month_code = ? AND is_confirmed = 1`
-    )
-    .get(engineerId, monthCode);
-  return Boolean(stlRow);
+  return hasConfirmedMonthlySettlement(engineerId, workDate);
 }
 
 function syncAutoSettledDispatchHours(dispatchId: number | null | undefined): void {
@@ -565,6 +571,12 @@ timesheetsAndSettlementRouter.post(
         return;
       }
     }
+    if (hasConfirmedMonthlySettlement(targetEngId, effectiveWorkDate)) {
+      res.status(400).json({
+        error: '该工程师当月月度结算已确认归档，请先由管理员撤销月结确认后再补报或改动工时',
+      });
+      return;
+    }
     if (user.role !== 'admin' && isMonthSettledLocked(targetEngId, effectiveWorkDate)) {
       res.status(400).json({
         error: '该月份考勤快照已结算锁定，不可补报或改动该月工时，如需调整请联系管理员解锁快照',
@@ -681,6 +693,11 @@ timesheetsAndSettlementRouter.post(
           if (!dRow || Number(dRow.pm_user_id) !== req.user!.userId) {
             throw new Error('权限不足：项目负责人仅可代报本人负责项目的工时');
           }
+        }
+        if (hasConfirmedMonthlySettlement(Number(item.engineerId), effWorkDate)) {
+          throw new Error(
+            `工程师 #${item.engineerId} 在 ${effWorkDate.slice(0, 7)} 月份的月度结算已确认归档，请先由管理员撤销月结确认后再批量代报`
+          );
         }
         if (
           req.user!.role !== 'admin' &&
@@ -800,6 +817,12 @@ timesheetsAndSettlementRouter.patch(
         return;
       }
     }
+    if (hasConfirmedMonthlySettlement(existing.engineer_id, existing.work_date)) {
+      res.status(400).json({
+        error: '该工程师当月月度结算已确认归档，请先由管理员撤销月结确认后再修改历史报工工时',
+      });
+      return;
+    }
     if (req.user!.role !== 'admin' && isMonthSettledLocked(existing.engineer_id, existing.work_date)) {
       res.status(400).json({
         error: '该月份考勤快照已结算锁定，不可修改历史报工工时',
@@ -904,19 +927,11 @@ timesheetsAndSettlementRouter.post(
     }
 
     const user = req.user!;
-    const workMonth = normalizeIsoDate(existing.work_date).slice(0, 7);
-    if (/^\d{4}-\d{2}$/.test(workMonth)) {
-      const confirmedStl = db
-        .prepare(
-          `SELECT id FROM monthly_settlements WHERE engineer_id = ? AND month_code = ? AND is_confirmed = 1`
-        )
-        .get(existing.engineer_id, workMonth);
-      if (confirmedStl) {
-        res.status(400).json({
-          error: '该工程师当月月度结算已确认归档，请先由管理员撤销月结确认后再更改历史报工状态',
-        });
-        return;
-      }
+    if (hasConfirmedMonthlySettlement(existing.engineer_id, existing.work_date)) {
+      res.status(400).json({
+        error: '该工程师当月月度结算已确认归档，请先由管理员撤销月结确认后再更改历史报工状态',
+      });
+      return;
     }
     if (user.role !== 'admin' && isMonthSettledLocked(existing.engineer_id, existing.work_date)) {
       res.status(400).json({ error: '该月份考勤快照已结算锁定，不可审批/更改历史报工状态' });
@@ -1142,6 +1157,12 @@ timesheetsAndSettlementRouter.delete('/timesheets/:id', requireAuth, (req, res) 
   }
   if (!['待审', '驳回'].includes(existing.status)) {
     res.status(400).json({ error: `当前报工单状态为「${existing.status}」，已通过记录不可直接撤回` });
+    return;
+  }
+  if (hasConfirmedMonthlySettlement(existing.engineer_id, existing.work_date)) {
+    res.status(400).json({
+      error: '该工程师当月月度结算已确认归档，请先由管理员撤销月结确认后再撤回历史报工',
+    });
     return;
   }
   if (user.role !== 'admin' && isMonthSettledLocked(existing.engineer_id, existing.work_date)) {

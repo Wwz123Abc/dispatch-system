@@ -1963,11 +1963,11 @@ async function run() {
       {
         method: 'POST',
         body: JSON.stringify({
-          weekCode: '2026-W45',
+          weekCode: '2026-W50',
           projectId: pTermId,
           engineerId: 8,
           dispatchHours: 10,
-          dispatchDates: ['2026-11-03'],
+          dispatchDates: ['2026-12-08'],
         }),
       },
       pmToken
@@ -1980,7 +1980,7 @@ async function run() {
         method: 'POST',
         body: JSON.stringify({
           engineerId: 8,
-          workDate: '2026-11-03',
+          workDate: '2026-12-08',
           workCategory: '项目有效工时',
           dispatchId: dispTerm.data.id,
           hours: 4,
@@ -1997,7 +1997,7 @@ async function run() {
         method: 'POST',
         body: JSON.stringify({
           engineerId: 8,
-          workDate: '2026-11-04',
+          workDate: '2026-12-09',
           workCategory: '项目有效工时',
           dispatchId: dispTerm.data.id,
           hours: 6,
@@ -11742,9 +11742,72 @@ async function run() {
     const revokedCoord52 = db.prepare(`SELECT coord_status FROM dispatches WHERE id = ?`).get(d52PausedTest.data.id) as { coord_status: string };
     assert.equal(revokedCoord52.coord_status, '已撤销', '52f: 协调撤销后 coord_status 应为「已撤销」');
 
+    // 52g (P2-POST-1..4): 向后延展 dueDate 补齐日期/重算倍率、月结已确认归档锁覆盖全部写接口
+    assert.equal((await req(`/api/projects/${p52A.data.id}`, { method: 'PATCH', body: JSON.stringify({ status: '进行中' }) }, pmToken)).status, 200);
+    // 1) 周六单(1.5x)向后延展至已驳回周日 -> 必须重算为 1.0x 并补齐周日日期
+    const extendSatToSun52 = await req(
+      `/api/dispatches/${d52Wknd.data.id}`,
+      { method: 'PATCH', body: JSON.stringify({ dueDate: '2029-12-02', revisionReason: '延展至周日测试倍率重算' }) },
+      pmToken
+    );
+    assert.equal(extendSatToSun52.status, 200);
+    const afterExtendWknd52 = db.prepare(`SELECT dispatch_dates, date_type, overtime_multiplier FROM dispatches WHERE id = ?`).get(d52Wknd.data.id) as any;
+    assert.equal(afterExtendWknd52.dispatch_dates, '["2029-12-01","2029-12-02"]', '52g: 向后延展 dueDate 应补齐区间日期');
+    assert.equal(afterExtendWknd52.date_type, '周末双休加班', '52g: 向后延展后应重算 date_type');
+    assert.equal(afterExtendWknd52.overtime_multiplier, 1.0, '52g: 延展包含已驳回周日后倍率必须降回 1.0x');
+
+    // 2) 工作日派工向后延展至周六必须被混派规则拦截
+    const d52WdExtend = await req(
+      '/api/dispatches',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          weekCode: '2029-W50',
+          projectId: p52A.data.id,
+          stageName: '需求调研与方案设计',
+          engineerId: 5,
+          dispatchHours: 8,
+          dispatchDates: ['2029-12-10', '2029-12-12'],
+        }),
+      },
+      pmToken
+    );
+    assert.equal(d52WdExtend.status, 201);
+    const badExtendWdToSat = await req(
+      `/api/dispatches/${d52WdExtend.data.id}`,
+      { method: 'PATCH', body: JSON.stringify({ dueDate: '2029-12-15', revisionReason: '工作日延展至周六应拦截' }) },
+      pmToken
+    );
+    assert.equal(badExtendWdToSat.status, 400, '52g: 工作日派工延展至周六必须被混派校验拦截');
+
+    // 3) 月结已确认归档时连 admin 也禁止新增报工
+    db.prepare(
+      `INSERT OR REPLACE INTO monthly_settlements
+        (settlement_code, engineer_id, month_code, attendance_available_hours, effective_project_hours, internal_training_hours, idle_hours,
+         utilization_rate, standard_rate, output_value, labor_cost, monthly_profit, grade, is_confirmed, review_comment)
+       VALUES ('STL-202912-005', 5, '2029-12', 160, 8, 0, 152, 0.05, 350, 2800, 56000, -53200, 'B', 1, '52g写锁测试')`
+    ).run();
+    const adminBlockedPost52 = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: 5,
+          workDate: '2029-12-10',
+          workCategory: '项目有效工时',
+          dispatchId: d52WdExtend.data.id,
+          hours: 4,
+          workContent: '已确认月结后admin不可补报',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(adminBlockedPost52.status, 400, '52g: 月结已确认归档后连 admin 也不可直接新增报工');
+    db.prepare(`DELETE FROM monthly_settlements WHERE month_code = '2029-12' AND engineer_id = 5`).run();
+
     console.log('✅ Test 52 (全流程边界审查 9 项修复：退回重报/按周过滤/归还清待审/跨PM放行/混派改期/暂停减派) 验证通过');
 
-    console.log('✅ 全部 51 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
+    console.log('✅ 全部 52 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
   } finally {
     server.close();
     try {

@@ -298,6 +298,11 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
     if (days.length > 0 && !days.some((d) => d.date === batchWorkDate)) {
       setBatchWorkDate(days[0].date);
     }
+    if (days.length > 0) {
+      setForm((prev) =>
+        days.some((d) => d.date === prev.workDate) ? prev : { ...prev, workDate: days[0].date }
+      );
+    }
     if (showBatchModal && batchProjectId) {
       void loadBatchDispatches(batchProjectId);
     }

@@ -1,6 +1,6 @@
 {
   "version": "v2.6.3",
-  "generatedAt": "2026-12-22 03:30:29",
+  "generatedAt": "2026-12-22 05:06:56",
   "menus": [
     {
       "key": "dashboard",
@@ -2779,6 +2779,11 @@
     {
       "module": "timesheetsAndSettlement",
       "status": 400,
+      "message": "该工程师当月月度结算已确认归档，请先由管理员撤销月结确认后再补报或改动工时"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
       "message": "该月份考勤快照已结算锁定，不可补报或改动该月工时，如需调整请联系管理员解锁快照"
     },
     {
@@ -2810,6 +2815,11 @@
       "module": "timesheetsAndSettlement",
       "status": 403,
       "message": "权限不足：项目负责人仅可处理本人负责项目的报工"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "该工程师当月月度结算已确认归档，请先由管理员撤销月结确认后再修改历史报工工时"
     },
     {
       "module": "timesheetsAndSettlement",
@@ -2950,6 +2960,11 @@
       "module": "timesheetsAndSettlement",
       "status": 400,
       "message": "当前报工单状态为「<...>」，已通过记录不可直接撤回"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "该工程师当月月度结算已确认归档，请先由管理员撤销月结确认后再撤回历史报工"
     },
     {
       "module": "timesheetsAndSettlement",

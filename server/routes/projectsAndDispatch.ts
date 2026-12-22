@@ -5760,7 +5760,16 @@ projectsAndDispatchRouter.patch(
           baseDates = [];
         }
         if (cleanDueDate) {
-          baseDates = baseDates.filter((d) => d <= cleanDueDate);
+          baseDates = baseDates.filter((d) => d <= cleanDueDate).sort();
+          if (baseDates.length > 0 && cleanDueDate > baseDates[baseDates.length - 1]) {
+            const cur = new Date(`${baseDates[baseDates.length - 1]}T00:00:00Z`);
+            const endDt = new Date(`${cleanDueDate}T00:00:00Z`);
+            cur.setUTCDate(cur.getUTCDate() + 1);
+            for (let step = 0; step < 7 && cur <= endDt; step++) {
+              baseDates.push(cur.toISOString().slice(0, 10));
+              cur.setUTCDate(cur.getUTCDate() + 1);
+            }
+          }
           if (baseDates.length === 0) baseDates = [cleanDueDate];
         }
       }
@@ -5969,17 +5978,23 @@ projectsAndDispatchRouter.post(
         return;
       }
 
-      const newResolved = resolveDispatchDatesAndOvertime(
-        {
-          dispatchDates: safeJsonArray(existing.dispatch_dates),
-          planStartDate: existing.plan_start_date,
-          dueDate: existing.due_date,
-          dateType: existing.date_type,
-        },
-        newEng.id,
-        existing.week_code,
-        existing.project_id
-      );
+      let newResolved: ReturnType<typeof resolveDispatchDatesAndOvertime>;
+      try {
+        newResolved = resolveDispatchDatesAndOvertime(
+          {
+            dispatchDates: safeJsonArray(existing.dispatch_dates),
+            planStartDate: existing.plan_start_date,
+            dueDate: existing.due_date,
+            dateType: existing.date_type,
+          },
+          newEng.id,
+          existing.week_code,
+          existing.project_id
+        );
+      } catch (reassignErr: any) {
+        res.status(400).json({ error: reassignErr?.message || '改派派工日期校验失败' });
+        return;
+      }
 
       db.exec('BEGIN');
       try {
