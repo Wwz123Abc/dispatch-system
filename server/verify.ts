@@ -11807,7 +11807,168 @@ async function run() {
 
     console.log('✅ Test 52 (全流程边界审查 9 项修复：退回重报/按周过滤/归还清待审/跨PM放行/混派改期/暂停减派) 验证通过');
 
-    console.log('✅ 全部 52 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
+    console.log('53. [v2.6.3] 测试项目立项后批量拉人/CSV批量导入成员 + AI 助手功能边界防幻觉...');
+    // 53a. POST /api/projects/:id/members/batch：批量入组、自动匹配槽位、Core 跨业务拦截、已在组/停用拦截、无权 PM 403
+    const proj53 = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'Test53批量成员导入验证',
+          customerBusiness: '新能源锂电产线(升级)',
+          projectCategory: '技术研发类',
+          templateCategory: '自定义',
+          planStartDate: '2029-11-05',
+          planD3Date: '2030-01-31',
+          budgetHours: 160,
+          leadEngineerId: 1,
+          pmUserId: 3, // 陈峰
+          demands: [
+            { jobRole: '机械', expLevel: '工程师', demandHeadcount: 1, demandHours: 80 },
+            { jobRole: '电气', expLevel: '助理工程师', demandHeadcount: 1, demandHours: 80 },
+          ],
+          applyTemplate: false,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(proj53.status, 201, `proj53 失败: ${JSON.stringify(proj53.data)}`);
+    const p53Id = proj53.data.id;
+
+    // 准备一个停用工程师和一个未批跨业务 Core（engineerId=3 为 半导体封装线 CORE）
+    const eng53Disabled = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerCode: 'ENG-53DIS',
+          name: '五三停用测试员',
+          jobRole: '机械',
+          expLevel: '工程师',
+          resourceType: 'FLOAT',
+        }),
+      },
+      hrToken
+    );
+    assert.equal(eng53Disabled.status, 201);
+    const dis53Resp = await req(
+      `/api/engineers/${eng53Disabled.data.id}`,
+      { method: 'PUT', body: JSON.stringify({ isActive: false }) },
+      adminToken
+    );
+    assert.equal(dis53Resp.status, 200);
+
+    // 批内包含：5(FLOAT机械·工程师，应入组并匹配机械槽位)、7(FLOAT电气·助理，应入组并匹配电气槽位)、1(已在组lead)、3(跨业务CORE未批)、停用测试员
+    const batch53Res = await req(
+      `/api/projects/${p53Id}/members/batch`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerIds: [5, 7, 1, 3, eng53Disabled.data.id],
+          defaultMemberRole: '协助工程师',
+          changeReason: '项目启动批量配员',
+          autoMatchDemand: true,
+        }),
+      },
+      pmToken
+    );
+    assert.equal(batch53Res.status, 200, `53a batch 失败: ${JSON.stringify(batch53Res.data)}`);
+    assert.equal(batch53Res.data.addedCount, 2, '53a: 5 与 7 应成功入组');
+    assert.equal(batch53Res.data.failedCount, 3, '53a: 1(已在组)、3(跨业务Core未批)、停用人员应拦截跳过');
+    assert.ok(batch53Res.data.added.every((a: any) => a.demandId != null), '53a: 应自动匹配各自需求槽位');
+
+    // 全错批量提交应返回 400
+    const batch53AllFail = await req(
+      `/api/projects/${p53Id}/members/batch`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerIds: [3, eng53Disabled.data.id],
+          defaultMemberRole: '协助工程师',
+          changeReason: '全错拦截验证',
+        }),
+      },
+      pmToken
+    );
+    assert.equal(batch53AllFail.status, 400, '53a: 全部成员校验失败时应返回 400');
+
+    // 无权 PM（林致远）不可批量操作他人项目 -> 403
+    const otherPmRes53 = await req(
+      `/api/projects/${p53Id}/members/batch`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerIds: [6],
+          changeReason: '越权验证',
+        }),
+      },
+      pm2Token
+    );
+    assert.equal(otherPmRes53.status, 403, '53a: 非本项目 PM 批量入组应拦截 403');
+
+    // 53b. GET /api/projects/:id/members/import-template & POST /api/projects/:id/members/import-csv
+    const tpl53Resp = await fetch(`${baseUrl}/api/projects/${p53Id}/members/import-template`, {
+      headers: { Authorization: `Bearer ${pmToken}` },
+    });
+    assert.equal(tpl53Resp.status, 200);
+    const tpl53Text = await tpl53Resp.text();
+    assert.ok(tpl53Text.includes('工程师工号*') && tpl53Text.includes('EXAMPLE-001'), '53b: 模板应含必填表头与 EXAMPLE 示例行');
+
+    // CSV 导入：包含 EXAMPLE-001(跳过)、ENG-006(FLOAT，应成功入组)、ENG-003(跨业务Core未批，失败)、NO-SUCH-999(不存在，失败)
+    const csv53 = [
+      '工程师工号*(必填),姓名(参考·可选),组内角色,承担岗位,入组原因,预估工时,备注',
+      'EXAMPLE-001,示例跳过,协助工程师,机械,示例,0,忽略',
+      'ENG-006,周明轩,协助工程师,,CSV批量导入测试,24,测试备注',
+      'ENG-003,未批Core,协助工程师,机械,跨业务测试,,',
+      'NO-SUCH-999,不存在,协助工程师,机械,不存在测试,,',
+    ].join('\n');
+    const import53Ok = await req(
+      `/api/projects/${p53Id}/members/import-csv`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ csvText: csv53 }),
+      },
+      pmToken
+    );
+    assert.equal(import53Ok.status, 200, `53b import-csv 失败: ${JSON.stringify(import53Ok.data)}`);
+    assert.equal(import53Ok.data.addedCount, 1, '53b: ENG-006 应成功导入入组');
+    assert.equal(import53Ok.data.skippedExamples, 1, '53b: EXAMPLE-001 应自动跳过');
+    assert.equal(import53Ok.data.failedCount, 2, '53b: ENG-003 与 NO-SUCH-999 应拦截');
+
+    // 全错 CSV 导入应返回 400
+    const import53Bad = await req(
+      `/api/projects/${p53Id}/members/import-csv`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          csvText: '工程师工号*,姓名,组内角色\nENG-003,未批Core,协助工程师',
+        }),
+      },
+      pmToken
+    );
+    assert.equal(import53Bad.status, 400, '53b: 全错行 CSV 导入应返回 400');
+
+    // 53c. AI 助手功能边界防幻觉检索校验
+    const aiChat53a = await readSseChat(pmToken, {
+      message: '在一个项目立项后可以批量导入工程师进项目吗？',
+      currentTab: 'projects',
+    });
+    assert.ok(
+      aiChat53a.fullText.includes('企微树批量拉人') && aiChat53a.fullText.includes('CSV 批量导入成员'),
+      `53c: AI 助手应准确给出真实批量入口按钮名，实际: ${aiChat53a.fullText}`
+    );
+
+    const aiChat53b = await readSseChat(pmToken, {
+      message: '周派工单可以下载模板后通过 CSV/Excel 批量导入吗？',
+      currentTab: 'dispatch',
+    });
+    assert.ok(
+      aiChat53b.fullText.includes('不支持') && aiChat53b.fullText.includes('批量导入周派工单'),
+      `53c: AI 助手被问及不支持的批量导入时应明确输出不支持边界，实际: ${aiChat53b.fullText}`
+    );
+    console.log('✅ Test 53 (项目立项后批量拉人/CSV导入成员 + AI 助手功能边界防幻觉) 验证通过');
+
+    console.log('✅ 全部 53 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
   } finally {
     server.close();
     try {

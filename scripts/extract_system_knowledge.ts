@@ -31,6 +31,46 @@ interface ExtractedError {
   message: string;
 }
 
+interface ExtractedApiRoute {
+  module: string;
+  method: string;
+  path: string;
+  supportsBatch: boolean;
+  supportsImport: boolean;
+  supportsExport: boolean;
+}
+
+function extractApiCapabilities(): ExtractedApiRoute[] {
+  const routesDir = path.join(ROOT, 'server', 'routes');
+  const files = fs.readdirSync(routesDir).filter((f) => f.endsWith('.ts')).sort();
+  const routes: ExtractedApiRoute[] = [];
+  const seen = new Set<string>();
+  const re = /\.(get|post|patch|put|delete)\(\s*['"`]([^'"`]+)['"`]/g;
+
+  for (const file of files) {
+    const modName = file.replace(/\.ts$/, '');
+    const content = fs.readFileSync(path.join(routesDir, file), 'utf8');
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(content)) !== null) {
+      const method = m[1].toUpperCase();
+      const routePath = m[2];
+      const key = `${method}:${routePath}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const lower = routePath.toLowerCase();
+      routes.push({
+        module: modName,
+        method,
+        path: routePath,
+        supportsBatch: lower.includes('batch'),
+        supportsImport: lower.includes('import'),
+        supportsExport: lower.includes('export') || lower.includes('template'),
+      });
+    }
+  }
+  return routes;
+}
+
 function readPackageVersion(): string {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
@@ -306,6 +346,16 @@ const knowledge = {
     },
     {
       category: '项目立项与组队',
+      field: '项目组成员入组方式（单人 / 企微树批量拉人 / CSV 批量导入 / 开放池认领）',
+      aliases: ['加入项目组', '批量拉人', '批量入组', '批量导入成员', '项目成员导入', 'CSV导入成员', '开放认领'],
+      location: '「项目与项目组 → 点击项目卡片 → 项目详情 → 页签『项目组成员』」',
+      meaning: '项目立项后，PM、资源调度岗与管理员可通过「单人选人入组」「企微树批量拉人」「CSV 批量导入成员」三种方式往项目组添加成员；开启「同步开放至“浮动工程师认领池”」的项目还支持浮动工程师自主认领。',
+      rules: '1) 单人入组：在「项目组成员」页签选人并点击「+ 加入项目组」；2) 企微树批量拉人：切换「企微树批量拉人」，多选勾选工程师并填写统一入组原因后点「批量入组」；3) CSV 批量导入：点击「CSV 批量导入成员」→「下载项目成员导入模板」→ 填写工号后上传导入（自动跳过 EXAMPLE-* 示例行）；4) 开放池认领：浮动工程师点「我要认领」，由 PM 或资源调度岗（及管理员）审批入组；5) 上述全部方式均受 F01 Core 跨业务借用审批、停用人员与「暂停/已终止/归档」项目状态拦截。',
+      visibility: '仅项目负责 PM、资源调度岗、管理员可执行拉人/导入操作；工程师可查看组员及认领开放池项目。',
+      managementOnly: false,
+    },
+    {
+      category: '项目立项与组队',
       field: '开放认领池与一键中止/归档/重新启动',
       aliases: ['开放认领池', '一键中止', '归档', '重新启动', '已终止', '暂停'],
       location: '「项目与项目组」项目卡片底部操作栏及「开放认领池」页签',
@@ -559,6 +609,122 @@ const knowledge = {
       managementOnly: false,
     },
   ],
+  capabilityBoundaries: [
+    {
+      module: '项目组成员入组',
+      aliases: ['加入项目组', '项目成员', '拉人', '批量拉人', '导入成员', '批量入组', '开放池', '认领'],
+      supported: [
+        '单人选人入组（「+ 加入项目组」）',
+        '「企微树批量拉人」（支持企微部门树/搜索多选勾选多名工程师批量入组，自动匹配未满需求槽位）',
+        '「CSV 批量导入成员」（点击「下载项目成员导入模板」填写工号后上传 CSV 批量导入）',
+        '开启「同步开放至“浮动工程师认领池”」后由浮动工程师发起认领，经 PM 或资源调度岗（及管理员）审核通过入组',
+      ],
+      notSupported: [
+        '不支持绕过 Core 跨业务借用审批直接批量强行加入异业 Core 工程师（未批会自动拦截跳过）',
+        '不支持向「暂停」「已终止」「归档」状态的项目添加或导入成员',
+      ],
+      exactUiPaths: '「项目与项目组 → 点击项目卡片 → 项目详情 → 页签『项目组成员』」',
+      guards: '受 F01 Core 跨业务借用审批（须先通过借用审批）、工程师停用拦截、已在组去重拦截及项目状态拦截约束。',
+    },
+    {
+      module: '项目立项与阶段',
+      aliases: ['项目立项', '批量立项', '导入项目', '售前项目', '转为正式项目'],
+      supported: [
+        '单项目立项（「项目立项登记」，含正式项目立项与售前项目登记 PRE-）',
+        '售前项目一键「转为正式项目」并补全模板、基准报价与阶段预算',
+      ],
+      notSupported: [
+        '当前系统不支持通过 CSV/Excel 模板批量导入立项多个项目',
+      ],
+      exactUiPaths: '「项目与项目组 → 项目立项登记」',
+      guards: '正式立项必须校验 D3 交付日与岗位模板；基准报价必须非负；售前后端强制存报价 0。',
+    },
+    {
+      module: '工程师资源档案与标签',
+      aliases: ['工程师档案', '批量导入工程师', '企微同步', '标签', '物理删除'],
+      supported: [
+        '单个「新增工程师档案」',
+        'CSV 批量导入工程师（「下载导入模板」→「一键导入档案」→「开始一键导入」，按当前标签组动态分列）',
+        '「企微组织架构与员工同步」中勾选批量导入建档',
+        '管理员对无业务数据人员的「安全物理删除」',
+      ],
+      notSupported: [
+        '不支持在系统内反向新增、修改或删除企业微信通讯录原数据（物理删除与停用均不影响企微）',
+      ],
+      exactUiPaths: '「资源档案与画像 → 下载导入模板 / 一键导入档案 / 新增工程师档案 / 标签库管理」',
+      guards: '工号强制必填且作为默认登录账号（初始密码 123456）；已产生业务数据的工程师禁止物理删除。',
+    },
+    {
+      module: '周派工',
+      aliases: ['周派工', '批量派工', '导入派工', '借用审批'],
+      supported: [
+        '单笔「新增周派工」',
+        '对已在项目组成员的页面「批量派工」（POST /api/dispatches/batch）',
+        '逐笔改派、减派、顺延或撤销',
+      ],
+      notSupported: [
+        '当前系统不支持通过 CSV/Excel 文件批量导入周派工单',
+        '不支持对未加入项目组或跨业务未审批的 Core 工程师直接派工',
+      ],
+      exactUiPaths: '「周派工与借用审批 → 新增周派工 / 批量派工」',
+      guards: '派工日期不可混派工作日与周末；超推荐额度触发协调审批流程。',
+    },
+    {
+      module: '工时报工与审核',
+      aliases: ['报工', '批量报工', '批量代报', '导入报工', '审核', '锁月'],
+      supported: [
+        '工程师每日/每周单笔报工',
+        '管理员/PM/调度岗使用「批量代报工」（按规则校验权限与类别）与批量审核',
+      ],
+      notSupported: [
+        '当前系统不支持工程师通过 CSV/Excel 文件批量导入工时报工记录',
+        '月度结算「已确认归档」的月份，连同管理员也不可直接写、改、删、审该月工时（须先由管理员撤销月结确认）',
+      ],
+      exactUiPaths: '「工时报工与审核」',
+      guards: '1~24 正整数小时；单日累计<=24h；自然周与派工单周次一致；已锁定快照禁止非管理员写入。',
+    },
+    {
+      module: '考勤与月度结算',
+      aliases: ['考勤', '钉钉', '月结', '锁月', '重算', '快照'],
+      supported: [
+        '月度考勤快照 CSV 批量导入',
+        '钉钉考勤记录 CSV 导入与 API 自动同步及 4 类异常核对',
+        '按月重算月结、HR 确认归档、管理员解锁快照与撤销月结确认',
+      ],
+      notSupported: [
+        '不支持在未导入当月考勤快照的情况下按默认工时兜底强行重算月结',
+      ],
+      exactUiPaths: '「考勤与月度结算」',
+      guards: '存在「待审」报工时禁止锁月和确认月结；已确认月结后考勤导入与月结重算均不可覆盖。',
+    },
+    {
+      module: '人力资源主计划',
+      aliases: ['主计划', '甘特图', 'AI平衡', '并行', '阶段排期'],
+      supported: [
+        '人工串联调整项目各阶段时间窗口并保存',
+        '生成 AI 平衡建议并勾选回写调整',
+      ],
+      notSupported: [
+        '不支持同一项目各阶段并行重叠或倒置排期（严格串联）',
+        '不支持超出 D3 交付日或缩减阶段预算工时',
+      ],
+      exactUiPaths: '「人力资源主计划」',
+      guards: '五大硬约束（D3红线、严格串联、AI单次±14天、预算不可减、已开工阶段受保护）。',
+    },
+    {
+      module: '维保与质量归档',
+      aliases: ['维保', '质量', 'DCN', 'LOP', '批量导入维保'],
+      supported: [
+        '单笔新增售后维保工单与质量记录（客户投诉 / 重复LOP / 低级LOP / DCN设计变更 / 返修异常）',
+      ],
+      notSupported: [
+        '当前系统不支持通过 CSV/Excel 文件批量导入维保工单或质量记录',
+      ],
+      exactUiPaths: '「维保与质量归档」',
+      guards: '交付周期偏差与返工次数自动联动更新；成本与物料金额对工程师角色脱敏。',
+    },
+  ],
+  apiRoutesSummary: extractApiCapabilities(),
   pageUiLabels: extractPageUiLabels(),
   errorCatalog: extractErrorMessages(),
 };

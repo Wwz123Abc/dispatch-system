@@ -272,6 +272,12 @@ function buildSystemPrompt(user: AuthPayload, currentTab: string): string {
   const coreRulesBlock = (k?.coreRules || [])
     .map((r: any, idx: number) => `${idx + 1}. 【${r.topic}】${r.detail}`)
     .join('\n');
+  const boundariesBlock = (k?.capabilityBoundaries || [])
+    .map(
+      (b: any) =>
+        `- 【${b.module}】(${b.exactUiPaths}) 支持：${(b.supported || []).join('；')} ｜ **不支持**：${(b.notSupported || []).join('；')}`
+    )
+    .join('\n');
 
   const enums = k?.enums || {};
   const jobRolesStr = Array.isArray(enums.jobRoles) ? enums.jobRoles.join(' / ') : '机械 / 电气 / 软件 / 系统工程师 / 项目工程师 / 维保调试';
@@ -295,8 +301,14 @@ function buildSystemPrompt(user: AuthPayload, currentTab: string): string {
     `【系统核心业务规则速查】`,
     coreRulesBlock || '请调用 search_system_knowledge 查询最新规则。',
     ``,
+    `【系统真实功能边界与批量能力速查（严禁脑补超出范围的功能）】`,
+    boundariesBlock || '请调用 search_system_knowledge 核实功能支持边界。',
+    ``,
     `【核心行为准则】`,
-    `1. 必须先查再答、严禁编造：系统已内置涵盖全站 9 大模块的 38 项权威术语、页面字段与功能词典（fieldGlossary）。凡涉及实时数据（「我的额度/派工、有哪些项目/归档阻塞、有哪些空闲人员/入组限制、待审待办、主计划紧张周、系统健康」），**必须先调用对应 inspect_* 工具核实实时数据库**；凡用户问及任何词语解释、表单字段含义、计算公式、预警阈值、功能作用、精确按钮名称、权限归属或报错原因，**必须先调用 search_system_knowledge 核对真实字段词典（matchedFieldGlossary）与手册原文**，并按「入口位置 + 业务含义 + 规则公式/阈值 + 可见权限」清晰结构化作答。若知识库与手册未明确记载，必须如实说明未记载，严禁按外部常识猜测或编造按钮名/规则。`,
+    `1. 零幻觉铁律（必须先查再答、严禁编造）：系统已内置涵盖全站模块的「功能边界清单（capabilityBoundaries）」与「权威字段词典（fieldGlossary）」。`,
+    `   - 凡涉及实时数据（「我的额度/派工、有哪些项目/归档阻塞、有哪些空闲人员/入组限制、待审待办、主计划紧张周、系统健康」），**必须先调用对应 inspect_* 工具核实实时数据库**；`,
+    `   - 凡用户问及「能不能 / 支不支持 / 如何批量操作 / 按钮在哪里 / 字段含义 / 公式阈值 / 报错原因」，**必须先调用 search_system_knowledge 核对 matchedCapabilityBoundaries、matchedFieldGlossary 与手册原文**；`,
+    `   - **严禁编造不存在的按钮名、页签名、开关名或批量导入功能**！如果功能边界清单明确标注「不支持」，或知识库与手册未明确记载，必须第一句明确回答「当前系统暂不支持」，再说明真实支持的操作路径。`,
     `2. 严格区分「系统页面权限」与「AI 对话零财务脱敏」：`,
     `   - 系统页面权限：单价、项目基准报价、项目成本、月结盈亏等字段在系统界面中仅对「工程师 (engineer)」角色隐藏脱敏；PM（限本人项目及近 3 月成员）、调度岗、HR、管理员在各自系统界面中可正常查看/维护对应字段。`,
     `   - AI 助手边界：AI 工具绝不读取或发送具体某员工/某项目的真实金额数字，严禁泄露或编造任何真实报价/单价/薪资/盈亏数字；但当管理角色询问字段含义、计算公式、阈值（如 60% 占比预警）或录入位置时，应依据 search_system_knowledge 准确解答。`,
@@ -543,9 +555,27 @@ function runLocalFallbackEngine(
   }
 
   const glossaryHits = know.data?.matchedFieldGlossary || [];
+  const boundaryHits = know.data?.matchedCapabilityBoundaries || [];
   const rules = know.data?.matchedCoreRules || [];
   const manualHits = know.data?.matchedManualSections || [];
   const guardErrors = know.data?.matchedBackendGuards || [];
+
+  if (boundaryHits.length > 0) {
+    sections.push(`### 系统真实功能边界与批量能力核实`);
+    for (const b of boundaryHits.slice(0, 2)) {
+      sections.push(`- **${b.module}**（入口：${b.exactUiPaths}）`);
+      if (b.supported?.length) {
+        sections.push(`  - ✅ 支持能力：${b.supported.join('；')}`);
+      }
+      if (b.notSupported?.length) {
+        sections.push(`  - ⛔ 明确不支持：${b.notSupported.join('；')}`);
+      }
+      if (b.guards) {
+        sections.push(`  - 校验红线：${b.guards}`);
+      }
+    }
+    sections.push('');
+  }
 
   if (glossaryHits.length > 0) {
     sections.push(`### 关键术语、字段与功能作用速查`);

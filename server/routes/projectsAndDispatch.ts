@@ -14,6 +14,7 @@ import {
   getEngineerWeeklyQuotaSummary,
   syncEngineerWeekOverDispatchStatus,
   ensureWeeklyQuotaRow,
+  escapeCsvCell,
 } from '../helpers.js';
 import {
   buildDefaultStageAllocations,
@@ -25,6 +26,7 @@ import {
   getRoleSeries,
   isDefaultKeyRole,
   JOB_ROLES,
+  MEMBER_ROLES,
   PROJECT_CYCLE_TAGS,
   PROJECT_IMPORTANCE_TAGS,
   STAGE_CHAINS,
@@ -3327,6 +3329,160 @@ projectsAndDispatchRouter.get('/projects/:id/members', requireAuth, (req, res) =
   res.json({ members: rows });
 });
 
+function parseCsvRow(line: string): string[] {
+  const result: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      result.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  result.push(cur.trim());
+  return result;
+}
+
+function pickAutoDemandSlotForBatch(
+  projectId: number,
+  jobRole: string,
+  expLevel: string,
+  batchSlotUsed: Map<number, number>
+): number | null {
+  const demands = db
+    .prepare(
+      `SELECT d.id, d.job_role, d.exp_level, d.demand_headcount,
+              (SELECT COUNT(*) FROM project_members pm
+               WHERE pm.project_id = d.project_id AND pm.demand_id = d.id AND pm.member_status = '在组') AS assigned_count
+       FROM project_role_demands d
+       WHERE d.project_id = ?
+       ORDER BY d.id ASC`
+    )
+    .all(projectId) as Array<{
+    id: number;
+    job_role: string;
+    exp_level: string;
+    demand_headcount: number;
+    assigned_count: number;
+  }>;
+
+  const available = demands.filter((d) => {
+    const used = Number(d.assigned_count || 0) + (batchSlotUsed.get(d.id) || 0);
+    return used < Number(d.demand_headcount || 1);
+  });
+  if (available.length === 0) return null;
+
+  const exact = available.find((d) => d.job_role === jobRole && d.exp_level === expLevel);
+  if (exact) {
+    batchSlotUsed.set(exact.id, (batchSlotUsed.get(exact.id) || 0) + 1);
+    return exact.id;
+  }
+  const sameRole = available.find((d) => d.job_role === jobRole);
+  if (sameRole) {
+    batchSlotUsed.set(sameRole.id, (batchSlotUsed.get(sameRole.id) || 0) + 1);
+    return sameRole.id;
+  }
+  return null;
+}
+
+function validateAndInsertMemberInTx(params: {
+  projectId: number;
+  eng: Record<string, any>;
+  memberRole: string;
+  assignedJobRole: string;
+  demandId?: number | null;
+  estimatedHours?: number | null;
+  changeReason: string;
+  notes?: string;
+}): { id: number; memberCode: string } {
+  const { projectId, eng, memberRole, assignedJobRole, demandId, estimatedHours, changeReason, notes } =
+    params;
+
+  if (Number(eng.is_active ?? 1) === 0) {
+    throw new Error(`工程师「${eng.name}」账号已停用，不可加入项目组`);
+  }
+  if (!(MEMBER_ROLES as readonly string[]).includes(memberRole)) {
+    throw new Error(`无效的组内角色：${memberRole}（允许：${MEMBER_ROLES.join('/')}）`);
+  }
+  if (!(JOB_ROLES as readonly string[]).includes(assignedJobRole)) {
+    throw new Error(`无效的承担岗位：${assignedJobRole}（允许：${JOB_ROLES.join('/')}）`);
+  }
+
+  let resolvedDemandId: number | null = null;
+  if (demandId !== undefined && demandId !== null) {
+    const demCheck = db
+      .prepare(`SELECT id FROM project_role_demands WHERE id = ? AND project_id = ?`)
+      .get(demandId, projectId);
+    if (!demCheck) {
+      throw new Error('所选岗位需求槽位不属于当前项目');
+    }
+    resolvedDemandId = demandId;
+  }
+
+  let resolvedEstHours: number | null = null;
+  if (estimatedHours !== undefined && estimatedHours !== null) {
+    if (!Number.isFinite(estimatedHours) || estimatedHours < 0) {
+      throw new Error('预估投入工时必须为非负数字');
+    }
+    resolvedEstHours = estimatedHours;
+  }
+
+  const activeDup = db
+    .prepare(
+      `SELECT id FROM project_members WHERE project_id = ? AND engineer_id = ? AND member_status = '在组'`
+    )
+    .get(projectId, Number(eng.id));
+  if (activeDup) {
+    throw new Error(`${eng.name} 已在当前项目组中（在组状态）`);
+  }
+
+  // F01 严格校验：Core 跨业务成员必须先完成借用审批（状态='通过'）才可入组
+  const borrowInfo = requireApprovedCoreBorrow(Number(eng.id), projectId);
+
+  const today = getLocalDateStr();
+  const memCode = nextCode('MEM', 'project_members', 'member_code');
+
+  const r = db
+    .prepare(
+      `INSERT INTO project_members
+        (member_code, project_id, engineer_id, member_role, assigned_job_role, exp_level, join_date, member_status, borrow_request_id, demand_id, estimated_hours, change_reason, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, '在组', ?, ?, ?, ?, ?)`
+    )
+    .run(
+      memCode,
+      projectId,
+      Number(eng.id),
+      memberRole,
+      assignedJobRole,
+      eng.exp_level,
+      today,
+      borrowInfo.borrowId || null,
+      resolvedDemandId,
+      resolvedEstHours,
+      changeReason ||
+        (borrowInfo.approvalCode ? `借用审批 ${borrowInfo.approvalCode} 通过入组` : '项目组新增成员'),
+      notes || ''
+    );
+
+  if (borrowInfo.required && borrowInfo.approvalCode) {
+    db.prepare(
+      `UPDATE projects SET core_borrowed = 1, borrow_approval_code = CASE WHEN borrow_approval_code = '' THEN ? ELSE borrow_approval_code END WHERE id = ?`
+    ).run(borrowInfo.approvalCode, projectId);
+  }
+
+  return { id: Number(r.lastInsertRowid), memberCode: memCode };
+}
+
 projectsAndDispatchRouter.post(
   '/projects/:id/members',
   requireAuth,
@@ -3447,6 +3603,492 @@ projectsAndDispatchRouter.post(
     });
 
     res.status(201).json({ id: Number(r.lastInsertRowid), memberCode: memCode });
+  }
+);
+
+projectsAndDispatchRouter.post(
+  '/projects/:id/members/batch',
+  requireAuth,
+  requireRoles('admin', 'pm', 'dispatcher'),
+  (req, res) => {
+    const projectId = Number(req.params.id);
+    const {
+      items,
+      engineerIds,
+      memberRole: bodyMemberRole,
+      defaultMemberRole,
+      changeReason: bodyReason,
+      notes: bodyNotes,
+      autoMatchDemand = true,
+    } = req.body || {};
+
+    const cleanReason = String(bodyReason || '').trim();
+    if (!cleanReason) {
+      res.status(400).json({ error: '请填写统一的入组原因' });
+      return;
+    }
+
+    const projCheck = db.prepare(`SELECT * FROM projects WHERE id = ?`).get(projectId) as
+      | Record<string, any>
+      | undefined;
+    if (!projCheck) {
+      res.status(404).json({ error: '项目不存在' });
+      return;
+    }
+    if (!assertCanManageProject(req.user!, projCheck, res)) return;
+    if (['暂停', '已终止', '归档'].includes(projCheck.status)) {
+      res
+        .status(400)
+        .json({ error: `项目「${projCheck.name}」当前状态为「${projCheck.status}」，不可批量新增项目组成员` });
+      return;
+    }
+
+    const rawItems: Array<{
+      engineerId: number;
+      memberRole?: string;
+      assignedJobRole?: string;
+      demandId?: number | null;
+      estimatedHours?: number | null;
+      changeReason?: string;
+      notes?: string;
+    }> = Array.isArray(items)
+      ? items.map((it: any) => ({
+          engineerId: Number(it?.engineerId),
+          memberRole: it?.memberRole,
+          assignedJobRole: it?.assignedJobRole,
+          demandId: it?.demandId != null && String(it.demandId).trim() !== '' ? Number(it.demandId) : null,
+          estimatedHours:
+            it?.estimatedHours != null && String(it.estimatedHours).trim() !== ''
+              ? Number(it.estimatedHours)
+              : null,
+          changeReason: it?.changeReason,
+          notes: it?.notes,
+        }))
+      : Array.isArray(engineerIds)
+      ? engineerIds.map((id: any) => ({ engineerId: Number(id) }))
+      : [];
+
+    if (rawItems.length === 0) {
+      res.status(400).json({ error: '请至少选择 1 名工程师' });
+      return;
+    }
+    if (rawItems.length > 200) {
+      res.status(400).json({ error: '单次批量加入项目组最多支持 200 名工程师' });
+      return;
+    }
+
+    const fallbackMemberRole = String(defaultMemberRole || bodyMemberRole || '协助工程师').trim() || '协助工程师';
+    const added: Array<{
+      id: number;
+      memberCode: string;
+      engineerId: number;
+      engineerCode: string;
+      engineerName: string;
+      assignedJobRole: string;
+      memberRole: string;
+      demandId: number | null;
+    }> = [];
+    const failed: Array<{
+      engineerId: number;
+      engineerCode?: string;
+      engineerName?: string;
+      reason: string;
+    }> = [];
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const seenEngIds = new Set<number>();
+      const batchSlotUsed = new Map<number, number>();
+      for (const item of rawItems) {
+        const eid = Number(item.engineerId);
+        if (!Number.isInteger(eid) || eid <= 0) {
+          failed.push({ engineerId: eid || 0, reason: '无效的工程师 ID' });
+          continue;
+        }
+        const eng = db.prepare(`SELECT * FROM engineers WHERE id = ?`).get(eid) as
+          | Record<string, any>
+          | undefined;
+        if (!eng) {
+          failed.push({ engineerId: eid, reason: `工程师 ID=${eid} 不存在` });
+          continue;
+        }
+        if (seenEngIds.has(eid)) {
+          failed.push({
+            engineerId: eid,
+            engineerCode: eng.engineer_code,
+            engineerName: eng.name,
+            reason: `${eng.name}（${eng.engineer_code}）在本次提交中重复选择，已跳过`,
+          });
+          continue;
+        }
+        seenEngIds.add(eid);
+
+        const roleToUse = String(item.memberRole || fallbackMemberRole).trim();
+        const jobToUse = String(item.assignedJobRole || eng.job_role || '').trim();
+        const reasonToUse = String(item.changeReason || cleanReason).trim() || cleanReason;
+        const notesToUse = String(item.notes ?? bodyNotes ?? '').trim();
+
+        let demandIdToUse = item.demandId ?? null;
+        if (demandIdToUse == null && autoMatchDemand) {
+          demandIdToUse = pickAutoDemandSlotForBatch(projectId, jobToUse, eng.exp_level, batchSlotUsed);
+        }
+
+        try {
+          const inserted = validateAndInsertMemberInTx({
+            projectId,
+            eng,
+            memberRole: roleToUse,
+            assignedJobRole: jobToUse,
+            demandId: demandIdToUse,
+            estimatedHours: item.estimatedHours ?? null,
+            changeReason: reasonToUse,
+            notes: notesToUse,
+          });
+          added.push({
+            id: inserted.id,
+            memberCode: inserted.memberCode,
+            engineerId: eid,
+            engineerCode: eng.engineer_code,
+            engineerName: eng.name,
+            assignedJobRole: jobToUse,
+            memberRole: roleToUse,
+            demandId: demandIdToUse,
+          });
+        } catch (err: any) {
+          failed.push({
+            engineerId: eid,
+            engineerCode: eng.engineer_code,
+            engineerName: eng.name,
+            reason: err?.message || '入组校验失败',
+          });
+        }
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+
+    if (added.length === 0) {
+      res.status(400).json({
+        error: failed[0]?.reason || '没有可加入项目组的有效工程师',
+        addedCount: 0,
+        failedCount: failed.length,
+        added: [],
+        failed,
+      });
+      return;
+    }
+
+    writeAuditLog({
+      module: '项目组成员',
+      action: '批量新增入组',
+      targetCode: projCheck.project_code,
+      detail: `项目 ${projCheck.name} 批量新增入组 ${added.length} 人（${added
+        .map((a) => `${a.engineerName}[${a.engineerCode}]`)
+        .join('、')}）${failed.length > 0 ? `；跳过 ${failed.length} 人` : ''}，原因：${cleanReason}`,
+      operatorName: req.user!.displayName,
+      operatorRole: req.user!.role,
+    });
+
+    res.json({
+      addedCount: added.length,
+      failedCount: failed.length,
+      added,
+      failed,
+    });
+  }
+);
+
+projectsAndDispatchRouter.get(
+  '/projects/:id/members/import-template',
+  requireAuth,
+  requireRoles('admin', 'pm', 'dispatcher'),
+  (req, res) => {
+    const projectId = Number(req.params.id);
+    const projCheck = db.prepare(`SELECT * FROM projects WHERE id = ?`).get(projectId) as
+      | Record<string, any>
+      | undefined;
+    if (!projCheck) {
+      res.status(404).json({ error: '项目不存在' });
+      return;
+    }
+    if (!assertCanManageProject(req.user!, projCheck, res)) return;
+
+    const headers = [
+      '工程师工号*(必填)',
+      '姓名(参考·可选)',
+      `组内角色(${MEMBER_ROLES.join('/')}·默认协助工程师)`,
+      `承担岗位(留空默认取档案主岗位:${JOB_ROLES.join('/')})`,
+      '入组原因(留空默认批量导入入组)',
+      '预估工时(h·计划外可选)',
+      '备注(可选)',
+    ];
+    const sample1 = [
+      'EXAMPLE-001',
+      '示例工程师甲(导入自动跳过)',
+      '协助工程师',
+      '机械',
+      '阶段启动批量入组',
+      '',
+      '示例行可删除或保留',
+    ];
+    const sample2 = [
+      'EXAMPLE-002',
+      '示例工程师乙(导入自动跳过)',
+      '主责工程师',
+      '',
+      '电气调试支援',
+      '40',
+      '',
+    ];
+    const csvLines = [headers, sample1, sample2]
+      .map((row) => row.map((c) => escapeCsvCell(c)).join(','))
+      .join('\r\n');
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="project_${projCheck.project_code}_members_template.csv"`
+    );
+    res.send('\uFEFF' + csvLines);
+  }
+);
+
+projectsAndDispatchRouter.post(
+  '/projects/:id/members/import-csv',
+  requireAuth,
+  requireRoles('admin', 'pm', 'dispatcher'),
+  (req, res) => {
+    const projectId = Number(req.params.id);
+    const {
+      csvText,
+      defaultChangeReason = 'CSV批量导入入组',
+      autoMatchDemand = true,
+    } = req.body || {};
+
+    if (!csvText || !String(csvText).trim()) {
+      res.status(400).json({ error: '请先选择或粘贴 CSV 文件内容' });
+      return;
+    }
+
+    const projCheck = db.prepare(`SELECT * FROM projects WHERE id = ?`).get(projectId) as
+      | Record<string, any>
+      | undefined;
+    if (!projCheck) {
+      res.status(404).json({ error: '项目不存在' });
+      return;
+    }
+    if (!assertCanManageProject(req.user!, projCheck, res)) return;
+    if (['暂停', '已终止', '归档'].includes(projCheck.status)) {
+      res
+        .status(400)
+        .json({ error: `项目「${projCheck.name}」当前状态为「${projCheck.status}」，不可批量导入项目组成员` });
+      return;
+    }
+
+    const cleanedCsv = String(csvText).replace(/^\uFEFF/, '');
+    const lines = cleanedCsv
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length < 2) {
+      res.status(400).json({ error: 'CSV 至少需要表头行和 1 行数据' });
+      return;
+    }
+
+    const headers = parseCsvRow(lines[0]).map((h) => h.replace(/\*/g, '').trim());
+    const findCol = (kws: string[]) =>
+      headers.findIndex((h) => kws.some((k) => h.toLowerCase().includes(k.toLowerCase())));
+
+    const idxCode = findCol(['工程师工号', '工号', 'engineer_code', 'code']);
+    const idxName = findCol(['姓名', 'name']);
+    const idxMemberRole = findCol(['组内角色', '成员角色', 'member_role']);
+    const idxJobRole = findCol(['承担岗位', '岗位', 'job_role']);
+    const idxReason = findCol(['入组原因', '原因', 'reason']);
+    const idxEstHours = findCol(['预估工时', '工时', 'estimated_hours']);
+    const idxNotes = findCol(['备注', 'notes']);
+
+    if (idxCode < 0) {
+      res.status(400).json({ error: 'CSV 缺少必填表头「工程师工号」，请先下载最新模板' });
+      return;
+    }
+
+    const fallbackReason = String(defaultChangeReason || 'CSV批量导入入组').trim() || 'CSV批量导入入组';
+    let skippedExamples = 0;
+    const added: Array<{
+      id: number;
+      memberCode: string;
+      engineerId: number;
+      engineerCode: string;
+      engineerName: string;
+      assignedJobRole: string;
+      memberRole: string;
+      demandId: number | null;
+    }> = [];
+    const failed: Array<{
+      row: number;
+      engineerCode: string;
+      engineerName: string;
+      reason: string;
+    }> = [];
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const seenCodes = new Set<string>();
+      const batchSlotUsed = new Map<number, number>();
+      const findEngByCodeStmt = db.prepare(
+        `SELECT * FROM engineers WHERE LOWER(TRIM(engineer_code)) = LOWER(TRIM(?)) LIMIT 1`
+      );
+
+      for (let i = 1; i < lines.length; i++) {
+        const cols = parseCsvRow(lines[i]);
+        const rowNum = i + 1;
+        const empCode = String(cols[idxCode] || '').trim();
+        const refName = idxName >= 0 ? String(cols[idxName] || '').trim() : '';
+
+        if (!empCode && cols.every((c) => !String(c || '').trim())) continue;
+        if (empCode.toUpperCase().startsWith('EXAMPLE-')) {
+          skippedExamples += 1;
+          continue;
+        }
+        if (!empCode) {
+          failed.push({
+            row: rowNum,
+            engineerCode: '',
+            engineerName: refName,
+            reason: `第 ${rowNum} 行缺少必填项「工程师工号」`,
+          });
+          continue;
+        }
+
+        const codeKey = empCode.toLowerCase();
+        if (seenCodes.has(codeKey)) {
+          failed.push({
+            row: rowNum,
+            engineerCode: empCode,
+            engineerName: refName,
+            reason: `第 ${rowNum} 行工号 ${empCode} 在 CSV 中重复出现，已跳过`,
+          });
+          continue;
+        }
+        seenCodes.add(codeKey);
+
+        const eng = findEngByCodeStmt.get(empCode) as Record<string, any> | undefined;
+        if (!eng) {
+          failed.push({
+            row: rowNum,
+            engineerCode: empCode,
+            engineerName: refName,
+            reason: `第 ${rowNum} 行未找到工号为「${empCode}」的工程师档案`,
+          });
+          continue;
+        }
+
+        const memberRole =
+          (idxMemberRole >= 0 ? String(cols[idxMemberRole] || '').trim() : '') || '协助工程师';
+        const assignedJobRole =
+          (idxJobRole >= 0 ? String(cols[idxJobRole] || '').trim() : '') || String(eng.job_role || '').trim();
+        const reason =
+          (idxReason >= 0 ? String(cols[idxReason] || '').trim() : '') || fallbackReason;
+        const estRaw = idxEstHours >= 0 ? String(cols[idxEstHours] || '').trim() : '';
+        let estNum: number | null = null;
+        if (estRaw !== '') {
+          const parsedEst = Number(estRaw);
+          if (!Number.isFinite(parsedEst) || parsedEst < 0) {
+            failed.push({
+              row: rowNum,
+              engineerCode: empCode,
+              engineerName: eng.name,
+              reason: `第 ${rowNum} 行预估工时「${estRaw}」无效，必须为非负数字`,
+            });
+            continue;
+          }
+          estNum = parsedEst;
+        }
+        const notes = idxNotes >= 0 ? String(cols[idxNotes] || '').trim() : '';
+        const demandIdToUse = autoMatchDemand
+          ? pickAutoDemandSlotForBatch(projectId, assignedJobRole, eng.exp_level, batchSlotUsed)
+          : null;
+
+        try {
+          const inserted = validateAndInsertMemberInTx({
+            projectId,
+            eng,
+            memberRole,
+            assignedJobRole,
+            demandId: demandIdToUse,
+            estimatedHours: estNum,
+            changeReason: reason,
+            notes,
+          });
+          added.push({
+            id: inserted.id,
+            memberCode: inserted.memberCode,
+            engineerId: Number(eng.id),
+            engineerCode: eng.engineer_code,
+            engineerName: eng.name,
+            assignedJobRole,
+            memberRole,
+            demandId: demandIdToUse,
+          });
+        } catch (err: any) {
+          failed.push({
+            row: rowNum,
+            engineerCode: empCode,
+            engineerName: eng.name,
+            reason: `第 ${rowNum} 行（${eng.name}）：${err?.message || '入组校验失败'}`,
+          });
+        }
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+
+    if (added.length === 0) {
+      if (failed.length === 0) {
+        res.status(400).json({ error: '未检测到可导入的工程师数据行（示例行已自动跳过）' });
+        return;
+      }
+      res.status(400).json({
+        error: failed[0].reason,
+        addedCount: 0,
+        failedCount: failed.length,
+        skippedExamples,
+        added: [],
+        failed,
+      });
+      return;
+    }
+
+    writeAuditLog({
+      module: '项目组成员',
+      action: 'CSV批量导入入组',
+      targetCode: projCheck.project_code,
+      detail: `项目 ${projCheck.name} CSV 批量导入成员 ${added.length} 人（${added
+        .map((a) => `${a.engineerName}[${a.engineerCode}]`)
+        .join('、')}）${failed.length > 0 ? `；跳过异常 ${failed.length} 行` : ''}`,
+      operatorName: req.user!.displayName,
+      operatorRole: req.user!.role,
+    });
+
+    res.json({
+      addedCount: added.length,
+      failedCount: failed.length,
+      skippedExamples,
+      added,
+      failed,
+    });
   }
 );
 

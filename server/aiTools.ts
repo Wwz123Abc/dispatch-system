@@ -117,7 +117,7 @@ const ALL_TOOL_SCHEMAS: (OpenAiToolSchema & { roles: UserRole[] })[] = [
     function: {
       name: 'search_system_knowledge',
       description:
-        '检索系统关键表单字段词典（精确按钮名、计算公式、预警阈值、可见权限）、核心业务规则、菜单权限、源码真实报错拦截原因以及当前登录角色可见的操作手册原文。凡被问及表单字段含义、按钮位置、权限归属或报错原因时应优先调用。',
+        '检索系统关键表单字段词典（精确按钮名、计算公式、预警阈值、可见权限）、功能边界清单（明确哪些支持批量/导入、哪些不支持）、核心业务规则、菜单权限、源码真实报错拦截原因以及当前登录角色可见的操作手册原文。凡被问及系统是否支持某功能、能否批量导入/操作、表单字段含义、按钮位置、权限归属或报错原因时必须优先调用。',
       parameters: {
         type: 'object',
         properties: {
@@ -175,7 +175,8 @@ const SYNONYM_GROUPS: string[][] = [
   ['请假', '额度', '加班', '周六', '周日', '可用上限', '非项目', '预留', '1.5倍', '倍率', '在岗'],
   ['归档', '结项', '验收', '暂停', '终止', '重启', '中止'],
   ['立项', '项目立项登记', '基准报价', '报价', '售前', '转正', '转为正式项目', 'cbb', '物料', '周期标记', '重要度', 'd3', 'bd', 'bu', '归属维度'],
-  ['入组', '成员', '借用', 'core', 'float', '跨业务', '认领', '开放池', '高配', '低配', '超编', '跨岗', '计划外', '完全匹配'],
+  ['入组', '成员', '借用', 'core', 'float', '跨业务', '认领', '开放池', '高配', '低配', '超编', '跨岗', '计划外', '完全匹配', '批量拉人', '导入成员'],
+  ['批量', '导入', '多选', '模板', 'csv', 'excel', '加入项目', '拉人', '能不能', '支不支持', '可以吗', '支持吗'],
   ['派工', '协调', '放行', '减派', '改派', '拆单', '顺延', '撤销', '修订', '待派中', '项目占用中'],
   ['标签', '标签组', '模板', '导入', 'csv', 'excel', '工号', '职级', '单价', '物理删除'],
   ['企微', '企业微信', '扫码', '免登', '部门树', '通讯录'],
@@ -288,6 +289,13 @@ export function searchKnowledgeForRole(role: UserRole, query: string) {
   }[] = [];
   let matchedRules: { topic: string; detail: string }[] = [];
   let matchedErrors: { module: string; status: number; message: string }[] = [];
+  let matchedBoundaries: {
+    module: string;
+    supported: string[];
+    notSupported: string[];
+    exactUiPaths: string;
+    guards: string;
+  }[] = [];
   let menusSummary: { key: string; label: string }[] = [];
 
   if (fs.existsSync(knowledgePath)) {
@@ -357,6 +365,30 @@ export function searchKnowledgeForRole(role: UserRole, query: string) {
         .sort((a: any, b: any) => b.sc - a.sc)
         .slice(0, 6)
         .map((x: any) => x.e);
+
+      matchedBoundaries = (k.capabilityBoundaries || [])
+        .map((b: any) => {
+          const aliases = Array.isArray(b.aliases) ? b.aliases.join(' ') : '';
+          const modHay = `${b.module} ${aliases}`.toLowerCase();
+          const fullHay = `${modHay} ${(b.supported || []).join(' ')} ${(b.notSupported || []).join(' ')} ${b.exactUiPaths || ''}`.toLowerCase();
+          let sc = 0;
+          if (cleanQ.length >= 2 && modHay.includes(cleanQ)) sc += 8;
+          for (const t of terms) {
+            if (modHay.includes(t)) sc += 4;
+            else if (fullHay.includes(t)) sc += 1.5;
+          }
+          return { b, sc };
+        })
+        .filter((x: any) => x.sc > 0)
+        .sort((a: any, b: any) => b.sc - a.sc)
+        .slice(0, 4)
+        .map((x: any) => ({
+          module: x.b.module,
+          supported: x.b.supported || [],
+          notSupported: x.b.notSupported || [],
+          exactUiPaths: x.b.exactUiPaths || '',
+          guards: x.b.guards || '',
+        }));
     } catch {
       // ignore parse failure
     }
@@ -375,6 +407,7 @@ export function searchKnowledgeForRole(role: UserRole, query: string) {
     citations,
     data: {
       visibleMenusForCurrentRole: menusSummary,
+      matchedCapabilityBoundaries: matchedBoundaries,
       matchedFieldGlossary: matchedGlossary,
       matchedCoreRules: matchedRules,
       matchedBackendGuards: matchedErrors,

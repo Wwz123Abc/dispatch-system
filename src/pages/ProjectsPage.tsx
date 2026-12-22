@@ -11,8 +11,10 @@ import {
   ArrowRightCircle,
   Search,
   Trash2,
+  Upload,
+  Download,
 } from 'lucide-react';
-import { apiFetch, fmtMoney, fmtPct, type CurrentUser } from '../api';
+import { apiFetch, downloadCsv, fmtMoney, fmtPct, readCsvFileWithEncoding, type CurrentUser } from '../api';
 import { ActionDialog, type ActionDialogConfig } from '../components/ActionDialog';
 import { EngineerTreePicker } from '../components/EngineerTreePicker';
 import type { WecomDeptItem } from '../components/WecomDeptTreePicker';
@@ -160,6 +162,19 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
     estimatedHours: '',
     changeReason: '',
   });
+  const [memberAddMode, setMemberAddMode] = useState<'single' | 'batch'>('single');
+  const [batchMemberIds, setBatchMemberIds] = useState<number[]>([]);
+  const [batchMemberRole, setBatchMemberRole] = useState<string>('协助工程师');
+  const [batchAutoMatch, setBatchAutoMatch] = useState<boolean>(true);
+  const [batchChangeReason, setBatchChangeReason] = useState<string>('');
+  const [batchNotes, setBatchNotes] = useState<string>('');
+  const [batchResult, setBatchResult] = useState<any | null>(null);
+  const [showMemberImportModal, setShowMemberImportModal] = useState<boolean>(false);
+  const [memberImportCsvText, setMemberImportCsvText] = useState<string>('');
+  const [memberImportFileName, setMemberImportFileName] = useState<string>('');
+  const [memberImportReason, setMemberImportReason] = useState<string>('CSV批量导入入组');
+  const [memberImportAutoMatch, setMemberImportAutoMatch] = useState<boolean>(true);
+  const [memberImportResult, setMemberImportResult] = useState<any | null>(null);
   const [toast, setToast] = useState<{ type: 'ok' | 'warn' | 'err'; text: string } | null>(
     null
   );
@@ -443,6 +458,14 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
       setShowEditStageAlloc(false);
       setEditStageAllocs([]);
       setStageScheduleEditId(null);
+      setBatchMemberIds([]);
+      setBatchChangeReason('');
+      setBatchNotes('');
+      setBatchResult(null);
+      setShowMemberImportModal(false);
+      setMemberImportCsvText('');
+      setMemberImportFileName('');
+      setMemberImportResult(null);
       const p = res.project;
       if (!canEditProject(p) && detailTab === 'settings') {
         setDetailTab('members');
@@ -851,6 +874,78 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
       }
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '添加成员失败' });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleBatchAddMembers = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!detail || submitting) return;
+    if (batchMemberIds.length === 0) {
+      setToast({ type: 'err', text: '请先在企微组织架构树中勾选至少 1 名工程师' });
+      return;
+    }
+    if (!batchChangeReason.trim()) {
+      setToast({ type: 'err', text: '请填写统一的入组原因' });
+      return;
+    }
+    setSubmitting(true);
+    setBatchResult(null);
+    try {
+      const res = await apiFetch(`/api/projects/${detail.project.id}/members/batch`, {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerIds: batchMemberIds,
+          defaultMemberRole: batchMemberRole,
+          changeReason: batchChangeReason.trim(),
+          notes: batchNotes.trim(),
+          autoMatchDemand: batchAutoMatch,
+        }),
+      });
+      setBatchResult(res);
+      setBatchMemberIds([]);
+      await openDetail(detail.project.id);
+      await load();
+      if (Number(res.failedCount || 0) > 0) {
+        setToast({
+          type: 'warn',
+          text: `批量入组完成：成功 ${res.addedCount} 人，跳过 ${res.failedCount} 人（请查看下方明细）`,
+        });
+      } else {
+        setToast({ type: 'ok', text: `批量入组成功！共加入 ${res.addedCount} 名工程师` });
+      }
+    } catch (err: any) {
+      setToast({ type: 'err', text: err?.message || '批量加入项目组失败' });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleImportMembersCsv = async () => {
+    if (!detail || submitting || !memberImportCsvText.trim()) return;
+    setSubmitting(true);
+    setMemberImportResult(null);
+    try {
+      const res = await apiFetch(`/api/projects/${detail.project.id}/members/import-csv`, {
+        method: 'POST',
+        body: JSON.stringify({
+          csvText: memberImportCsvText,
+          defaultChangeReason: memberImportReason.trim() || 'CSV批量导入入组',
+          autoMatchDemand: memberImportAutoMatch,
+        }),
+      });
+      setMemberImportResult(res);
+      await openDetail(detail.project.id);
+      await load();
+      setToast({
+        type: Number(res.failedCount || 0) > 0 ? 'warn' : 'ok',
+        text: `CSV 批量导入完成：成功 ${res.addedCount} 人${
+          Number(res.failedCount || 0) > 0 ? `，跳过异常 ${res.failedCount} 行` : ''
+        }`,
+      });
+    } catch (err: any) {
+      setMemberImportResult({ error: err?.message || 'CSV 导入成员失败' });
     } finally {
       setSubmitting(false);
     }
@@ -3382,10 +3477,59 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                 )}
 
                 {canMutateProject(detail.project) && (
-                  <form
-                    onSubmit={handleAddMember}
-                    className="bg-slate-50 p-4 rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-6 gap-2.5 text-xs"
-                  >
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMemberAddMode('single');
+                            setBatchResult(null);
+                          }}
+                          className={`px-3 py-1.5 rounded-md font-medium transition-colors cursor-pointer ${
+                            memberAddMode === 'single'
+                              ? 'bg-white text-indigo-700 shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          单人选人入组
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMemberAddMode('batch');
+                            setBatchResult(null);
+                          }}
+                          className={`px-3 py-1.5 rounded-md font-medium transition-colors cursor-pointer inline-flex items-center gap-1 ${
+                            memberAddMode === 'batch'
+                              ? 'bg-white text-indigo-700 shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          <Users className="w-3.5 h-3.5" />
+                          企微树批量拉人
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMemberImportResult(null);
+                          setMemberImportCsvText('');
+                          setMemberImportFileName('');
+                          setShowMemberImportModal(true);
+                        }}
+                        className="px-3 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        CSV 批量导入成员
+                      </button>
+                    </div>
+
+                    {memberAddMode === 'single' ? (
+                      <form
+                        onSubmit={handleAddMember}
+                        className="bg-slate-50 p-4 rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-6 gap-2.5 text-xs"
+                      >
                     <EngineerTreePicker
                       required
                       className="sm:col-span-2"
@@ -3530,7 +3674,106 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                         )}
                       </div>
                     )}
-                  </form>
+                      </form>
+                    ) : (
+                      <form
+                        onSubmit={handleBatchAddMembers}
+                        className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-3 text-xs"
+                      >
+                        <div className="grid grid-cols-1 sm:grid-cols-6 gap-2.5">
+                          <EngineerTreePicker
+                            multiple
+                            required
+                            className="sm:col-span-4"
+                            engineers={engineers}
+                            departments={orgTree.departments}
+                            engineerDeptMap={orgTree.engineerDeptMap}
+                            selectedIds={batchMemberIds}
+                            onChangeMultiple={(ids) => setBatchMemberIds(ids)}
+                            placeholder="点击按企微部门树或姓名/工号多选勾选工程师..."
+                            projectBusiness={detail.project.customer_business}
+                            existingMemberIds={(detail.members || [])
+                              .filter((m: any) => m.member_status === '在组')
+                              .map((m: any) => Number(m.engineer_id))}
+                            onRefreshOrgTree={refreshOrgTree}
+                            refreshingOrg={refreshingOrg}
+                            orgSource={orgTree.source}
+                            showRate={user.role !== 'engineer'}
+                          />
+                          <select
+                            value={batchMemberRole}
+                            onChange={(e) => setBatchMemberRole(e.target.value)}
+                            className="sm:col-span-2 px-2.5 py-2 border border-slate-300 rounded-lg bg-white"
+                          >
+                            {MEMBER_ROLES.map((r) => (
+                              <option key={r} value={r}>
+                                默认角色：{r}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            required
+                            value={batchChangeReason}
+                            onChange={(e) => setBatchChangeReason(e.target.value)}
+                            placeholder="统一入组原因（必填，如：项目启动批量配员）"
+                            className="sm:col-span-3 px-2.5 py-2 border border-slate-300 rounded-lg bg-white"
+                          />
+                          <input
+                            value={batchNotes}
+                            onChange={(e) => setBatchNotes(e.target.value)}
+                            placeholder="统一备注（选填）"
+                            className="sm:col-span-2 px-2.5 py-2 border border-slate-300 rounded-lg bg-white"
+                          />
+                          <button
+                            type="submit"
+                            disabled={submitting || batchMemberIds.length === 0}
+                            className="sm:col-span-1 px-3 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-medium rounded-lg cursor-pointer"
+                          >
+                            {submitting ? '提交中...' : `批量入组 (${batchMemberIds.length})`}
+                          </button>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={batchAutoMatch}
+                              onChange={(e) => setBatchAutoMatch(e.target.checked)}
+                              className="rounded border-slate-300 text-indigo-600"
+                            />
+                            <span>按各工程师档案主岗位/职级自动匹配未满需求槽位（承担岗位默认取档案主岗位）</span>
+                          </label>
+                          <span className="text-amber-700">
+                            跨业务 Core 未审批时将被自动跳过并在下方提示
+                          </span>
+                        </div>
+
+                        {batchResult && (
+                          <div
+                            className={`p-3 rounded-lg border text-[11px] space-y-1 ${
+                              Number(batchResult.failedCount || 0) > 0
+                                ? 'bg-amber-50 border-amber-200 text-amber-900'
+                                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            }`}
+                          >
+                            <div className="font-semibold">
+                              本次批量处理完成：成功入组 {batchResult.addedCount} 人，跳过{' '}
+                              {batchResult.failedCount} 人
+                            </div>
+                            {Array.isArray(batchResult.failed) && batchResult.failed.length > 0 && (
+                              <div className="space-y-0.5 text-rose-700">
+                                {batchResult.failed.map((f: any, idx: number) => (
+                                  <div key={idx}>
+                                    • {f.engineerName || f.engineerCode || `#${f.engineerId}`}：{f.reason}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </form>
+                    )}
+                  </div>
                 )}
 
                 <div className="border border-slate-200 rounded-xl overflow-x-auto">
@@ -4878,6 +5121,151 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
       <datalist id="dl-bu">
         {buOptions.map((v) => <option key={v} value={v} />)}
       </datalist>
+      {showMemberImportModal && detail && (
+        <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl max-w-lg w-full overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+              <h3 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+                <Upload className="w-4 h-4 text-emerald-600" />
+                CSV 批量导入项目成员（{detail.project.project_code}）
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowMemberImportModal(false)}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-6 space-y-4 text-xs">
+              <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 text-slate-600 leading-relaxed space-y-1">
+                <div>
+                  1. 请先点击下方 <strong>「下载项目成员导入模板」</strong>，按表头填写{' '}
+                  <strong>工程师工号*</strong>（其余列可选，留空按默认规则处理）。
+                </div>
+                <div>
+                  2. 模板内置的 <code className="font-mono">EXAMPLE-*</code> 示例行导入时会自动跳过。
+                </div>
+                <div>
+                  3. <strong>Core 跨业务红线</strong>：未获批借用审批的跨业务 Core 成员会被自动拦截跳过，绝不绕过。
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadCsv(
+                      `/api/projects/${detail.project.id}/members/import-template`,
+                      `project_${detail.project.project_code}_members_template.csv`
+                    ).catch((err: any) =>
+                      setToast({ type: 'err', text: err?.message || '下载项目成员模板失败' })
+                    )
+                  }
+                  className="px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 text-indigo-600" />
+                  下载项目成员导入模板
+                </button>
+                {memberImportFileName && (
+                  <span className="text-[11px] text-emerald-700 truncate max-w-[220px]">
+                    已载入：{memberImportFileName}
+                  </span>
+                )}
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 mb-1.5">选择 CSV 文件 *</label>
+                <input
+                  type="file"
+                  accept=".csv"
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    if (!f) return;
+                    setMemberImportFileName(f.name);
+                    setMemberImportCsvText(await readCsvFileWithEncoding(f));
+                  }}
+                  className="w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-emerald-50 file:text-emerald-700 file:font-medium hover:file:bg-emerald-100 cursor-pointer"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-2.5">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    默认入组原因（CSV 行未填时使用）
+                  </label>
+                  <input
+                    value={memberImportReason}
+                    onChange={(e) => setMemberImportReason(e.target.value)}
+                    placeholder="CSV批量导入入组"
+                    className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white"
+                  />
+                </div>
+                <label className="inline-flex items-center gap-1.5 text-slate-600 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={memberImportAutoMatch}
+                    onChange={(e) => setMemberImportAutoMatch(e.target.checked)}
+                    className="rounded border-slate-300 text-indigo-600"
+                  />
+                  <span>自动按主岗位/职级匹配未满需求槽位</span>
+                </label>
+              </div>
+
+              {memberImportResult && (
+                <div
+                  className={`p-3 rounded-lg border ${
+                    memberImportResult.error
+                      ? 'bg-rose-50 border-rose-200 text-rose-700'
+                      : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  }`}
+                >
+                  {memberImportResult.error ? (
+                    <div>{memberImportResult.error}</div>
+                  ) : (
+                    <div className="space-y-1">
+                      <div className="font-semibold">
+                        导入完成：成功入组 {memberImportResult.addedCount} 人
+                        {Number(memberImportResult.skippedExamples || 0) > 0
+                          ? `（已自动跳过 ${memberImportResult.skippedExamples} 行模板示例）`
+                          : ''}
+                      </div>
+                      {Array.isArray(memberImportResult.failed) &&
+                        memberImportResult.failed.length > 0 && (
+                          <div className="text-amber-800 space-y-0.5 mt-1">
+                            <div>跳过异常行（{memberImportResult.failed.length} 行）：</div>
+                            {memberImportResult.failed.map((f: any, idx: number) => (
+                              <div key={idx}>• {f.reason}</div>
+                            ))}
+                          </div>
+                        )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowMemberImportModal(false)}
+                  className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                >
+                  关闭
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting || !memberImportCsvText.trim()}
+                  onClick={handleImportMembersCsv}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-medium rounded-lg cursor-pointer"
+                >
+                  {submitting ? '导入中...' : '开始批量导入成员'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       <ActionDialog config={dialogConfig} onClose={() => setDialogConfig(null)} />
     </div>
   );

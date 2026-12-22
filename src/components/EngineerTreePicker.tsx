@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Building2,
+  CheckSquare,
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
@@ -9,6 +10,7 @@ import {
   FolderOpen,
   RefreshCw,
   Search,
+  Square,
   UserCheck,
   Users,
   X,
@@ -31,8 +33,11 @@ export interface EngineerTreePickerProps {
   engineers: any[];
   departments: WecomDeptItem[];
   engineerDeptMap?: Record<number, number[]>;
-  value: string;
-  onChange: (engineerId: string, engineerObj: any | null) => void;
+  value?: string;
+  onChange?: (engineerId: string, engineerObj: any | null) => void;
+  multiple?: boolean;
+  selectedIds?: number[];
+  onChangeMultiple?: (ids: number[], engineers: any[]) => void;
   placeholder?: string;
   projectBusiness?: string;
   existingMemberIds?: number[];
@@ -78,8 +83,11 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
   engineers,
   departments,
   engineerDeptMap,
-  value,
+  value = '',
   onChange,
+  multiple = false,
+  selectedIds = [],
+  onChangeMultiple,
   placeholder = '按企微组织树或姓名/工号选择工程师...',
   projectBusiness,
   existingMemberIds = [],
@@ -99,6 +107,13 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
   const [roleFilter, setRoleFilter] = useState('');
   const [typeFilter, setTypeFilter] = useState<'ALL' | 'CORE' | 'FLOAT'>(onlyResourceType || 'ALL');
   const [expandedIds, setExpandedIds] = useState<Set<number>>(new Set());
+  const [draftIds, setDraftIds] = useState<Set<number>>(() => new Set(selectedIds.map(Number)));
+
+  useEffect(() => {
+    if (open && multiple) {
+      setDraftIds(new Set((selectedIds || []).map((x) => Number(x))));
+    }
+  }, [open, multiple, selectedIds]);
 
   useEffect(() => {
     if (onlyResourceType) setTypeFilter(onlyResourceType);
@@ -325,9 +340,20 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
   }, [criteriaFiltered, selectedDeptKey, engDeptLookup, nodeMap, existingSet, projectBusiness]);
 
   const selectedEngineer = useMemo(
-    () => (engineers || []).find((e) => String(e.id) === String(value)) || null,
-    [engineers, value]
+    () => (!multiple ? (engineers || []).find((e) => String(e.id) === String(value)) || null : null),
+    [engineers, value, multiple]
   );
+
+  const selectedEngineersList = useMemo(() => {
+    if (!multiple) return [];
+    const idSet = new Set((selectedIds || []).map(Number));
+    return (engineers || []).filter((e) => idSet.has(Number(e.id)));
+  }, [engineers, selectedIds, multiple]);
+
+  const draftEngineersList = useMemo(() => {
+    if (!multiple) return [];
+    return (engineers || []).filter((e) => draftIds.has(Number(e.id)));
+  }, [engineers, draftIds, multiple]);
 
   const toggleExpand = (id: number) => {
     setExpandedIds((prev) => {
@@ -403,7 +429,7 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
         <input
           tabIndex={-1}
           required
-          value={value}
+          value={multiple ? (selectedIds.length > 0 ? String(selectedIds.length) : '') : value}
           onChange={() => {}}
           className="sr-only"
           aria-hidden="true"
@@ -423,7 +449,24 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
         }}
         className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white hover:border-indigo-400 transition-colors cursor-pointer flex items-center justify-between gap-2 text-xs min-h-[36px]"
       >
-        {selectedEngineer ? (
+        {multiple ? (
+          selectedEngineersList.length > 0 ? (
+            <div className="flex items-center gap-1.5 flex-wrap min-w-0 flex-1">
+              <span className="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 font-semibold text-[11px]">
+                已选 {selectedEngineersList.length} 人
+              </span>
+              <span className="text-slate-700 truncate">
+                {selectedEngineersList
+                  .slice(0, 4)
+                  .map((e) => `${e.name}(${e.engineer_code})`)
+                  .join('、')}
+                {selectedEngineersList.length > 4 ? ` 等 ${selectedEngineersList.length} 人` : ''}
+              </span>
+            </div>
+          ) : (
+            <span className="text-slate-400 truncate flex-1">{placeholder}</span>
+          )
+        ) : selectedEngineer ? (
           <div className="flex items-center gap-1.5 flex-wrap min-w-0 flex-1">
             <span className="font-medium text-slate-900 truncate">{selectedEngineer.name}</span>
             <span className="font-mono text-[11px] text-slate-500">{selectedEngineer.engineer_code}</span>
@@ -451,12 +494,16 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
           <span className="text-slate-400 truncate flex-1">{placeholder}</span>
         )}
         <div className="flex items-center gap-1 shrink-0">
-          {value && !required && (
+          {((multiple && selectedIds.length > 0) || (!multiple && value)) && !required && (
             <button
               type="button"
               onClick={(ev) => {
                 ev.stopPropagation();
-                onChange('', null);
+                if (multiple) {
+                  onChangeMultiple?.([], []);
+                } else {
+                  onChange?.('', null);
+                }
               }}
               className="p-0.5 rounded hover:bg-slate-100 text-slate-400 hover:text-slate-600"
               title="清空选择"
@@ -668,11 +715,42 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
 
               {/* Right List */}
               <div className="md:col-span-8 flex flex-col min-h-0 overflow-hidden bg-white">
-                <div className="px-4 py-2 border-b border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+                <div className="px-4 py-2 border-b border-slate-100 flex items-center justify-between gap-2 text-[11px] text-slate-500">
                   <span>
-                    匹配到 <strong className="text-slate-800">{displayedEngineers.length}</strong> 名在职工程师（点击即可选中）
+                    匹配到 <strong className="text-slate-800">{displayedEngineers.length}</strong> 名在职工程师
+                    {multiple ? '（勾选多选后点击底部确认）' : '（点击即可选中）'}
                   </span>
-                  <span>空闲待派优先排序</span>
+                  {multiple ? (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraftIds((prev) => {
+                            const next = new Set(prev);
+                            for (const eng of displayedEngineers) {
+                              const eid = Number(eng.id);
+                              if (!existingSet.has(eid)) next.add(eid);
+                            }
+                            return next;
+                          });
+                        }}
+                        className="text-indigo-600 hover:underline font-medium cursor-pointer"
+                      >
+                        全选当前筛选（排除已在组）
+                      </button>
+                      {draftIds.size > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setDraftIds(new Set())}
+                          className="text-slate-500 hover:text-slate-700 cursor-pointer"
+                        >
+                          清空已选
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <span>空闲待派优先排序</span>
+                  )}
                 </div>
 
                 <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
@@ -684,7 +762,7 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
                     displayedEngineers.map((eng) => {
                       const eid = Number(eng.id);
                       const isInGroup = existingSet.has(eid);
-                      const isSelected = String(value) === String(eid);
+                      const isSelected = multiple ? draftIds.has(eid) : String(value) === String(eid);
                       const live = resolveLiveStatus(eng);
                       const dInfo = engDeptLookup.get(eid);
                       const isCrossCore =
@@ -699,8 +777,17 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
                           type="button"
                           disabled={isInGroup}
                           onClick={() => {
-                            onChange(String(eid), eng);
-                            setOpen(false);
+                            if (multiple) {
+                              setDraftIds((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(eid)) next.delete(eid);
+                                else next.add(eid);
+                                return next;
+                              });
+                            } else {
+                              onChange?.(String(eid), eng);
+                              setOpen(false);
+                            }
                           }}
                           className={`w-full text-left px-4 py-2.5 flex items-center justify-between gap-3 transition-colors ${
                             isInGroup
@@ -710,7 +797,19 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
                                 : 'hover:bg-slate-50 cursor-pointer'
                           }`}
                         >
-                          <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                            {multiple && (
+                              <span className="mt-0.5 shrink-0 text-indigo-600">
+                                {isInGroup ? (
+                                  <Square className="w-4 h-4 text-slate-300" />
+                                ) : isSelected ? (
+                                  <CheckSquare className="w-4 h-4 text-indigo-600" />
+                                ) : (
+                                  <Square className="w-4 h-4 text-slate-400" />
+                                )}
+                              </span>
+                            )}
+                            <div className="min-w-0 flex-1 space-y-1">
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <span className="text-sm font-semibold text-slate-900">
                                 {highlightMatch(eng.name, search)}
@@ -759,6 +858,7 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
                                 </span>
                               )}
                             </div>
+                            </div>
                           </div>
 
                           <div className="flex flex-col items-end gap-1 shrink-0 text-[11px]">
@@ -803,6 +903,70 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
                 </div>
               </div>
             </div>
+
+            {multiple && (
+              <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-1.5 flex-wrap min-w-0 flex-1 text-xs">
+                  <span className="font-semibold text-slate-700 shrink-0">
+                    已勾选 {draftEngineersList.length} 人：
+                  </span>
+                  {draftEngineersList.length === 0 ? (
+                    <span className="text-slate-400">请在上方列表点击勾选需要加入的工程师</span>
+                  ) : (
+                    <>
+                      {draftEngineersList.slice(0, 6).map((eng) => (
+                        <span
+                          key={eng.id}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-[11px]"
+                        >
+                          {eng.name}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraftIds((prev) => {
+                                const next = new Set(prev);
+                                next.delete(Number(eng.id));
+                                return next;
+                              })
+                            }
+                            className="hover:text-indigo-950 cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      ))}
+                      {draftEngineersList.length > 6 && (
+                        <span className="text-[11px] text-slate-500">
+                          +{draftEngineersList.length - 6} 人
+                        </span>
+                      )}
+                    </>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 shrink-0 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setOpen(false)}
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onChangeMultiple?.(
+                        draftEngineersList.map((e) => Number(e.id)),
+                        draftEngineersList
+                      );
+                      setOpen(false);
+                    }}
+                    className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-medium cursor-pointer"
+                  >
+                    确认选择 ({draftEngineersList.length} 人)
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
