@@ -14,6 +14,7 @@ import { dingtalkRouter } from './routes/dingtalk.js';
 import { wecomRouter } from './routes/wecom.js';
 import { manualsRouter } from './routes/manuals.js';
 import { aiAssistantRouter } from './routes/aiAssistant.js';
+import { apiErrorTrackerMiddleware } from './errorLogger.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -60,6 +61,7 @@ export function createApp() {
     })
   );
   app.use(express.json({ limit: '5mb' }));
+  app.use(apiErrorTrackerMiddleware);
 
   // 基础安全响应头与 API 敏感接口禁缓存
   app.use((req, res, next) => {
@@ -118,6 +120,8 @@ export function createApp() {
     console.error('[ERS Server Error]', err);
     if (res.headersSent) return;
     const status = Number(err?.status) || 500;
+    const stackLines = typeof err?.stack === 'string' ? err.stack.split(/\r?\n/).slice(0, 4).join(' | ') : '';
+    res.locals.__internalErrorDetail = `${err?.message || 'Unknown Error'}${stackLines ? ` :: ${stackLines}` : ''}`;
     res.status(status).json({
       error: status >= 500 ? '服务器内部错误，请稍后重试' : err?.message || '请求参数错误',
     });

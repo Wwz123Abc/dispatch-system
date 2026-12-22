@@ -1,6 +1,6 @@
 {
   "version": "v2.6.3",
-  "syncedAt": "2026-12-22 13:21:12",
+  "syncedAt": "2026-12-22 13:37:17",
   "count": 13,
   "items": [
     {
@@ -52,10 +52,10 @@
       "id": "admin",
       "mdFile": "05-系统管理员操作手册.md",
       "docxFile": "05-系统管理员操作手册.docx",
-      "mdSha256": "e07f63759d860238e957199984c85ae9b774c5218a826719f0132e565ce0d227",
-      "mdBytes": 16713,
-      "docxBytes": 47477,
-      "updatedAt": "2026-12-22 13:20"
+      "mdSha256": "5048c79a8d5b3fbf9ad9550fe7e49db03539771c303a06d8a104d6e1583bf453",
+      "mdBytes": 17428,
+      "docxBytes": 47908,
+      "updatedAt": "2026-12-22 13:37"
     },
     {
       "id": "standards",
@@ -106,19 +106,19 @@
       "id": "tech",
       "mdFile": "11-项目技术说明手册.md",
       "docxFile": "11-项目技术说明手册.docx",
-      "mdSha256": "16683654f8c4ebc68fdcd2e3e459275782f304de2d0c7b917dafb7108231dff5",
-      "mdBytes": 30517,
-      "docxBytes": 59174,
-      "updatedAt": "2026-12-22 13:20"
+      "mdSha256": "dde824496a8456191f8f0f3069173caa3c1380fae375de9740b8514e4d4b8734",
+      "mdBytes": 30925,
+      "docxBytes": 59394,
+      "updatedAt": "2026-12-22 13:37"
     },
     {
       "id": "changelog",
       "mdFile": "CHANGELOG.md",
       "docxFile": "CHANGELOG.docx",
-      "mdSha256": "3771124c2f119eb26f82aa072cd1cb34edbc6e5da6ab9a40a2eb39c11ed73743",
-      "mdBytes": 13598,
-      "docxBytes": 45248,
-      "updatedAt": "2026-12-22 13:21"
+      "mdSha256": "806257e4739d3affcdc157c811fed0497f29166f06b34d04b1b5652d5012a0f3",
+      "mdBytes": 14334,
+      "docxBytes": 45686,
+      "updatedAt": "2026-12-22 13:37"
     }
   ]
 }

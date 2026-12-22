@@ -431,6 +431,27 @@ export function initSchema(targetDb: DatabaseSync = db): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
     );
 
+    -- 19b. 全链路异常与业务拦截日志表
+    CREATE TABLE IF NOT EXISTS error_event_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_type TEXT NOT NULL,
+      http_status INTEGER NOT NULL,
+      http_method TEXT NOT NULL,
+      route_path TEXT NOT NULL,
+      module TEXT NOT NULL,
+      error_message TEXT NOT NULL,
+      internal_detail TEXT NOT NULL DEFAULT '',
+      request_summary TEXT NOT NULL DEFAULT '',
+      operator_id INTEGER DEFAULT NULL,
+      operator_username TEXT NOT NULL DEFAULT '',
+      operator_name TEXT NOT NULL DEFAULT '未登录/匿名',
+      operator_role TEXT NOT NULL DEFAULT '',
+      client_ip TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_error_event_logs_created_at ON error_event_logs(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_error_event_logs_module_status ON error_event_logs(module, http_status);
+
     -- 20. 业务线主数据字典表
     CREATE TABLE IF NOT EXISTS business_lines (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

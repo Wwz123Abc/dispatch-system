@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Shield, Plus, Save, Trash2, Download, Edit3, KeyRound, Search, X, Database, Clock } from 'lucide-react';
+import { Shield, Plus, Save, Trash2, Download, Edit3, KeyRound, Search, X, Database, Clock, AlertTriangle, Copy, ChevronDown, ChevronUp } from 'lucide-react';
 import { apiFetch, downloadCsv } from '../api';
 import { ActionDialog, type ActionDialogConfig } from '../components/ActionDialog';
 import { WecomDeptTreePicker } from '../components/WecomDeptTreePicker';
@@ -15,7 +15,7 @@ import {
 } from '../shared/domain';
 
 export const AdminSettingsPage: React.FC = () => {
-  const [tab, setTab] = useState<'users' | 'benchmarks' | 'templates' | 'business-lines' | 'stage-templates' | 'logs' | 'backups' | 'wecom' | 'ai-llm'>('users');
+  const [tab, setTab] = useState<'users' | 'benchmarks' | 'templates' | 'business-lines' | 'stage-templates' | 'logs' | 'error-logs' | 'backups' | 'wecom' | 'ai-llm'>('users');
   const [aiForm, setAiForm] = useState({
     enabled: false,
     apiBaseUrl: 'https://api.deepseek.com/v1',
@@ -106,6 +106,25 @@ export const AdminSettingsPage: React.FC = () => {
   const [logModule, setLogModule] = useState('');
   const [logKeyword, setLogKeyword] = useState('');
   const [logPage, setLogPage] = useState(0);
+  const [errLogs, setErrLogs] = useState<any[]>([]);
+  const [errLogTotal, setErrLogTotal] = useState(0);
+  const [errLogModules, setErrLogModules] = useState<string[]>([]);
+  const [errLogTypes, setErrLogTypes] = useState<string[]>([]);
+  const [errLogSummary, setErrLogSummary] = useState({
+    total24h: 0,
+    businessBlocked24h: 0,
+    authDenied24h: 0,
+    serverErrors24h: 0,
+  });
+  const [errFilterType, setErrFilterType] = useState('');
+  const [errFilterMod, setErrFilterMod] = useState('');
+  const [errFilterStatus, setErrFilterStatus] = useState('');
+  const [errFilterKw, setErrFilterKw] = useState('');
+  const [errFilterFrom, setErrFilterFrom] = useState('');
+  const [errFilterTo, setErrFilterTo] = useState('');
+  const [errLogPage, setErrLogPage] = useState(0);
+  const [errExpandedId, setErrExpandedId] = useState<number | null>(null);
+  const [errLoading, setErrLoading] = useState(false);
   const [dialogConfig, setDialogConfig] = useState<ActionDialogConfig | null>(null);
   const [editUserTarget, setEditUserTarget] = useState<any>(null);
   const [editUserForm, setEditUserForm] = useState({
@@ -151,6 +170,63 @@ export const AdminSettingsPage: React.FC = () => {
     }
   };
 
+  const buildErrorLogParams = (
+    page = errLogPage,
+    overrides?: {
+      eventType?: string;
+      module?: string;
+      status?: string;
+      keyword?: string;
+      dateFrom?: string;
+      dateTo?: string;
+    }
+  ) => {
+    const params = new URLSearchParams({
+      limit: String(LOG_PAGE_SIZE),
+      offset: String(page * LOG_PAGE_SIZE),
+    });
+    const et = overrides?.eventType ?? errFilterType;
+    const md = overrides?.module ?? errFilterMod;
+    const st = overrides?.status ?? errFilterStatus;
+    const kw = (overrides?.keyword ?? errFilterKw).trim();
+    const df = overrides?.dateFrom ?? errFilterFrom;
+    const dt = overrides?.dateTo ?? errFilterTo;
+    if (et) params.set('eventType', et);
+    if (md) params.set('module', md);
+    if (st) params.set('status', st);
+    if (kw) params.set('keyword', kw);
+    if (df) params.set('dateFrom', df);
+    if (dt) params.set('dateTo', dt);
+    return params;
+  };
+
+  const loadErrorLogs = async (
+    page = errLogPage,
+    overrides?: {
+      eventType?: string;
+      module?: string;
+      status?: string;
+      keyword?: string;
+      dateFrom?: string;
+      dateTo?: string;
+    }
+  ) => {
+    setErrLoading(true);
+    try {
+      const params = buildErrorLogParams(page, overrides);
+      const res = await apiFetch(`/api/error-logs?${params.toString()}`);
+      setErrLogs(res.logs || []);
+      setErrLogTotal(Number(res.total || 0));
+      if (Array.isArray(res.modules)) setErrLogModules(res.modules);
+      if (Array.isArray(res.eventTypes)) setErrLogTypes(res.eventTypes);
+      if (res.summary) setErrLogSummary(res.summary);
+    } catch (err: any) {
+      setMsg(err?.message || '加载异常与拦截日志失败');
+    } finally {
+      setErrLoading(false);
+    }
+  };
+
   const loadWecomConfig = async () => {
     const wxRes = await apiFetch('/api/wecom/config').catch(() => ({ config: null }));
     if (wxRes?.config) {
@@ -178,6 +254,7 @@ export const AdminSettingsPage: React.FC = () => {
       ]);
       setWecomLogs(wxLogRes?.logs || []);
       setBackups(bkRes.backups || []);
+      loadErrorLogs(0);
       setBackupConfig(bkRes.config || null);
       setUsers(uRes.users || []);
       setEngineers(eRes.engineers || []);
@@ -628,6 +705,10 @@ export const AdminSettingsPage: React.FC = () => {
           { key: 'business-lines', label: `业务线字典 (${businessLines.length})` },
           { key: 'stage-templates', label: '默认阶段模板' },
           { key: 'logs', label: `全链路审计日志 (${logTotal || logs.length})` },
+          {
+            key: 'error-logs',
+            label: `异常与拦截日志 (${errLogSummary.total24h > 0 ? `24h:${errLogSummary.total24h}` : errLogTotal})`,
+          },
           { key: 'backups', label: `数据库备份 (${backups.length})` },
           { key: 'wecom', label: `企业微信集成${wecomForm.enabled ? ' (已启用)' : ''}` },
           { key: 'ai-llm', label: `AI 大模型解释${aiForm.enabled ? ' (已启用)' : ''}` },
@@ -1511,6 +1592,400 @@ export const AdminSettingsPage: React.FC = () => {
                   const p = logPage + 1;
                   setLogPage(p);
                   loadLogs(p, logModule, logKeyword);
+                }}
+                className="px-3 py-1.5 bg-white border border-slate-300 rounded-lg disabled:opacity-40 cursor-pointer"
+              >
+                下一页
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === 'error-logs' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="bg-white p-3.5 rounded-xl border border-slate-200">
+              <div className="text-[11px] text-slate-500">近 24h 总拦截与异常</div>
+              <div className="text-xl font-bold text-slate-900 tabular-nums mt-0.5">
+                {errLogSummary.total24h}
+              </div>
+            </div>
+            <div className="bg-white p-3.5 rounded-xl border border-amber-200">
+              <div className="text-[11px] text-amber-700">业务规则拦截（400 / 部分拦截）</div>
+              <div className="text-xl font-bold text-amber-700 tabular-nums mt-0.5">
+                {errLogSummary.businessBlocked24h}
+              </div>
+            </div>
+            <div className="bg-white p-3.5 rounded-xl border border-indigo-200">
+              <div className="text-[11px] text-indigo-700">认证与权限拒绝（401 / 403）</div>
+              <div className="text-xl font-bold text-indigo-700 tabular-nums mt-0.5">
+                {errLogSummary.authDenied24h}
+              </div>
+            </div>
+            <div
+              className={`bg-white p-3.5 rounded-xl border ${
+                errLogSummary.serverErrors24h > 0 ? 'border-rose-300 bg-rose-50/40' : 'border-slate-200'
+              }`}
+            >
+              <div className="text-[11px] text-rose-700">系统内部异常（5xx）</div>
+              <div className="text-xl font-bold text-rose-600 tabular-nums mt-0.5">
+                {errLogSummary.serverErrors24h}
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white p-3.5 rounded-xl border border-slate-200 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
+                  <input
+                    value={errFilterKw}
+                    onChange={(e) => setErrFilterKw(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        setErrLogPage(0);
+                        loadErrorLogs(0);
+                      }
+                    }}
+                    placeholder="搜索人名/工号/拦截提示/项目/接口/IP..."
+                    className="pl-8 pr-3 py-1.5 border border-slate-300 rounded-lg w-64"
+                  />
+                </div>
+                <select
+                  value={errFilterType}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setErrFilterType(v);
+                    setErrLogPage(0);
+                    loadErrorLogs(0, { eventType: v });
+                  }}
+                  className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="">全部事件类型</option>
+                  {Array.from(
+                    new Set([
+                      '业务拦截',
+                      '部分拦截',
+                      '权限拒绝',
+                      '认证失败',
+                      '资源不存在',
+                      '限流拦截',
+                      '系统异常',
+                      ...errLogTypes,
+                    ])
+                  ).map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={errFilterMod}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setErrFilterMod(v);
+                    setErrLogPage(0);
+                    loadErrorLogs(0, { module: v });
+                  }}
+                  className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="">全部业务模块</option>
+                  {errLogModules.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={errFilterStatus}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setErrFilterStatus(v);
+                    setErrLogPage(0);
+                    loadErrorLogs(0, { status: v });
+                  }}
+                  className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="">全部状态码</option>
+                  <option value="400">400 业务校验拦截</option>
+                  <option value="401">401 认证失败</option>
+                  <option value="403">403 权限拒绝</option>
+                  <option value="404">404 资源不存在</option>
+                  <option value="4xx">全部 4xx</option>
+                  <option value="5xx">全部 5xx 异常</option>
+                  <option value="200">200 批量部分拦截</option>
+                </select>
+                <input
+                  type="date"
+                  value={errFilterFrom}
+                  onChange={(e) => setErrFilterFrom(e.target.value)}
+                  className="px-2 py-1.5 border border-slate-300 rounded-lg bg-white"
+                  title="开始日期"
+                />
+                <span className="text-slate-400">~</span>
+                <input
+                  type="date"
+                  value={errFilterTo}
+                  onChange={(e) => setErrFilterTo(e.target.value)}
+                  className="px-2 py-1.5 border border-slate-300 rounded-lg bg-white"
+                  title="结束日期"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setErrLogPage(0);
+                    loadErrorLogs(0);
+                  }}
+                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg cursor-pointer"
+                >
+                  查询
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setErrFilterType('');
+                    setErrFilterMod('');
+                    setErrFilterStatus('');
+                    setErrFilterKw('');
+                    setErrFilterFrom('');
+                    setErrFilterTo('');
+                    setErrLogPage(0);
+                    loadErrorLogs(0, {
+                      eventType: '',
+                      module: '',
+                      status: '',
+                      keyword: '',
+                      dateFrom: '',
+                      dateTo: '',
+                    });
+                  }}
+                  className="px-2.5 py-1.5 border border-slate-300 hover:bg-slate-50 text-slate-600 rounded-lg cursor-pointer"
+                >
+                  重置
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const params = buildErrorLogParams(0);
+                    params.delete('limit');
+                    params.delete('offset');
+                    downloadCsv(
+                      `/api/error-logs/export?${params.toString()}`,
+                      `error_event_logs_${getLocalDateStr()}.csv`
+                    ).catch((err: any) => setMsg(err?.message || '导出失败'));
+                  }}
+                  className="px-3 py-1.5 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  导出 CSV
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDialogConfig({
+                      title: '清理历史异常与拦截日志',
+                      description: '将删除早于指定天数的异常/拦截日志（默认保留近 30 天），此操作会写入操作审计日志。',
+                      confirmText: '确认清理',
+                      tone: 'rose',
+                      fields: [
+                        {
+                          key: 'retainDays',
+                          label: '保留最近天数（0~365）',
+                          type: 'number',
+                          required: true,
+                          defaultValue: '30',
+                        },
+                      ],
+                      onConfirm: async (vals) => {
+                        const days = Math.min(365, Math.max(0, Number(vals.retainDays ?? 30)));
+                        const res = await apiFetch(`/api/error-logs/cleanup?retainDays=${days}`, {
+                          method: 'DELETE',
+                        });
+                        setMsg(`已清理 ${res.deleted} 条早于 ${res.retainDays} 天的异常与拦截日志`);
+                        setErrLogPage(0);
+                        await loadErrorLogs(0);
+                      },
+                    });
+                  }}
+                  className="px-3 py-1.5 border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  清理历史日志
+                </button>
+              </div>
+            </div>
+            <div className="text-slate-500 flex items-center justify-between text-[11px]">
+              <span>
+                自动捕获全站所有 API 业务规则拦截（400）、部分拦截、越权/认证拒绝（401/403）与系统异常（5xx），密码与密钥已自动脱敏为 [REDACTED]。
+              </span>
+              <span className="tabular-nums shrink-0">
+                {errLoading ? '加载中...' : `命中 ${errLogTotal} 条`}
+              </span>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
+            <table className="w-full min-w-[820px] text-xs text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                <tr>
+                  <th className="px-3 py-2.5">时间</th>
+                  <th className="px-3 py-2.5">触发人 / 账号 / IP</th>
+                  <th className="px-3 py-2.5">事件类型 / 状态</th>
+                  <th className="px-3 py-2.5">模块与接口</th>
+                  <th className="px-3 py-2.5">拦截 / 报错内容</th>
+                  <th className="px-3 py-2.5 text-right">排查详情</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {errLogs.map((row) => {
+                  const isExp = errExpandedId === row.id;
+                  const badgeCls =
+                    row.http_status >= 500
+                      ? 'bg-rose-100 text-rose-800 border-rose-200'
+                      : row.http_status === 401 || row.http_status === 403
+                      ? 'bg-indigo-100 text-indigo-800 border-indigo-200'
+                      : row.event_type === '部分拦截'
+                      ? 'bg-sky-100 text-sky-800 border-sky-200'
+                      : 'bg-amber-100 text-amber-800 border-amber-200';
+                  return (
+                    <React.Fragment key={row.id}>
+                      <tr className="hover:bg-slate-50/70 align-top">
+                        <td className="px-3 py-2.5 text-slate-500 whitespace-nowrap tabular-nums">
+                          {row.created_at}
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <div className="font-medium text-slate-900">
+                            {row.operator_name || '未登录/匿名'}
+                            {row.operator_role ? ` (${row.operator_role})` : ''}
+                          </div>
+                          <div className="text-[11px] text-slate-500 font-mono">
+                            {row.operator_username || '-'}
+                            {row.client_ip ? ` · ${row.client_ip}` : ''}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-medium ${badgeCls}`}
+                          >
+                            <AlertTriangle className="w-3 h-3" />
+                            {row.event_type} · {row.http_status}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="font-medium text-slate-800">{row.module}</div>
+                          <div className="text-[11px] font-mono text-slate-500">
+                            {row.http_method} {row.route_path}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 text-slate-700 max-w-[360px] break-words">
+                          {row.error_message}
+                        </td>
+                        <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => setErrExpandedId(isExp ? null : row.id)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 hover:bg-slate-100 text-slate-600 cursor-pointer"
+                          >
+                            {isExp ? (
+                              <>
+                                收起 <ChevronUp className="w-3 h-3" />
+                              </>
+                            ) : (
+                              <>
+                                详情 <ChevronDown className="w-3 h-3" />
+                              </>
+                            )}
+                          </button>
+                        </td>
+                      </tr>
+                      {isExp && (
+                        <tr className="bg-slate-50">
+                          <td colSpan={6} className="px-4 py-3 text-[11px] space-y-2">
+                            <div className="flex items-center justify-between">
+                              <span className="font-semibold text-slate-700">
+                                排查上下文（#{row.id}）
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const txt = [
+                                    `时间: ${row.created_at}`,
+                                    `操作人: ${row.operator_name} (${row.operator_username || '-'} / ${row.operator_role || '-'}) IP=${row.client_ip || '-'}`,
+                                    `接口: ${row.http_method} ${row.route_path} [${row.event_type} ${row.http_status}]`,
+                                    `提示: ${row.error_message}`,
+                                    `参数: ${row.request_summary || '(无)'}`,
+                                    row.internal_detail ? `内部异常: ${row.internal_detail}` : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join('\n');
+                                  navigator.clipboard?.writeText(txt);
+                                  setMsg('已复制该条拦截排查信息到剪贴板');
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 cursor-pointer"
+                              >
+                                <Copy className="w-3 h-3" />
+                                复制排查信息
+                              </button>
+                            </div>
+                            <div>
+                              <div className="text-slate-500 mb-0.5">脱敏请求参数：</div>
+                              <pre className="p-2 rounded bg-white border border-slate-200 font-mono text-[11px] text-slate-700 overflow-x-auto whitespace-pre-wrap break-all">
+                                {row.request_summary || '（无请求体/查询参数）'}
+                              </pre>
+                            </div>
+                            {row.internal_detail && (
+                              <div>
+                                <div className="text-rose-700 mb-0.5">内部异常详情：</div>
+                                <pre className="p-2 rounded bg-rose-50 border border-rose-200 font-mono text-[11px] text-rose-800 overflow-x-auto whitespace-pre-wrap break-all">
+                                  {row.internal_detail}
+                                </pre>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+                {errLogs.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="px-3 py-8 text-center text-slate-400">
+                      暂无匹配的异常与拦截日志
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {errLogTotal > LOG_PAGE_SIZE && (
+            <div className="flex items-center justify-end gap-2 text-xs">
+              <button
+                type="button"
+                disabled={errLogPage === 0}
+                onClick={() => {
+                  const p = Math.max(0, errLogPage - 1);
+                  setErrLogPage(p);
+                  loadErrorLogs(p);
+                }}
+                className="px-3 py-1.5 bg-white border border-slate-300 rounded-lg disabled:opacity-40 cursor-pointer"
+              >
+                上一页
+              </button>
+              <span className="text-slate-600 tabular-nums">
+                第 {errLogPage + 1} / {Math.ceil(errLogTotal / LOG_PAGE_SIZE)} 页
+              </span>
+              <button
+                type="button"
+                disabled={(errLogPage + 1) * LOG_PAGE_SIZE >= errLogTotal}
+                onClick={() => {
+                  const p = errLogPage + 1;
+                  setErrLogPage(p);
+                  loadErrorLogs(p);
                 }}
                 className="px-3 py-1.5 bg-white border border-slate-300 rounded-lg disabled:opacity-40 cursor-pointer"
               >

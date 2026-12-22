@@ -50,6 +50,7 @@ function initProduction() {
     DELETE FROM dingtalk_reconciliations;
     DELETE FROM dingtalk_daily_records;
     DELETE FROM dingtalk_config;
+    DELETE FROM error_event_logs;
     DELETE FROM audit_logs;
     DELETE FROM monthly_settlements;
     DELETE FROM attendance_snapshots;

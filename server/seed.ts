@@ -25,6 +25,7 @@ export function seedDatabase(forceReset = false): void {
       DROP TABLE IF EXISTS dingtalk_config;
       DROP TABLE IF EXISTS stage_templates;
       DROP TABLE IF EXISTS business_lines;
+      DROP TABLE IF EXISTS error_event_logs;
       DROP TABLE IF EXISTS audit_logs;
       DROP TABLE IF EXISTS monthly_settlements;
       DROP TABLE IF EXISTS attendance_snapshots;

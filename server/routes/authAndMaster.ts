@@ -2387,6 +2387,190 @@ authAndMasterRouter.get(
   }
 );
 
+function buildErrorLogsFilter(query: Record<string, any>): { whereSql: string; params: any[] } {
+  const eventType = String(query.eventType || '').trim();
+  const mod = String(query.module || '').trim();
+  const statusFilter = String(query.status || '').trim();
+  const keyword = String(query.keyword || '').trim();
+  const dateFrom = String(query.dateFrom || '').trim();
+  const dateTo = String(query.dateTo || '').trim();
+
+  const conds: string[] = [];
+  const params: any[] = [];
+  if (eventType) {
+    conds.push(`event_type = ?`);
+    params.push(eventType);
+  }
+  if (mod) {
+    conds.push(`module = ?`);
+    params.push(mod);
+  }
+  if (statusFilter) {
+    if (statusFilter === '4xx') {
+      conds.push(`http_status >= 400 AND http_status < 500`);
+    } else if (statusFilter === '5xx') {
+      conds.push(`http_status >= 500`);
+    } else if (/^\d{3}$/.test(statusFilter)) {
+      conds.push(`http_status = ?`);
+      params.push(Number(statusFilter));
+    }
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dateFrom)) {
+    conds.push(`created_at >= ?`);
+    params.push(`${dateFrom} 00:00:00`);
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dateTo)) {
+    conds.push(`created_at <= ?`);
+    params.push(`${dateTo} 23:59:59`);
+  }
+  if (keyword) {
+    conds.push(
+      `(error_message LIKE ? OR route_path LIKE ? OR request_summary LIKE ? OR operator_name LIKE ? OR operator_username LIKE ? OR client_ip LIKE ? OR internal_detail LIKE ?)`
+    );
+    const like = `%${keyword}%`;
+    params.push(like, like, like, like, like, like, like);
+  }
+  return {
+    whereSql: conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '',
+    params,
+  };
+}
+
+authAndMasterRouter.get(
+  '/error-logs',
+  requireAuth,
+  requireRoles('admin'),
+  (req, res) => {
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit || 30)));
+    const offset = Math.max(0, Number(req.query.offset || 0));
+    const { whereSql, params } = buildErrorLogsFilter(req.query as Record<string, any>);
+
+    const totalRow = db
+      .prepare(`SELECT COUNT(*) as cnt FROM error_event_logs ${whereSql}`)
+      .get(...params) as { cnt: number };
+    const rows = db
+      .prepare(`SELECT * FROM error_event_logs ${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?`)
+      .all(...params, limit, offset);
+    const modules = (
+      db.prepare(`SELECT DISTINCT module FROM error_event_logs ORDER BY module ASC`).all() as {
+        module: string;
+      }[]
+    ).map((m) => m.module);
+    const eventTypes = (
+      db
+        .prepare(`SELECT DISTINCT event_type FROM error_event_logs ORDER BY event_type ASC`)
+        .all() as { event_type: string }[]
+    ).map((e) => e.event_type);
+
+    const summary = db
+      .prepare(
+        `SELECT
+           COUNT(*) AS total24h,
+           SUM(CASE WHEN event_type IN ('业务拦截', '部分拦截') THEN 1 ELSE 0 END) AS businessBlocked24h,
+           SUM(CASE WHEN http_status IN (401, 403) THEN 1 ELSE 0 END) AS authDenied24h,
+           SUM(CASE WHEN http_status >= 500 THEN 1 ELSE 0 END) AS serverErrors24h
+         FROM error_event_logs
+         WHERE created_at >= datetime('now', 'localtime', '-24 hours')`
+      )
+      .get() as {
+      total24h: number;
+      businessBlocked24h: number | null;
+      authDenied24h: number | null;
+      serverErrors24h: number | null;
+    };
+
+    res.json({
+      logs: rows,
+      total: totalRow?.cnt || 0,
+      modules,
+      eventTypes,
+      summary: {
+        total24h: Number(summary?.total24h || 0),
+        businessBlocked24h: Number(summary?.businessBlocked24h || 0),
+        authDenied24h: Number(summary?.authDenied24h || 0),
+        serverErrors24h: Number(summary?.serverErrors24h || 0),
+      },
+    });
+  }
+);
+
+authAndMasterRouter.get(
+  '/error-logs/export',
+  requireAuth,
+  requireRoles('admin'),
+  (req, res) => {
+    const { whereSql, params } = buildErrorLogsFilter(req.query as Record<string, any>);
+    const rows = db
+      .prepare(`SELECT * FROM error_event_logs ${whereSql} ORDER BY id DESC LIMIT 5000`)
+      .all(...params) as Record<string, any>[];
+
+    const headers = [
+      '时间',
+      '事件类型',
+      '状态码',
+      '模块',
+      '请求方法',
+      '接口路径',
+      '操作人',
+      '账号',
+      '角色',
+      '客户端IP',
+      '拦截/报错内容',
+      '脱敏请求参数',
+      '内部异常详情',
+    ];
+    const csvLines = [
+      headers,
+      ...rows.map((r) => [
+        r.created_at,
+        r.event_type,
+        r.http_status,
+        r.module,
+        r.http_method,
+        r.route_path,
+        r.operator_name,
+        r.operator_username,
+        r.operator_role,
+        r.client_ip,
+        r.error_message,
+        r.request_summary,
+        r.internal_detail,
+      ]),
+    ]
+      .map((line) => line.map(escapeCsvCell).join(','))
+      .join('\r\n');
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="error_event_logs.csv"');
+    res.send('\uFEFF' + csvLines);
+  }
+);
+
+authAndMasterRouter.delete(
+  '/error-logs/cleanup',
+  requireAuth,
+  requireRoles('admin'),
+  (req, res) => {
+    const rawDays = Number(req.query.retainDays ?? 30);
+    const retainDays = Number.isFinite(rawDays) ? Math.min(365, Math.max(0, Math.floor(rawDays))) : 30;
+    const r = db
+      .prepare(
+        `DELETE FROM error_event_logs WHERE created_at < datetime('now', 'localtime', ?)`
+      )
+      .run(`-${retainDays} days`);
+    const deleted = Number(r.changes || 0);
+    writeAuditLog({
+      module: 'RBAC 与系统配置',
+      action: '清理异常拦截日志',
+      targetCode: `${retainDays}天`,
+      detail: `清理早于 ${retainDays} 天的异常与拦截日志，共删除 ${deleted} 条`,
+      operatorName: req.user!.displayName,
+      operatorRole: req.user!.role,
+    });
+    res.json({ deleted, retainDays });
+  }
+);
+
 function safeParseJsonArray(val: string | null | undefined): string[] {
   if (!val) return [];
   try {

@@ -11968,7 +11968,125 @@ async function run() {
     );
     console.log('✅ Test 53 (项目立项后批量拉人/CSV导入成员 + AI 助手功能边界防幻觉) 验证通过');
 
-    console.log('✅ 全部 53 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
+    console.log('54. [v2.6.3] 测试全链路异常与拦截日志自动捕获、脱敏、多维筛选、导出清理与 RBAC 隔离...');
+    // 54a. 触发 4 类异常/拦截事件：
+    // (1) PM 触发 Core 跨业务拦截 (400 业务拦截)
+    const err54Core = await req(
+      `/api/projects/${p53Id}/members`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: 3,
+          memberRole: '协助工程师',
+          assignedJobRole: '机械',
+          changeReason: 'Test54拦截追溯验证',
+        }),
+      },
+      pmToken
+    );
+    assert.equal(err54Core.status, 400);
+
+    // (2) 无权 PM 触发 403 权限拒绝
+    const err54Perm = await req(
+      `/api/projects/${p53Id}/members`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: 5,
+          memberRole: '协助工程师',
+          assignedJobRole: '机械',
+          changeReason: 'Test54越权验证',
+        }),
+      },
+      pm2Token
+    );
+    assert.equal(err54Perm.status, 403);
+
+    // (3) 错误密码登录触发 401 认证失败（密码必须脱敏为 [REDACTED]）
+    const secretProbePwd = 'WrongPwd_54_Secret';
+    const err54Login = await req('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username: 'pm_chen', password: secretProbePwd }),
+    });
+    assert.equal(err54Login.status, 401);
+
+    // (4) 批量入组触发 200 部分拦截（含 failed 明细）
+    const err54Partial = await req(
+      `/api/projects/${p53Id}/members/batch`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerIds: [8, 3],
+          defaultMemberRole: '协助工程师',
+          changeReason: 'Test54部分拦截验证',
+        }),
+      },
+      pmToken
+    );
+    assert.equal(err54Partial.status, 200);
+    assert.equal(err54Partial.data.addedCount, 1);
+    assert.equal(err54Partial.data.failedCount, 1);
+
+    // 54b. 管理员查询、筛选、脱敏检验、导出与清理
+    const errLogAll = await req('/api/error-logs?limit=50', {}, adminToken);
+    assert.equal(errLogAll.status, 200);
+    assert.ok(errLogAll.data.summary.total24h >= 4, '54b: 24h 汇总应包含刚触发的 4 类事件');
+
+    const coreLogs = await req(
+      `/api/error-logs?module=${encodeURIComponent('项目与项目组')}&eventType=${encodeURIComponent('业务拦截')}&keyword=${encodeURIComponent('Test54拦截追溯验证')}`,
+      {},
+      adminToken
+    );
+    assert.equal(coreLogs.status, 200);
+    assert.ok(coreLogs.data.logs.length >= 1, '54b: 应精确捕获 PM 触发的跨业务 Core 400 拦截');
+    assert.equal(coreLogs.data.logs[0].operator_username, 'pm_chen');
+    assert.ok(coreLogs.data.logs[0].error_message.includes('Core 借用审批单'));
+
+    const loginLogs = await req(
+      `/api/error-logs?eventType=${encodeURIComponent('认证失败')}&keyword=pm_chen`,
+      {},
+      adminToken
+    );
+    assert.equal(loginLogs.status, 200);
+    assert.ok(loginLogs.data.logs.length >= 1, '54b: 应记录登录失败日志');
+    const latestLoginLog = loginLogs.data.logs[0];
+    assert.ok(
+      latestLoginLog.request_summary.includes('[REDACTED]') &&
+        !latestLoginLog.request_summary.includes(secretProbePwd),
+      '54b: 登录请求体中的密码必须脱敏为 [REDACTED]，绝不落盘明文'
+    );
+
+    const partialLogs = await req(
+      `/api/error-logs?eventType=${encodeURIComponent('部分拦截')}&keyword=${encodeURIComponent('Test54部分拦截验证')}`,
+      {},
+      adminToken
+    );
+    assert.equal(partialLogs.status, 200);
+    assert.ok(partialLogs.data.logs.length >= 1 && partialLogs.data.logs[0].http_status === 200, '54b: 批量部分拦截应记录为 200 部分拦截');
+
+    const errCsvResp = await fetch(`${baseUrl}/api/error-logs/export?limit=100`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(errCsvResp.status, 200);
+    const errCsvText = await errCsvResp.text();
+    assert.ok(errCsvText.includes('事件类型') && errCsvText.includes('Test54拦截追溯验证'), '54b: 导出 CSV 应含表头与捕获记录');
+
+    const cleanupRes = await req('/api/error-logs/cleanup?retainDays=90', { method: 'DELETE' }, adminToken);
+    assert.equal(cleanupRes.status, 200);
+
+    // 54c. RBAC 严格隔离：非管理员一律 403
+    for (const tok of [pmToken, dispToken, hrToken, engToken]) {
+      assert.equal((await req('/api/error-logs', {}, tok)).status, 403, '54c: 非 admin 不可查询异常拦截日志');
+      assert.equal(
+        (await fetch(`${baseUrl}/api/error-logs/export`, { headers: { Authorization: `Bearer ${tok}` } })).status,
+        403,
+        '54c: 非 admin 不可导出异常拦截日志'
+      );
+      assert.equal((await req('/api/error-logs/cleanup?retainDays=90', { method: 'DELETE' }, tok)).status, 403);
+    }
+    console.log('✅ Test 54 (全链路异常与拦截日志：自动捕获、敏感脱敏、多维筛选、CSV导出清理与RBAC) 验证通过');
+
+    console.log('✅ 全部 54 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
   } finally {
     server.close();
     try {

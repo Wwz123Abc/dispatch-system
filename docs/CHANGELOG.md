@@ -26,6 +26,9 @@
 - **项目立项后批量拉人 / CSV 导入成员 + AI 助手功能边界防幻觉加固（Suite 53）**：
   - 项目详情「项目组成员」页签新增 **「企微树批量拉人」**（`POST /api/projects/:id/members/batch`，企微部门树多选勾选、自动匹配未满需求槽位）与 **「CSV 批量导入成员」**（`GET /api/projects/:id/members/import-template` + `POST /api/projects/:id/members/import-csv`），全部严格保留 F01 跨业务 Core 借用审批、停用人员与非活跃项目拦截。
   - 在 `extract_system_knowledge.ts` 自动提取全量 API 路由能力并新增 8 大模块结构化「功能支持边界清单（`capabilityBoundaries`）」，同步强化 `aiTools.ts` 检索与 `aiAssistant.ts` 零幻觉提示词，杜绝 AI 助手编造不存在的按钮或批量导入能力。
+- **全链路「异常与拦截日志」排查系统（Suite 54）**：
+  - 新增 `error_event_logs` 数据表与全局零遗漏捕获中间件（[errorLogger.ts](file:///C:/Users/w/Desktop/Dispatch%20System/server/errorLogger.ts)），自动留痕全站所有 API 业务拦截（400）、批量部分拦截（200 含 `failed`/`errors`）、认证失败（401）、权限拒绝（403）、资源不存在（404）与系统异常（5xx），并对密码/密钥/Token 自动脱敏为 `[REDACTED]`。
+  - 在「RBAC 与系统配置」新增 **「异常与拦截日志」** 页签（近 24h 4 项汇总卡、多维筛选、展开脱敏请求参数与一键复制排查信息、CSV 导出与历史清理），严格仅限 `admin` 访问。
 
 ---
 

@@ -1,6 +1,6 @@
 {
   "version": "v2.6.3",
-  "generatedAt": "2026-12-22 05:21:07",
+  "generatedAt": "2026-12-22 05:37:12",
   "menus": [
     {
       "key": "dashboard",
@@ -828,6 +828,23 @@
       "rules": "改密强制至少 8 位且同时包含字母与数字，不可与账号相同或使用常见弱口令，改密后旧会话立即失效；使用默认密码 123456 登录后顶部自动弹出修改提醒。",
       "visibility": "配置与热备仅管理员可操作；改密与企微登录全员适用。",
       "managementOnly": false
+    },
+    {
+      "category": "RBAC 与系统运维",
+      "field": "异常与拦截日志（全链路 4xx/5xx 与部分拦截自动追溯）",
+      "aliases": [
+        "异常日志",
+        "拦截日志",
+        "报错追溯",
+        "error_event_logs",
+        "为什么会拦截",
+        "排查报错"
+      ],
+      "location": "「RBAC 与系统配置 → 异常与拦截日志」",
+      "meaning": "自动捕获全站所有 API 触发的业务规则拦截（400/部分拦截）、认证失败（401）、权限拒绝（403）、资源不存在（404）、限流（429）与系统异常（5xx），记录触发人、账号、角色、IP、模块、接口、完整报错文案及脱敏后的请求参数，便于管理员事后排查。",
+      "rules": "1) 密码/密钥/Token 等敏感字段自动脱敏为 [REDACTED]，超长文本/CSV 自动截断；2) 支持按事件类型、业务模块、状态码、日期区间、关键词搜索、展开详情与复制排查信息；3) 支持「导出 CSV」与「清理历史日志」，默认自动滚动留存近 90 天 / 20000 条。",
+      "visibility": "仅「系统管理员 (admin)」可见、查询、导出与清理，其他角色返回 403。",
+      "managementOnly": true
     }
   ],
   "capabilityBoundaries": [
@@ -1258,6 +1275,30 @@
       "module": "authAndMaster",
       "method": "GET",
       "path": "/audit-logs",
+      "supportsBatch": false,
+      "supportsImport": false,
+      "supportsExport": false
+    },
+    {
+      "module": "authAndMaster",
+      "method": "GET",
+      "path": "/error-logs",
+      "supportsBatch": false,
+      "supportsImport": false,
+      "supportsExport": false
+    },
+    {
+      "module": "authAndMaster",
+      "method": "GET",
+      "path": "/error-logs/export",
+      "supportsBatch": false,
+      "supportsImport": false,
+      "supportsExport": true
+    },
+    {
+      "module": "authAndMaster",
+      "method": "DELETE",
+      "path": "/error-logs/cleanup",
       "supportsBatch": false,
       "supportsImport": false,
       "supportsExport": false
