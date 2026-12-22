@@ -9,8 +9,8 @@
 **必须严格执行以下 4 步闭环，禁止遗漏：**
 
 1. **同步更新 Markdown 手册**：
-   - 更新受影响的角色手册（`00`～`05`）、专题手册（`06`/`09`/`10`/`12`/`13`）、技术手册（`11`）以及**两份更新日志**（详细版 `docs/CHANGELOG.md` + 每日汇报版 `docs/CHANGELOG-汇报版.md`；如有新增手册须同步登记在 `docs/manuals-catalog.json`）。
-   - `docs/CHANGELOG.md` 与 `docs/CHANGELOG-汇报版.md` 均必须使用纯日期二级标题（`## YYYY-MM-DD`）**按日汇总更新**，同一天内的多次变更合并至当日日期段，不再以版本号作为日志标题。
+   - 更新受影响的角色手册（`00`～`05`）、专题手册（`06`/`09`/`10`/`12`/`13`）、技术手册（`11`）以及**两份更新日志**（详细版 `docs/CHANGELOG.md` + 精炼版 `docs/CHANGELOG-1.md`；如有新增手册须同步登记在 `docs/manuals-catalog.json`）。
+   - `docs/CHANGELOG.md` 与 `docs/CHANGELOG-1.md` 均必须使用纯日期二级标题（`## YYYY-MM-DD`）**按日汇总更新**，同一天内的多次变更合并至当日日期段，不再以版本号作为日志标题。
 2. **重新生成 Word 与校验清单**：
    - 运行 `npm run docs:sync`，自动导出最新 `docs/word/*.docx`、刷新 `docs/manuals-manifest.json`（含 SHA-256 与同步时间）及 `docs/操作手册.zip`。
 3. **运行一致性与全量门禁**：

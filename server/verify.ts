@@ -11117,11 +11117,11 @@ async function run() {
       '50d-2: 打包 ZIP 内更新日志文件名应为当天日期格式'
     );
     const reportMeta = (mAdminRes.data.manuals || []).find((m: any) => m.id === 'changelog-report');
-    assert.ok(reportMeta, '50d-2: 管理员应可见每日汇报版更新日志');
-    assert.equal(reportMeta.docxFile, `每日汇报版更新日志-${bjToday}.docx`, '50d-2: 汇报版日志应按当天日期命名');
+    assert.ok(reportMeta, '50d-2: 管理员应可见系统更新日志-1');
+    assert.equal(reportMeta.docxFile, `系统更新日志-${bjToday}-1.docx`, '50d-2: 系统更新日志-1 应按当天日期命名');
     assert.ok(
-      adminZipNames.includes(`每日汇报版更新日志-${bjToday}.docx`),
-      '50d-2: 管理员 ZIP 应包含当天日期汇报版 Word'
+      adminZipNames.includes(`系统更新日志-${bjToday}-1.docx`),
+      '50d-2: 管理员 ZIP 应包含当天日期 系统更新日志-1 Word'
     );
     assert.equal((await req('/api/manuals/changelog-report', {}, engToken)).status, 403, '50d-2: 工程师不可查阅汇报版日志');
     const changelogDocxRes = await fetch(`${baseUrl}/api/manuals/changelog/docx`, {

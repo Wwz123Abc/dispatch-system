@@ -157,14 +157,14 @@
   },
   {
     "id": "changelog-report",
-    "title": "每日汇报版更新日志",
-    "shortTitle": "每日汇报版日志",
+    "title": "系统更新日志-1",
+    "shortTitle": "系统更新日志-1",
     "category": "通用与变更",
-    "mdFile": "CHANGELOG-汇报版.md",
-    "docxFile": "CHANGELOG-汇报版.docx",
+    "mdFile": "CHANGELOG-1.md",
+    "docxFile": "CHANGELOG-1.docx",
     "roles": ["admin"],
     "recommendedFor": [],
-    "summary": "面向领导与日常站会的精炼汇报版更新日志，按日归纳核心成果、问题闭环与上线状态，可直接复制汇报或导出 Word。",
+    "summary": "面向日常站会与管理层汇报的精炼版更新日志，按日归纳核心成果、问题闭环与上线状态，可直接复制汇报或导出 Word。",
     "order": 4
   }
 ]
