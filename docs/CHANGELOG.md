@@ -6,6 +6,10 @@
 
 ## 2026-12-22
 
+- **人力资源主计划全栈深度审查与排版/算法/权限全面修复（Suite 55）**：
+  - **计算口径与约束加固（`masterPlanDemand.ts` / `masterPlan.ts` / `masterPlanBalance.ts`）**：修复按月汇总视图对 `month_role` 未来供给的双重折算及跨月周阶段需求泄漏问题，改为按实际阶段工作日重叠归属月份、月度编制调整单次直接计入目标月；修复虚拟模拟下 `manual_weekly_overrides` 偏移误判、零预算/无阶段项目的 `budget_hours` 兜底、零供给周次 `overtimeMode` 误标与自动排期窗口重叠；AI 自动平衡支持仅含显式需求/兜底预算的阶段与紧张周前拉错峰（仅硬保护 `紧急` 项目，`重要` 项目仅作软优先级排序），`applyMasterPlanAdjustments` 全量校验与快照纳入 `BEGIN IMMEDIATE` 原子事务并保留独立子阶段需求日期。
+  - **接口权限与校验闭环（`projectsAndDispatch.ts`）**：收紧 `PATCH /projects/:id/stages/:stageId/schedule` 对暂停/已验收项目、零工作日窗口、进行中/历史起点改写及自动窗口重叠的校验；对 PM 角色脱敏 `demand-by-week` / `simulate` / `advise` 中的非本人项目成本金额并隔离 `GET /master-plan/scenarios` 草稿列表；禁止保存空草稿与删除非草稿方案；明确 `/future-supply` 由 `admin` / `dispatcher` / `hr` 共管维护，`/master-plan/apply` 正式回写仅限 `admin` 与 `dispatcher`。
+  - **甘特图与前端界面优化（`MasterPlanGanttSim.tsx` / `MasterPlanPage.tsx`）**：修复 12+ 周甘特网格对齐、阶段微调气泡跨行遮挡/右边界溢出/首行拖拽提示裁剪与 `Escape` 关闭；双轴趋势图补充右侧 `%` 刻度轴与 X 轴防碰撞；修复静默吞错与弹窗共用错误态、补充中长期供给备注栏、为负荷矩阵/岗位平衡表增加吸顶表头与冻结首列、统一「职级」术语与动态年份选项，并提升模态框层级至 `z-[60]` 避免被悬浮 AI 助手遮挡。
 - **全站 38 项术语/字段/功能词典与 AI 助手深度学习升级**：
   - 在 `extract_system_knowledge.ts` 中构建覆盖全站 9 大模块的 **38 项核心术语、页面字段与功能作用词典（`fieldGlossary`）** 及全页面真实 UI 表单标签自动扫描（`pageUiLabels`），全面覆盖 Core/Float、4 档职级、项目基准报价、CBB 物料、售前转正、组队高配/低配、主计划四大系列/五大硬约束/摊分曲线、超派工五种协调动作、四类工时与免审直通、维保 DCN/终身回写、钉钉 4 类异常/锁月/盈亏定级、四段差异、安全物理删除等全部核心概念。
   - 修复并强化 `aiAssistant.ts` 与 `aiTools.ts`：严格区分「系统页面 RBAC 权限」与「AI 对话零财务脱敏铁律」，固化 5 大标准角色与主按钮名称，增强短缩写词（`D3/BD/BU/CBB/DCN`）及同义词召回，要求 AI 回答词语解释与功能作用时必须先查词典并按「入口位置 + 含义作用 + 规则阈值 + 可见权限」结构化作答。

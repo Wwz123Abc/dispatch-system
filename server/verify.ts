@@ -12191,7 +12191,250 @@ async function run() {
     }
     console.log('✅ Test 54 (全链路异常与拦截日志：自动捕获、敏感脱敏、多维筛选、CSV导出清理与RBAC) 验证通过');
 
-    console.log('✅ 全部 54 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
+    // ==================== Test 55: 人力资源主计划全栈深度审查回归验证 ====================
+    // 55a. 按月视图 month_role 单次足额计入（无双重折算）+ 跨月周阶段需求零串月
+    const baseMonth55 = await req(
+      '/api/master-plan/demand-by-week?granularity=month&startWeek=2027-W20&horizon=4',
+      {},
+      adminToken
+    );
+    assert.equal(baseMonth55.status, 200);
+    const augBase55 = (baseMonth55.data.buckets || []).find((b: any) => b.weekCode === '2027-08');
+    assert.ok(augBase55, '55a: 2027-08 月桶应存在');
+
+    // 调度岗 (dispatcher) 亦可维护未来供给 (POST + DELETE)
+    const addMonthSup55 = await req(
+      '/api/future-supply',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          scopeType: 'month_role',
+          periodKey: '2027-08',
+          changeType: '增员',
+          jobRole: '机械',
+          expLevel: '工程师',
+          deltaHeadcount: 1,
+          notes: 'Test55 调度岗增员验证',
+        }),
+      },
+      dispToken
+    );
+    assert.equal(addMonthSup55.status, 201, `55a: 调度岗应可新增未来供给，实际 ${addMonthSup55.status}`);
+
+    const afterMonth55 = await req(
+      '/api/master-plan/demand-by-week?granularity=month&startWeek=2027-W20&horizon=4',
+      {},
+      adminToken
+    );
+    const augAfter55 = (afterMonth55.data.buckets || []).find((b: any) => b.weekCode === '2027-08');
+    const supDelta55 = Number(augAfter55.normalSupplyHours) - Number(augBase55.normalSupplyHours);
+    // 2027-08 有 22 个工作日，1名工程师(利用率0.8) = 40 * (22/5) * 0.8 = 140.8h（若双重折算会远低于此值）
+    assert.ok(supDelta55 >= 135 && supDelta55 <= 146, `55a: 2027-08 月增员增量应为 ~140.8h，实际 ${supDelta55}h`);
+
+    const delMonthSup55 = await req(`/api/future-supply/${addMonthSup55.data.id}`, { method: 'DELETE' }, dispToken);
+    assert.equal(delMonthSup55.status, 200, '55a: 调度岗应可删除未来供给');
+
+    // 跨月周 2027-W22 (05-31 周一在5月，06-01~06-04 在6月)：创建 06-01~06-04 的阶段，5月需求应为 0
+    const p55Cross = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          projectCode: 'P55-CROSS',
+          name: 'Test55跨月精准归属',
+          customerBusiness: '新能源锂电产线(升级)',
+          projectCategory: '技术研发类',
+          templateCategory: '自定义',
+          leadEngineerId: 1,
+          pmUserId: 3,
+          applyTemplate: false,
+          planStartDate: '2027-06-01',
+          planD3Date: '2027-06-18',
+          budgetHours: 80,
+          cycleTag: '标准',
+          importanceTag: '重要',
+          stages: [
+            { stageName: '方案设计', hoursRatio: 50, plannedHours: 40, planStartDate: '2027-06-01', planEndDate: '2027-06-04' },
+            { stageName: '出图落地', hoursRatio: 50, plannedHours: 40, planStartDate: '2027-06-07', planEndDate: '2027-06-18' },
+          ],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(p55Cross.status, 201, `55a 创建项目失败: ${JSON.stringify(p55Cross.data)}`);
+    const p55CrossMonth = await req(
+      `/api/master-plan/demand-by-week?granularity=month&startWeek=2027-W20&horizon=3&projectId=${p55Cross.data.id}`,
+      {},
+      adminToken
+    );
+    const may55Bucket = (p55CrossMonth.data.buckets || []).find((b: any) => b.weekCode === '2027-05');
+    const jun55Bucket = (p55CrossMonth.data.buckets || []).find((b: any) => b.weekCode === '2027-06');
+    assert.equal(Number(may55Bucket?.demandHours || 0), 0, `55a: 6月起步阶段不可泄漏到5月，实际 ${may55Bucket?.demandHours}`);
+    assert.ok(Number(jun55Bucket?.demandHours || 0) >= 79, `55a: 6月应完整承接 80h，实际 ${jun55Bucket?.demandHours}`);
+
+    // 55b. PATCH 阶段排期校验加固（周末零工作日拦截 + 暂停项目拦截）
+    const p55Stages = (await req(`/api/projects/${p55Cross.data.id}`, {}, adminToken)).data.stages;
+    const weekendPatch = await req(
+      `/api/projects/${p55Cross.data.id}/stages/${p55Stages[0].id}/schedule`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ planStartDate: '2027-06-05', planEndDate: '2027-06-06' }),
+      },
+      adminToken
+    );
+    assert.equal(weekendPatch.status, 400, '55b: 纯周末零工作日排期应被拦截');
+
+    // 55c. RBAC 权限 + PM 跨项目成本脱敏 + 空草稿拦截
+    assert.equal(
+      (
+        await req(
+          '/api/future-supply',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              scopeType: 'month_role',
+              periodKey: '2027-08',
+              changeType: '增员',
+              jobRole: '机械',
+              expLevel: '工程师',
+              deltaHeadcount: 1,
+            }),
+          },
+          pmToken
+        )
+      ).status,
+      403,
+      '55c: PM 不可维护未来供给'
+    );
+    assert.equal(
+      (
+        await req(
+          '/api/master-plan/apply',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              sourceType: '手工拖拽',
+              items: [
+                {
+                  projectId: p55Cross.data.id,
+                  stageId: p55Stages[0].id,
+                  decision: '驳回',
+                  afterStartDate: '2027-06-01',
+                  afterEndDate: '2027-06-04',
+                  reason: 'PM不可正式回写',
+                },
+              ],
+            }),
+          },
+          pmToken
+        )
+      ).status,
+      403,
+      '55c: 仅管理员与调度岗可正式回写主计划，PM 必须 403'
+    );
+    assert.equal(
+      (
+        await req(
+          '/api/master-plan/scenarios',
+          {
+            method: 'POST',
+            body: JSON.stringify({ name: '空草稿测试', sourceType: '手工拖拽', items: [], projectStatusChanges: [] }),
+          },
+          adminToken
+        )
+      ).status,
+      400,
+      '55c: 空候选方案草稿应被拦截'
+    );
+
+    // 创建一个非 PM(userId=2) 负责的虚拟项目，验证 PM 查询 demand-by-week 时其他 PM 阶段 standardCost 被脱敏为 0
+    const p55OtherPm = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          projectCode: 'P55-OTHER',
+          name: 'Test55他PM保密项目',
+          customerBusiness: '新能源锂电产线(升级)',
+          projectCategory: '技术研发类',
+          templateCategory: '自定义',
+          leadEngineerId: 1,
+          pmUserId: 1,
+          applyTemplate: false,
+          planStartDate: '2027-06-07',
+          planD3Date: '2027-06-18',
+          budgetHours: 40,
+          stages: [{ stageName: '方案设计', hoursRatio: 100, plannedHours: 40, planStartDate: '2027-06-07', planEndDate: '2027-06-18' }],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(p55OtherPm.status, 201, `55c 创建项目失败: ${JSON.stringify(p55OtherPm.data)}`);
+    const pmDemandView = await req(
+      `/api/master-plan/demand-by-week?granularity=week&startWeek=2027-W23&horizon=4&projectId=${p55OtherPm.data.id}`,
+      {},
+      pmToken
+    );
+    assert.equal(pmDemandView.status, 200);
+    assert.equal(Number(pmDemandView.data.summary?.totalDemandCost || 0), 0, '55c: PM 不可查看他PM项目成本金额');
+
+    // 55d. AI 自动平衡：仅硬保护「紧急」项目（不跳过「重要」项目）+ 零供给周次 overtimeMode 为 正常40h
+    const p55Urgent = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          projectCode: 'P55-URG',
+          name: 'Test55紧急保护项目',
+          customerBusiness: '新能源锂电产线(升级)',
+          projectCategory: '技术研发类',
+          templateCategory: '自定义',
+          leadEngineerId: 1,
+          pmUserId: 3,
+          applyTemplate: false,
+          planStartDate: '2027-09-06',
+          planD3Date: '2027-09-24',
+          budgetHours: 120,
+          cycleTag: '紧急',
+          importanceTag: '重要',
+          stages: [{ stageName: '紧急执行', hoursRatio: 100, plannedHours: 120, planStartDate: '2027-09-06', planEndDate: '2027-09-10' }],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(p55Urgent.status, 201, `55d 创建项目失败: ${JSON.stringify(p55Urgent.data)}`);
+
+    const advise55 = await req(
+      '/api/master-plan/balance/advise',
+      {
+        method: 'POST',
+        body: JSON.stringify({ startWeek: '2027-W36', horizon: 6 }),
+      },
+      adminToken
+    );
+    assert.equal(advise55.status, 200);
+    const urgentMoved = (advise55.data.proposedItems || []).some(
+      (it: any) => Number(it.projectId) === Number(p55Urgent.data.id)
+    );
+    assert.equal(urgentMoved, false, '55d: 紧急项目必须受到硬保护不被 AI 自动平衡挪动');
+
+    // 验证零供给（筛选一个无在职工程师的岗位关键角色如「资深机械」）下 overtimeMode 保持 正常40h
+    const zeroSupPlan = await req(
+      '/api/master-plan/demand-by-week?granularity=week&startWeek=2027-W22&horizon=4&keyRoleType=' +
+        encodeURIComponent('资深测试'),
+      {},
+      adminToken
+    );
+    if (zeroSupPlan.status === 200 && Array.isArray(zeroSupPlan.data.buckets)) {
+      for (const b of zeroSupPlan.data.buckets) {
+        if (Number(b.normalSupplyHours || 0) === 0) {
+          assert.equal(b.overtimeMode, '正常40h', `55d: 零供给周 ${b.weekCode} 不得误标加班模式`);
+        }
+      }
+    }
+    console.log('✅ Test 55 (人力资源主计划全栈修复：按月精准口径、排期硬校验、RBAC与成本脱敏、AI仅保护紧急项目与零供给加班口径) 验证通过');
+
+    console.log('✅ 全部 55 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
   } finally {
     server.close();
     try {

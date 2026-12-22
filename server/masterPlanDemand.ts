@@ -45,6 +45,8 @@ export interface StageWindowResult {
   stageName: string;
   startDate: string;
   endDate: string;
+  baseStartDate: string;
+  baseEndDate: string;
   isAutoWindow: boolean;
   curve: StageDistributionCurve;
   manualOverrides: Record<string, number>;
@@ -124,6 +126,7 @@ export function resolveProjectStageWindows(
   const totalWeight = weights.reduce((s, w) => s + w, 0) || stages.length;
 
   let cursorDayOffset = 0;
+  let prevResolvedEndDate = '';
   return stages.map((st, idx) => {
     const stageId = Number(st.id);
     const vOv = virtualStageOverrides?.[stageId];
@@ -148,8 +151,17 @@ export function resolveProjectStageWindows(
     const rawStEnd = String(st.plan_end_date || '').trim();
     const hasExplicitDbWindow =
       isValidIsoDate(rawStStart) && isValidIsoDate(rawStEnd) && rawStEnd >= rawStStart;
-    const baseStartDate = hasExplicitDbWindow ? rawStStart : addDaysIso(projStart, startOff);
-    const baseEndDate = hasExplicitDbWindow ? rawStEnd : addDaysIso(projStart, endOff);
+    let autoStartDate = addDaysIso(projStart, startOff);
+    let autoEndDate = addDaysIso(projStart, endOff);
+    if (!hasExplicitDbWindow && prevResolvedEndDate && autoStartDate <= prevResolvedEndDate) {
+      autoStartDate = addDaysIso(prevResolvedEndDate, 1);
+      autoEndDate = autoStartDate > projEnd ? autoStartDate : addDaysIso(autoStartDate, Math.max(0, spanDays - 1));
+      if (autoEndDate > projEnd && autoStartDate <= projEnd) {
+        autoEndDate = projEnd;
+      }
+    }
+    const baseStartDate = hasExplicitDbWindow ? rawStStart : autoStartDate;
+    const baseEndDate = hasExplicitDbWindow ? rawStEnd : autoEndDate;
 
     if (
       vOv &&
@@ -165,18 +177,22 @@ export function resolveProjectStageWindows(
           86400000
       );
       const deltaWeeks = Math.round(deltaDays / 7);
+      prevResolvedEndDate = vOv.planEndDate;
       return {
         stageId,
         stageOrder: Number(st.stage_order || idx + 1),
         stageName: String(st.stage_name),
         startDate: vOv.planStartDate,
         endDate: vOv.planEndDate,
+        baseStartDate,
+        baseEndDate,
         isAutoWindow: false,
         curve,
         manualOverrides: shiftManualWeeklyOverrides(manualOverrides, deltaWeeks),
       };
     }
 
+    prevResolvedEndDate = baseEndDate;
     if (hasExplicitDbWindow) {
       return {
         stageId,
@@ -184,6 +200,8 @@ export function resolveProjectStageWindows(
         stageName: String(st.stage_name),
         startDate: baseStartDate,
         endDate: baseEndDate,
+        baseStartDate,
+        baseEndDate,
         isAutoWindow: false,
         curve,
         manualOverrides,
@@ -196,6 +214,8 @@ export function resolveProjectStageWindows(
       stageName: String(st.stage_name),
       startDate: baseStartDate,
       endDate: baseEndDate,
+      baseStartDate,
+      baseEndDate,
       isAutoWindow: true,
       curve,
       manualOverrides,
@@ -581,7 +601,7 @@ export function buildDemandSupplyPlan(params: DemandSupplyPlanParams) {
           isValidIsoDate(String(d.plan_start_date || '')) &&
           isValidIsoDate(String(d.plan_end_date || '')) &&
           String(d.plan_end_date) >= String(d.plan_start_date) &&
-          !(String(d.plan_start_date) === boundStage.startDate && String(d.plan_end_date) === boundStage.endDate);
+          !(String(d.plan_start_date) === boundStage.baseStartDate && String(d.plan_end_date) === boundStage.baseEndDate);
         if (!hasIndepDates) {
           stageNonIndepExplicitHoursMap.set(
             boundStage.stageName,
@@ -592,13 +612,14 @@ export function buildDemandSupplyPlan(params: DemandSupplyPlanParams) {
     }
 
     const totalStagePlanned = stages.reduce((s, st) => s + Math.max(0, Number(st.planned_hours || 0)), 0);
+    const firstActiveStageIdx = stages.findIndex((st) => String(st.stage_status || '') !== '已完成');
     const stageRemainHoursMap = new Map<string, number>();
     for (let sIdx = 0; sIdx < stages.length; sIdx++) {
       const st = stages[sIdx];
       if (st.stage_status === '已完成') continue;
       const win = stageWindows[sIdx];
       let stH = Math.max(0, Number(st.planned_hours || 0));
-      if (totalStagePlanned <= 0 && sIdx === 0 && Number(proj.budget_hours || 0) > 0) {
+      if (totalStagePlanned <= 0 && sIdx === firstActiveStageIdx && Number(proj.budget_hours || 0) > 0) {
         stH = Number(proj.budget_hours || 0);
       }
       const expH = stageExplicitHoursMap.get(win.stageName) || 0;
@@ -687,6 +708,54 @@ export function buildDemandSupplyPlan(params: DemandSupplyPlanParams) {
           keyRoleType: keyLabel,
           hours: pt.hours,
           standardCost: Math.round(pt.hours * standardRate),
+        });
+      }
+    }
+
+    if (stages.length === 0 && explicitDemands.length === 0 && Number(proj.budget_hours || 0) > 0) {
+      const fallbackStart = isValidIsoDate(String(proj.plan_start_date || ''))
+        ? String(proj.plan_start_date)
+        : getLocalDateStr();
+      const rawFallbackEnd = String(proj.plan_d3_date || '');
+      const fallbackEnd =
+        isValidIsoDate(rawFallbackEnd) && rawFallbackEnd >= fallbackStart
+          ? rawFallbackEnd
+          : addDaysIso(fallbackStart, 30);
+      const pts = allocateHoursAcrossWeeks(Number(proj.budget_hours || 0), fallbackStart, fallbackEnd, '均布');
+      for (const pt of pts) {
+        if (!coverWeekSet.has(pt.weekCode) || pt.hours <= 0) continue;
+        let allocatedSoFar = 0;
+        rawShares.forEach((sh, rIdx) => {
+          const sliceH =
+            rIdx === rawShares.length - 1
+              ? Math.max(0, Math.round((pt.hours - allocatedSoFar) * 10) / 10)
+              : Math.round(pt.hours * sh.share * 10) / 10;
+          allocatedSoFar = Math.round((allocatedSoFar + sliceH) * 10) / 10;
+          if (sliceH <= 0) return;
+          weekDemandContribs.get(pt.weekCode)!.push({
+            projectId: Number(proj.id),
+            projectCode: String(proj.project_code),
+            projectName: String(proj.name),
+            pmUserId: proj.pm_user_id ? Number(proj.pm_user_id) : null,
+            isPresales: Number(proj.is_presales || 0) === 1,
+            cycleTag: String(proj.cycle_tag || '标准'),
+            importanceTag: String(proj.importance_tag || '标准'),
+            stageId: 0,
+            stageName: '项目预算工时',
+            startDate: fallbackStart,
+            endDate: fallbackEnd,
+            isAutoWindow: true,
+            curve: '均布',
+            hasManualOverride: false,
+            manualOverrides: {},
+            series: sh.series,
+            jobRole: sh.jobRole,
+            expLevel: sh.expLevel,
+            isKeyRole: sh.isKeyRole,
+            keyRoleType: sh.keyRoleType,
+            hours: sliceH,
+            standardCost: Math.round(sliceH * sh.standardRate),
+          });
         });
       }
     }
@@ -806,7 +875,7 @@ export function buildDemandSupplyPlan(params: DemandSupplyPlanParams) {
     drilldownStages: any[];
   }
 
-  const buildSupplyPoolForWeek = (wc: string): SupplyPoolUnit[] => {
+  const buildSupplyPoolForWeek = (wc: string, includeMonthRole = true): SupplyPoolUnit[] => {
     const units: SupplyPoolUnit[] = [];
     const wcMonthBreakdown = getIsoWeekMonthWeekdayBreakdown(wc);
 
@@ -872,32 +941,34 @@ export function buildDemandSupplyPlan(params: DemandSupplyPlanParams) {
       });
     }
 
-    // 中长期按月增减员按工作日比例映射至该周
-    for (const { month, weekdays } of wcMonthBreakdown) {
-      const mRatio = weekdays / 5;
-      for (const adj of monthRoleRows) {
-        if (String(adj.period_key).trim() !== month) continue;
-        const role = String(adj.job_role || '机械');
-        const expLvl = normalizeExpLevel(adj.exp_level) || String(adj.exp_level || '工程师');
-        const sTag = getRoleSeries(role);
-        const isKey = Number(adj.is_key_role || 0) === 1;
-        const kLabel = getKeyRoleLabel(role, expLvl, isKey);
-        const { targetUtilization } = getRateAndUtil(expLvl);
-        const signedHc =
-          adj.change_type === '减员'
-            ? -Math.abs(Number(adj.delta_headcount || 0))
-            : Number(adj.delta_headcount || 0);
-        units.push({
-          series: sTag,
-          jobRole: role,
-          expLevel: expLvl,
-          isKeyRole: isKey,
-          keyRoleType: kLabel,
-          targetUtilization,
-          baseWeekdayHours: signedHc * 40 * mRatio,
-          satBaseHours: signedHc * 8 * mRatio,
-          sunBaseHours: signedHc * 8 * mRatio,
-        });
+    // 中长期按月增减员按工作日比例映射至该周（月视图聚合时改由目标月份直接一次计入，避免双重折算）
+    if (includeMonthRole) {
+      for (const { month, weekdays } of wcMonthBreakdown) {
+        const mRatio = weekdays / 5;
+        for (const adj of monthRoleRows) {
+          if (String(adj.period_key).trim() !== month) continue;
+          const role = String(adj.job_role || '机械');
+          const expLvl = normalizeExpLevel(adj.exp_level) || String(adj.exp_level || '工程师');
+          const sTag = getRoleSeries(role);
+          const isKey = Number(adj.is_key_role || 0) === 1;
+          const kLabel = getKeyRoleLabel(role, expLvl, isKey);
+          const { targetUtilization } = getRateAndUtil(expLvl);
+          const signedHc =
+            adj.change_type === '减员'
+              ? -Math.abs(Number(adj.delta_headcount || 0))
+              : Number(adj.delta_headcount || 0);
+          units.push({
+            series: sTag,
+            jobRole: role,
+            expLevel: expLvl,
+            isKeyRole: isKey,
+            keyRoleType: kLabel,
+            targetUtilization,
+            baseWeekdayHours: signedHc * 40 * mRatio,
+            satBaseHours: signedHc * 8 * mRatio,
+            sunBaseHours: signedHc * 8 * mRatio,
+          });
+        }
       }
     }
 
@@ -957,11 +1028,13 @@ export function buildDemandSupplyPlan(params: DemandSupplyPlanParams) {
 
     if (tensionStatus === '紧张') {
       const deficit = Math.max(0, demandHours - normalSupply);
-      satOtStdHours = Math.round(Math.min(deficit, satCap) * 10) / 10;
-      effectiveSupply = Math.round((normalSupply + satCap) * 10) / 10;
-      overtimeMode = '周六48h';
+      if (satCap > 0) {
+        satOtStdHours = Math.round(Math.min(deficit, satCap) * 10) / 10;
+        effectiveSupply = Math.round((normalSupply + satCap) * 10) / 10;
+        overtimeMode = '周六48h';
+      }
 
-      if (demandHours > effectiveSupply) {
+      if (demandHours > effectiveSupply && sunCap > 0) {
         const deficitAfterSat = Math.max(0, demandHours - effectiveSupply);
         sunOtStdHours = Math.round(Math.min(deficitAfterSat, sunCap) * 10) / 10;
         effectiveSupply = Math.round((effectiveSupply + sunCap) * 10) / 10;
@@ -1125,7 +1198,7 @@ export function buildDemandSupplyPlan(params: DemandSupplyPlanParams) {
     }
   }
 
-  // 5. Build final buckets (week or month aggregated by weekday ratio)
+  // 5. Build final buckets (week or month aggregated by exact stage overlap & monthly supply)
   let finalBuckets: any[];
   if (granularity === 'week') {
     finalBuckets = weekStatsList;
@@ -1138,50 +1211,94 @@ export function buildDemandSupplyPlan(params: DemandSupplyPlanParams) {
         demandHours: 0,
         demandCost: 0,
         normalSupplyHours: 0,
-        effectiveSupplyHours: 0,
-        satOtStdHours: 0,
-        satOtHeadcount: 0,
-        satOtBaseHours: 0,
-        sunOtStdHours: 0,
-        sunOtHeadcount: 0,
-        sunOtBaseHours: 0,
-        remainingHardGapHours: 0,
+        satCapHours: 0,
+        sunCapHours: 0,
         avgPersonWeekStdWeighted: 0,
         weightSum: 0,
+        utilWeightSum: 0,
+        utilBaseSum: 0,
         seriesDemand: { 机械系列: 0, 电气系列: 0, 软件系列: 0, 其他系列: 0 },
         keyRoleDemandHours: 0,
         drillMap: new Map<string, any>(),
       });
     }
 
+    const computeContribMonthWeights = (wc: string, startD: string, endD: string) => {
+      const range = weekCodeToDateRange(wc);
+      const ovStart = range.start > startD ? range.start : startD;
+      const ovEnd = range.end < endD ? range.end : endD;
+      const monthDays = new Map<string, number>();
+      if (ovStart <= ovEnd) {
+        const cur = new Date(`${ovStart}T00:00:00Z`);
+        const endObj = new Date(`${ovEnd}T00:00:00Z`);
+        while (cur <= endObj) {
+          const dow = cur.getUTCDay();
+          if (dow >= 1 && dow <= 5) {
+            const m = cur.toISOString().slice(0, 7);
+            monthDays.set(m, (monthDays.get(m) || 0) + 1);
+          }
+          cur.setUTCDate(cur.getUTCDate() + 1);
+        }
+      }
+      const totalOvDays = Array.from(monthDays.values()).reduce((s, v) => s + v, 0);
+      if (totalOvDays > 0) {
+        return Array.from(monthDays.entries()).map(([month, days]) => ({ month, ratio: days / totalOvDays }));
+      }
+      const fallback = getIsoWeekMonthWeekdayBreakdown(wc);
+      const totalFb = fallback.reduce((s, x) => s + x.weekdays, 0) || 1;
+      return fallback.map((x) => ({ month: x.month, ratio: x.weekdays / totalFb }));
+    };
+
     for (const ws of weekStatsList) {
       const breakdown = getIsoWeekMonthWeekdayBreakdown(ws.weekCode);
+      const basePoolNoMonth = buildSupplyPoolForWeek(ws.weekCode, false).filter(matchesFilter);
+      const baseNormal = basePoolNoMonth.reduce((s, u) => s + u.baseWeekdayHours * u.targetUtilization, 0);
+      const baseSatCap = basePoolNoMonth.reduce((s, u) => s + u.satBaseHours * u.targetUtilization, 0);
+      const baseSunCap = basePoolNoMonth.reduce((s, u) => s + u.sunBaseHours * u.targetUtilization, 0);
+
       for (const { month, weekdays } of breakdown) {
         if (!monthBucketSet.has(month)) continue;
         const ratio = weekdays / 5;
         const mAcc = monthAcc.get(month)!;
-        mAcc.demandHours += ws.demandHours * ratio;
-        mAcc.demandCost += ws.demandCost * ratio;
-        mAcc.normalSupplyHours += ws.normalSupplyHours * ratio;
-        mAcc.effectiveSupplyHours += ws.effectiveSupplyHours * ratio;
-        mAcc.satOtStdHours += ws.satOtStdHours * ratio;
-        mAcc.satOtHeadcount = Math.max(mAcc.satOtHeadcount, ws.satOtHeadcount);
-        mAcc.satOtBaseHours += ws.satOtBaseHours * ratio;
-        mAcc.sunOtStdHours += ws.sunOtStdHours * ratio;
-        mAcc.sunOtHeadcount = Math.max(mAcc.sunOtHeadcount, ws.sunOtHeadcount);
-        mAcc.sunOtBaseHours += ws.sunOtBaseHours * ratio;
-        mAcc.remainingHardGapHours += ws.remainingHardGapHours * ratio;
+        mAcc.normalSupplyHours += baseNormal * ratio;
+        mAcc.satCapHours += baseSatCap * ratio;
+        mAcc.sunCapHours += baseSunCap * ratio;
         mAcc.avgPersonWeekStdWeighted += ws.avgPersonWeekStdHours * ratio;
         mAcc.weightSum += ratio;
-        mAcc.keyRoleDemandHours += ws.keyRoleDemandHours * ratio;
-        for (const sName of ROLE_SERIES) {
-          mAcc.seriesDemand[sName] += ws.seriesDemand[sName] * ratio;
-        }
-        for (const ds of ws.drilldownStages) {
-          const dk = `${ds.projectId}:${ds.stageName}`;
+      }
+
+      // Allocate each contribution by actual stage-weekday overlap within each month (prevents cross-month leakage)
+      const filteredContribs = (weekDemandContribs.get(ws.weekCode) || []).filter(matchesFilter);
+      for (const c of filteredContribs) {
+        const shares = computeContribMonthWeights(ws.weekCode, c.startDate, c.endDate);
+        for (const { month, ratio } of shares) {
+          if (!monthBucketSet.has(month) || ratio <= 0) continue;
+          const mAcc = monthAcc.get(month)!;
+          const hPart = c.hours * ratio;
+          const cPart = c.standardCost * ratio;
+          mAcc.demandHours += hPart;
+          mAcc.demandCost += cPart;
+          mAcc.seriesDemand[c.series] += hPart;
+          if (c.isKeyRole) mAcc.keyRoleDemandHours += hPart;
+
+          const dk = `${c.projectId}:${c.stageName}`;
           if (!mAcc.drillMap.has(dk)) {
             mAcc.drillMap.set(dk, {
-              ...ds,
+              projectId: c.projectId,
+              projectCode: c.projectCode,
+              projectName: c.projectName,
+              pmUserId: c.pmUserId,
+              isPresales: c.isPresales,
+              cycleTag: c.cycleTag,
+              importanceTag: c.importanceTag,
+              stageId: c.stageId,
+              stageName: c.stageName,
+              startDate: c.startDate,
+              endDate: c.endDate,
+              isAutoWindow: c.isAutoWindow,
+              curve: c.curve,
+              hasManualOverride: c.hasManualOverride,
+              manualOverrides: c.manualOverrides || {},
               hours: 0,
               standardCost: 0,
               keyRoleHours: 0,
@@ -1189,28 +1306,75 @@ export function buildDemandSupplyPlan(params: DemandSupplyPlanParams) {
             });
           }
           const md = mAcc.drillMap.get(dk)!;
-          if (ds.hasManualOverride) md.hasManualOverride = true;
-          md.hours = Math.round((md.hours + ds.hours * ratio) * 10) / 10;
-          md.standardCost = Math.round(md.standardCost + ds.standardCost * ratio);
-          md.keyRoleHours = Math.round((md.keyRoleHours + ds.keyRoleHours * ratio) * 10) / 10;
-          for (const sName of ROLE_SERIES) {
-            md.seriesHours[sName] = Math.round((md.seriesHours[sName] + ds.seriesHours[sName] * ratio) * 10) / 10;
-          }
+          if (c.hasManualOverride) md.hasManualOverride = true;
+          md.hours = Math.round((md.hours + hPart) * 10) / 10;
+          md.standardCost = Math.round(md.standardCost + cPart);
+          if (c.isKeyRole) md.keyRoleHours = Math.round((md.keyRoleHours + hPart) * 10) / 10;
+          md.seriesHours[c.series] = Math.round((md.seriesHours[c.series] + hPart) * 10) / 10;
         }
+      }
+    }
+
+    // Apply month_role adjustments ONCE directly to their target month (no double attenuation)
+    for (const m of displayBuckets) {
+      const mAcc = monthAcc.get(m)!;
+      const monthWeekdays = getMonthWeekdaysCount(m) || 20;
+      const monthFteWeeks = monthWeekdays / 5;
+      for (const adj of monthRoleRows) {
+        if (String(adj.period_key).trim() !== m) continue;
+        const role = String(adj.job_role || '机械');
+        const expLvl = normalizeExpLevel(adj.exp_level) || String(adj.exp_level || '工程师');
+        const sTag = getRoleSeries(role);
+        const isKey = Number(adj.is_key_role || 0) === 1;
+        const kLabel = getKeyRoleLabel(role, expLvl, isKey);
+        if (!matchesFilter({ series: sTag, isKeyRole: isKey, keyRoleType: kLabel })) continue;
+        const { targetUtilization } = getRateAndUtil(expLvl);
+        const signedHc =
+          adj.change_type === '减员'
+            ? -Math.abs(Number(adj.delta_headcount || 0))
+            : Number(adj.delta_headcount || 0);
+        mAcc.normalSupplyHours += signedHc * 40 * monthFteWeeks * targetUtilization;
+        mAcc.satCapHours += signedHc * 8 * monthFteWeeks * targetUtilization;
+        mAcc.sunCapHours += signedHc * 8 * monthFteWeeks * targetUtilization;
       }
     }
 
     finalBuckets = displayBuckets.map((m) => {
       const a = monthAcc.get(m)!;
       const dH = Math.round(a.demandHours * 10) / 10;
-      const nSup = Math.round(a.normalSupplyHours * 10) / 10;
-      const eSup = Math.round(a.effectiveSupplyHours * 10) / 10;
+      const nSup = Math.max(0, Math.round(a.normalSupplyHours * 10) / 10);
+      const satCap = Math.max(0, Math.round(a.satCapHours * 10) / 10);
+      const sunCap = Math.max(0, Math.round(a.sunCapHours * 10) / 10);
       const nGap = Math.round((dH - nSup) * 10) / 10;
       const nGapRate = nSup > 0 ? Math.round((nGap / nSup) * 1000) / 1000 : dH > 0 ? 1 : 0;
       const tensionStatus: '紧张' | '正常' | '闲置' =
         nGapRate > 0.15 || (nSup === 0 && dH > 0) ? '紧张' : nGapRate < -0.2 ? '闲置' : '正常';
+
+      let overtimeMode: '正常40h' | '周六48h' | '周日56h' = '正常40h';
+      let eSup = nSup;
+      let satOtStdHours = 0;
+      let sunOtStdHours = 0;
+      if (tensionStatus === '紧张') {
+        const deficit = Math.max(0, dH - nSup);
+        if (satCap > 0) {
+          satOtStdHours = Math.round(Math.min(deficit, satCap) * 10) / 10;
+          eSup = Math.round((nSup + satCap) * 10) / 10;
+          overtimeMode = '周六48h';
+        }
+        if (dH > eSup && sunCap > 0) {
+          const deficitAfterSat = Math.max(0, dH - eSup);
+          sunOtStdHours = Math.round(Math.min(deficitAfterSat, sunCap) * 10) / 10;
+          eSup = Math.round((eSup + sunCap) * 10) / 10;
+          overtimeMode = '周日56h';
+        }
+      }
+
       const monthWeekdays = getMonthWeekdaysCount(m) || 20;
       const avgWeekStd = a.weightSum > 0 ? a.avgPersonWeekStdWeighted / a.weightSum : 32;
+      const avgUtil = Math.min(1.0, Math.max(0.4, avgWeekStd / 40));
+      const dayStdPerPerson = Math.max(1, 8 * avgUtil);
+      const satOtHeadcount = satOtStdHours > 0 ? Math.ceil(satOtStdHours / (dayStdPerPerson * Math.max(1, monthWeekdays / 5))) : 0;
+      const sunOtHeadcount = sunOtStdHours > 0 ? Math.ceil(sunOtStdHours / (dayStdPerPerson * Math.max(1, monthWeekdays / 5))) : 0;
       const personMonthStd = Math.max(1, (avgWeekStd * monthWeekdays) / 5);
 
       return {
@@ -1225,14 +1389,14 @@ export function buildDemandSupplyPlan(params: DemandSupplyPlanParams) {
         normalGapRate: nGapRate,
         effectiveGapHours: Math.round((dH - eSup) * 10) / 10,
         tensionStatus,
-        overtimeMode: a.sunOtStdHours > 0 ? '周日56h' : a.satOtStdHours > 0 ? '周六48h' : '正常40h',
-        satOtStdHours: Math.round(a.satOtStdHours * 10) / 10,
-        satOtHeadcount: a.satOtHeadcount,
-        satOtBaseHours: Math.round(a.satOtBaseHours * 10) / 10,
-        sunOtStdHours: Math.round(a.sunOtStdHours * 10) / 10,
-        sunOtHeadcount: a.sunOtHeadcount,
-        sunOtBaseHours: Math.round(a.sunOtBaseHours * 10) / 10,
-        remainingHardGapHours: Math.round(a.remainingHardGapHours * 10) / 10,
+        overtimeMode,
+        satOtStdHours,
+        satOtHeadcount,
+        satOtBaseHours: satOtHeadcount * 8,
+        sunOtStdHours,
+        sunOtHeadcount,
+        sunOtBaseHours: sunOtHeadcount * 8,
+        remainingHardGapHours: Math.max(0, Math.round((dH - eSup) * 10) / 10),
         avgPersonWeekStdHours: Math.round(avgWeekStd * 100) / 100,
         seriesDemand: {
           机械系列: Math.round(a.seriesDemand.机械系列 * 10) / 10,

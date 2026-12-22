@@ -2825,8 +2825,8 @@ projectsAndDispatchRouter.patch(
       return;
     }
     if (!assertCanManageProject(req.user!, proj, res)) return;
-    if (['已终止', '归档'].includes(proj.status)) {
-      res.status(400).json({ error: '已终止或已归档项目不可修改阶段排期' });
+    if (['暂停', '已验收', '已终止', '归档'].includes(proj.status)) {
+      res.status(400).json({ error: `${proj.status}项目不可修改阶段排期` });
       return;
     }
     const stage = db
@@ -2863,6 +2863,39 @@ projectsAndDispatchRouter.patch(
       res.status(400).json({ error: '阶段计划结束日不能早于开始日' });
       return;
     }
+    if (nextStart && nextEnd && countWeekdaysBetween(nextStart, nextEnd) <= 0) {
+      res.status(400).json({ error: `阶段排期窗口（${nextStart} ~ ${nextEnd}）内必须包含至少 1 个工作日` });
+      return;
+    }
+
+    const orderedStagesForSchedule = db
+      .prepare(`SELECT * FROM project_stages WHERE project_id = ? ORDER BY stage_order ASC`)
+      .all(projectId) as Record<string, any>[];
+    const resolvedWinsForSchedule = resolveProjectStageWindows(proj, orderedStagesForSchedule);
+    const curIdxForSchedule = orderedStagesForSchedule.findIndex((s) => Number(s.id) === stageId);
+    const resolvedCurWin = curIdxForSchedule >= 0 ? resolvedWinsForSchedule[curIdxForSchedule] : undefined;
+    const todayIso = getLocalDateStr();
+
+    if (!nextStart && !nextEnd && resolvedCurWin && resolvedCurWin.startDate < todayIso) {
+      res.status(400).json({ error: '已开工阶段不可清空排期日期' });
+      return;
+    }
+    if (nextStart && nextEnd && resolvedCurWin) {
+      if (resolvedCurWin.endDate < todayIso) {
+        res.status(400).json({ error: `历史阶段「${stage.stage_name}」已于 ${resolvedCurWin.endDate} 结束，不可修改排期` });
+        return;
+      }
+      if (resolvedCurWin.startDate < todayIso && nextStart !== resolvedCurWin.startDate) {
+        res.status(400).json({
+          error: `进行中阶段「${stage.stage_name}」已于 ${resolvedCurWin.startDate} 开工，历史起点不可改写（仅允许调整尚未结束的结束日期）`,
+        });
+        return;
+      }
+      if (resolvedCurWin.startDate >= todayIso && nextStart < todayIso) {
+        res.status(400).json({ error: `未来阶段「${stage.stage_name}」不可调整至今天（${todayIso}）之前的过去日期` });
+        return;
+      }
+    }
     if (nextStart && proj.plan_start_date && isValidIsoDate(proj.plan_start_date) && nextStart < proj.plan_start_date) {
       res.status(400).json({
         error: `阶段计划开始日（${nextStart}）不能早于项目计划启动日（${proj.plan_start_date}）`,
@@ -2877,11 +2910,9 @@ projectsAndDispatchRouter.patch(
     }
 
     if (nextStart && nextEnd) {
-      const orderedStages = db
-        .prepare(`SELECT * FROM project_stages WHERE project_id = ? ORDER BY stage_order ASC`)
-        .all(projectId) as Record<string, any>[];
-      const resolvedWins = resolveProjectStageWindows(proj, orderedStages);
-      const curIdx = orderedStages.findIndex((s) => Number(s.id) === stageId);
+      const orderedStages = orderedStagesForSchedule;
+      const resolvedWins = resolvedWinsForSchedule;
+      const curIdx = curIdxForSchedule;
       for (let i = 0; i < curIdx; i++) {
         const prev = orderedStages[i];
         const prevWin = resolvedWins[i];
@@ -2895,7 +2926,7 @@ projectsAndDispatchRouter.patch(
           });
           return;
         }
-        if (hasPrevExplicit && nextStart <= refEnd) {
+        if (nextStart <= refEnd) {
           res.status(400).json({
             error: `阶段「${stage.stage_name}」（${nextStart}~${nextEnd}）与前置阶段「${prev.stage_name}」（${refStart}~${refEnd}）日期重叠，项目各阶段需串联执行，开始日必须晚于前置阶段结束日`,
           });
@@ -2907,22 +2938,17 @@ projectsAndDispatchRouter.patch(
         const nextWin = resolvedWins[i];
         const hasNextExplicit =
           isValidIsoDate(String(nextSt.plan_start_date || '')) && isValidIsoDate(String(nextSt.plan_end_date || ''));
-        if (hasNextExplicit) {
-          if (nextStart > String(nextSt.plan_start_date) || nextEnd > String(nextSt.plan_end_date)) {
-            res.status(400).json({
-              error: `阶段「${stage.stage_name}」（${nextStart}~${nextEnd}）不能晚于后续阶段「${nextSt.stage_name}」（${nextSt.plan_start_date}~${nextSt.plan_end_date}）`,
-            });
-            return;
-          }
-          if (nextEnd >= String(nextSt.plan_start_date)) {
-            res.status(400).json({
-              error: `阶段「${stage.stage_name}」（${nextStart}~${nextEnd}）与后续阶段「${nextSt.stage_name}」（${nextSt.plan_start_date}~${nextSt.plan_end_date}）日期重叠，项目各阶段需串联执行，结束日必须早于后续阶段开始日`,
-            });
-            return;
-          }
-        } else if (nextWin && nextStart > nextWin.startDate) {
+        const refNextStart = hasNextExplicit ? String(nextSt.plan_start_date) : nextWin.startDate;
+        const refNextEnd = hasNextExplicit ? String(nextSt.plan_end_date) : nextWin.endDate;
+        if (nextStart > refNextStart || nextEnd > refNextEnd) {
           res.status(400).json({
-            error: `阶段「${stage.stage_name}」开始日（${nextStart}）不能晚于后续阶段「${nextSt.stage_name}」排期开始日（${nextWin.startDate}）`,
+            error: `阶段「${stage.stage_name}」（${nextStart}~${nextEnd}）不能晚于后续阶段「${nextSt.stage_name}」（${refNextStart}~${refNextEnd}）`,
+          });
+          return;
+        }
+        if (nextEnd >= refNextStart) {
+          res.status(400).json({
+            error: `阶段「${stage.stage_name}」（${nextStart}~${nextEnd}）与后续阶段「${nextSt.stage_name}」（${refNextStart}~${refNextEnd}）日期重叠，项目各阶段需串联执行，结束日必须早于后续阶段开始日`,
           });
           return;
         }
@@ -2988,13 +3014,17 @@ projectsAndDispatchRouter.patch(
         }
         cleanMap[wc] = Math.round(val * 10) / 10;
       }
+      const refOldStart =
+        stage.plan_start_date && isValidIsoDate(stage.plan_start_date)
+          ? String(stage.plan_start_date)
+          : resolvedCurWin?.startDate || '';
       if (
         Object.keys(cleanMap).length > 0 &&
         nextStart &&
         isValidIsoDate(nextStart) &&
-        stage.plan_start_date &&
-        isValidIsoDate(stage.plan_start_date) &&
-        nextStart !== stage.plan_start_date
+        refOldStart &&
+        isValidIsoDate(refOldStart) &&
+        nextStart !== refOldStart
       ) {
         const parsedOld = safeParseOverrides(nextOverridesJson);
         const oldKeys = Object.keys(parsedOld).sort();
@@ -3004,7 +3034,7 @@ projectsAndDispatchRouter.patch(
           oldKeys.every((k, idx) => k === newKeys[idx] && Number(parsedOld[k]) === Number(cleanMap[k]));
         if (isSameAsStored) {
           const nextMon = weekCodeToDateRange(dateToWeekCode(nextStart)).start;
-          const oldMon = weekCodeToDateRange(dateToWeekCode(stage.plan_start_date)).start;
+          const oldMon = weekCodeToDateRange(dateToWeekCode(refOldStart)).start;
           const deltaWeeks = Math.round(
             (new Date(`${nextMon}T00:00:00Z`).getTime() - new Date(`${oldMon}T00:00:00Z`).getTime()) /
               (7 * 24 * 60 * 60 * 1000)
@@ -6847,6 +6877,36 @@ projectsAndDispatchRouter.get(
 );
 
 // ==================== 9. 阶段一增强：按周需求摊分看板 & HR 未来供给维护 ====================
+function sanitizePlanForRole(plan: any, user: { userId: number; role: string }) {
+  if (!plan || user.role !== 'pm') return plan;
+  const buckets = Array.isArray(plan.buckets)
+    ? plan.buckets.map((b: any) => {
+        const drilldownStages = Array.isArray(b.drilldownStages)
+          ? b.drilldownStages.map((ds: any) =>
+              Number(ds.pmUserId) === Number(user.userId) ? ds : { ...ds, standardCost: 0 }
+            )
+          : [];
+        const ownDemandCost = drilldownStages.reduce(
+          (s: number, ds: any) => s + Number(ds.standardCost || 0),
+          0
+        );
+        return {
+          ...b,
+          demandCost: Math.round(ownDemandCost),
+          drilldownStages,
+        };
+      })
+    : plan.buckets;
+  const totalDemandCost = Array.isArray(buckets)
+    ? Math.round(buckets.reduce((s: number, b: any) => s + Number(b.demandCost || 0), 0))
+    : 0;
+  return {
+    ...plan,
+    buckets,
+    summary: plan.summary ? { ...plan.summary, totalDemandCost } : plan.summary,
+  };
+}
+
 projectsAndDispatchRouter.get(
   '/master-plan/demand-by-week',
   requireAuth,
@@ -6875,7 +6935,7 @@ projectsAndDispatchRouter.get(
       projectId,
       lifecycle,
     });
-    res.json(plan);
+    res.json(sanitizePlanForRole(plan, req.user!));
   }
 );
 
@@ -6963,11 +7023,19 @@ projectsAndDispatchRouter.post(
     let resolvedExp = expLevel ? normalizeExpLevel(expLevel) || String(expLevel).trim() : '工程师';
 
     if (resolvedEngId) {
+      if (scopeType === 'week_person' && changeType === '新入职') {
+        res.status(400).json({ error: '新入职占位无需绑定既有在职工程师，请直接填写姓名/岗位/职级' });
+        return;
+      }
       const eng = db.prepare(`SELECT * FROM engineers WHERE id = ?`).get(resolvedEngId) as
         | Record<string, any>
         | undefined;
       if (!eng) {
         res.status(404).json({ error: '所选工程师不存在' });
+        return;
+      }
+      if (Number(eng.is_active ?? 1) !== 1) {
+        res.status(400).json({ error: `工程师「${eng.name}」已停用，不可对其创建未来供给调整` });
         return;
       }
       resolvedPersonName = eng.name;
@@ -6995,6 +7063,10 @@ projectsAndDispatchRouter.post(
     let hrsNum = Number(deltaBaseHours ?? 0);
     if (!Number.isFinite(hcNum) || hcNum < 0 || !Number.isFinite(hrsNum) || hrsNum < 0) {
       res.status(400).json({ error: '调整人数与工时必须为非负数字' });
+      return;
+    }
+    if (scopeType === 'week_person' && changeType === '新入职' && hcNum < 1) {
+      res.status(400).json({ error: '新入职人数须至少为 1 人' });
       return;
     }
     if (scopeType === 'week_person' && changeType === '新入职' && hrsNum <= 0) {
@@ -7163,7 +7235,11 @@ projectsAndDispatchRouter.post(
       res.status(400).json({ error: result.errors.join('；'), errors: result.errors });
       return;
     }
-    res.json(result);
+    res.json({
+      ...result,
+      baseline: sanitizePlanForRole((result as any).baseline, req.user!),
+      simulated: sanitizePlanForRole((result as any).simulated, req.user!),
+    });
   }
 );
 
@@ -7190,7 +7266,11 @@ projectsAndDispatchRouter.post(
         lifecycle:
           body.lifecycle === 'formal' || body.lifecycle === 'presales' ? body.lifecycle : 'all',
       });
-      res.json(advice);
+      res.json({
+        ...advice,
+        baseline: sanitizePlanForRole((advice as any).baseline, req.user!),
+        simulated: sanitizePlanForRole((advice as any).simulated, req.user!),
+      });
     } catch (err) {
       next(err);
     }
@@ -7201,10 +7281,14 @@ projectsAndDispatchRouter.get(
   '/master-plan/scenarios',
   requireAuth,
   requireRoles('admin', 'dispatcher', 'pm', 'hr'),
-  (_req, res) => {
-    const rows = db
-      .prepare(`SELECT * FROM master_plan_scenarios ORDER BY id DESC LIMIT 30`)
-      .all() as Record<string, any>[];
+  (req, res) => {
+    const rows = (
+      req.user!.role === 'pm'
+        ? db
+            .prepare(`SELECT * FROM master_plan_scenarios WHERE created_by = ? ORDER BY id DESC LIMIT 30`)
+            .all(req.user!.displayName)
+        : db.prepare(`SELECT * FROM master_plan_scenarios ORDER BY id DESC LIMIT 30`).all()
+    ) as Record<string, any>[];
     res.json({
       scenarios: rows.map((r) => ({
         ...r,
@@ -7260,14 +7344,16 @@ projectsAndDispatchRouter.post(
       res.status(400).json({ error: '请填写候选方案名称' });
       return;
     }
+    const itemsArr = Array.isArray(items) ? items : [];
+    const statusArr = Array.isArray(projectStatusChanges) ? projectStatusChanges : [];
+    if (itemsArr.length === 0 && statusArr.length === 0) {
+      res.status(400).json({ error: '请至少包含一条阶段调整或项目状态变更后再保存候选方案' });
+      return;
+    }
     const cleanSource = ['AI建议', '手工拖拽', '混合模拟'].includes(String(sourceType))
       ? String(sourceType)
       : '混合模拟';
-    const sim = simulateMasterPlan(
-      params || {},
-      Array.isArray(items) ? items : [],
-      Array.isArray(projectStatusChanges) ? projectStatusChanges : []
-    );
+    const sim = simulateMasterPlan(params || {}, itemsArr, statusArr);
     if (!sim.valid) {
       res.status(400).json({ error: sim.errors.join('；'), errors: sim.errors });
       return;
@@ -7330,10 +7416,16 @@ projectsAndDispatchRouter.delete(
   (req, res) => {
     const id = Number(req.params.id);
     const existing = db
-      .prepare(`SELECT scenario_code, name FROM master_plan_scenarios WHERE id = ?`)
-      .get(id) as { scenario_code: string; name: string } | undefined;
+      .prepare(`SELECT scenario_code, name, status FROM master_plan_scenarios WHERE id = ?`)
+      .get(id) as { scenario_code: string; name: string; status: string } | undefined;
     if (!existing) {
       res.status(404).json({ error: '候选方案不存在' });
+      return;
+    }
+    if (existing.status !== '草稿') {
+      res.status(400).json({
+        error: `候选方案「${existing.name}」当前状态为「${existing.status}」，仅草稿方案允许删除，已回写或部分回写方案需保留审计追溯`,
+      });
       return;
     }
     db.prepare(`DELETE FROM master_plan_scenarios WHERE id = ?`).run(id);

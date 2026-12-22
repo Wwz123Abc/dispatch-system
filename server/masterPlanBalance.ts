@@ -580,7 +580,7 @@ async function generateOptionalLlmExplanation(
   }
 
   const baseUrl = String(cfg.api_base_url || 'https://api.deepseek.com/v1').replace(/\/+$/, '');
-  const timeoutMs = Math.min(30000, Math.max(3000, Number(cfg.timeout_ms || 15000)));
+  const timeoutMs = Math.min(60000, Math.max(3000, Number(cfg.timeout_ms || 15000)));
   try {
     const resp = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
@@ -693,12 +693,28 @@ export async function generateBalanceAdvice(params: DemandSupplyPlanParams) {
       const stages = projectStagesMap.get(pid) || [];
       const baseWins = projectBaseWinMap.get(pid) || [];
       const todayStr = getLocalDateStr();
+      const totalStagePlanned = stages.reduce((s, x) => s + Math.max(0, Number(x.planned_hours || 0)), 0);
+      const firstActiveIdx = stages.findIndex((x) => String(x.stage_status || '') !== '已完成');
+      const explicitStageNames = new Set(
+        (
+          db
+            .prepare(`SELECT DISTINCT stage_name FROM project_role_demands WHERE project_id = ? AND demand_hours > 0`)
+            .all(pid) as { stage_name: string }[]
+        ).map((r) => String(r.stage_name || ''))
+      );
 
       for (let i = 0; i < stages.length; i++) {
         if (evalCount >= 40) break;
         const st = stages[i];
         const bw = baseWins[i];
-        if (st.stage_status === '已完成' || Number(st.planned_hours || 0) <= 0) continue;
+        const hasBudgetFallback = totalStagePlanned <= 0 && i === firstActiveIdx && Number(p.budget_hours || 0) > 0;
+        const hasExplicitStageDemand = explicitStageNames.has(String(st.stage_name));
+        if (
+          st.stage_status === '已完成' ||
+          (Number(st.planned_hours || 0) <= 0 && !hasBudgetFallback && !hasExplicitStageDemand)
+        ) {
+          continue;
+        }
         if (bw.startDate < todayStr) continue; // 已开工阶段历史起点锁定，不参与整段平移建议
         if (chosenAdjustments.has(bw.stageId)) continue;
 
@@ -707,8 +723,11 @@ export async function generateBalanceAdvice(params: DemandSupplyPlanParams) {
           (r) => addDaysIso(bw.startDate, -14) <= r.end && bw.endDate >= r.start
         );
         const shiftCandidates: number[] = [];
-        if (overlapsTight) shiftCandidates.push(1, 2); // 后移 1-2 周缓解紧张
-        if (nearIdleAfter) shiftCandidates.push(-1, -2); // 前移 1-2 周填补闲置
+        if (overlapsTight) shiftCandidates.push(1, 2, -1, -2); // 紧张周支持后移或前拉 1-2 周错峰
+        if (nearIdleAfter) {
+          if (!shiftCandidates.includes(-1)) shiftCandidates.push(-1);
+          if (!shiftCandidates.includes(-2)) shiftCandidates.push(-2);
+        }
         if (shiftCandidates.length === 0) continue;
 
         for (const deltaW of shiftCandidates) {
@@ -853,7 +872,7 @@ export async function generateBalanceAdvice(params: DemandSupplyPlanParams) {
     supplementaryAdvice.push({
       type: '外包与协商交付',
       title: `存在 ${afterMetrics.totalHardGapHours}h 超 56h/周 极限硬缺口`,
-      detail: `已优先保护紧急/重要项目${urgentProjects.length > 0 ? `（${urgentProjects.slice(0, 3).join('、')}）` : ''}与 D3 硬约束；剩余硬缺口建议通过跨项目借调、非核心模块外包或与客户协商调整交付窗口解决。`,
+      detail: `已优先保护紧急项目${urgentProjects.length > 0 ? `（${urgentProjects.slice(0, 3).join('、')}）` : ''}与 D3 硬约束（重要项目仅作软优先级排序，必要时仍可参与错峰）；剩余硬缺口建议通过跨项目借调、非核心模块外包或与客户协商调整交付窗口解决。`,
     });
   }
 
@@ -969,7 +988,7 @@ export function applyMasterPlanAdjustments(
     if (it.decision === '驳回') {
       const s = String(it.afterStartDate || '').trim();
       const e = String(it.afterEndDate || '').trim();
-      if ((s && !isValidIsoDate(s)) || (e && !isValidIsoDate(e)) || (s && e && e < s)) {
+      if ((Boolean(s) !== Boolean(e)) || (s && !isValidIsoDate(s)) || (e && !isValidIsoDate(e)) || (s && e && e < s)) {
         throw new Error(`驳回项阶段 #${sid} 携带的起止日期格式无效`);
       }
     }
@@ -993,6 +1012,8 @@ export function applyMasterPlanAdjustments(
     seenStatusProjIds.add(pid);
   }
 
+  db.exec('BEGIN IMMEDIATE');
+  try {
   const adoptedStatusInputs: ProjectStatusChangeInput[] = statusChanges
     .filter((s) => s.decision === '采纳')
     .map((s) => ({
@@ -1196,24 +1217,27 @@ export function applyMasterPlanAdjustments(
   let statusAdoptedCount = 0;
   let statusRejectedCount = 0;
 
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    if (payload.scenarioId) {
-      const scLock = db
-        .prepare(`SELECT status, scenario_code FROM master_plan_scenarios WHERE id = ?`)
-        .get(Number(payload.scenarioId)) as { status: string; scenario_code: string } | undefined;
-      if (!scLock || scLock.status !== '草稿') {
-        throw new Error(`候选方案 ${scLock?.scenario_code || `#${payload.scenarioId}`} 当前状态不可回写（可能已被并发回写）`);
-      }
+  if (payload.scenarioId) {
+    const scLock = db
+      .prepare(`SELECT status, scenario_code FROM master_plan_scenarios WHERE id = ?`)
+      .get(Number(payload.scenarioId)) as { status: string; scenario_code: string } | undefined;
+    if (!scLock || scLock.status !== '草稿') {
+      throw new Error(`候选方案 ${scLock?.scenario_code || `#${payload.scenarioId}`} 当前状态不可回写（可能已被并发回写）`);
     }
-    const updStage = db.prepare(
-      `UPDATE project_stages SET plan_start_date = ?, plan_end_date = ?, manual_weekly_overrides = ? WHERE id = ? AND project_id = ?`
-    );
-    const updDemandDates = db.prepare(
-      `UPDATE project_role_demands
-       SET plan_start_date = ?, plan_end_date = ?, plan_onboard_date = ?
-       WHERE project_id = ? AND stage_name = ? AND fulfill_status != '已到位'`
-    );
+  }
+  const updStage = db.prepare(
+    `UPDATE project_stages SET plan_start_date = ?, plan_end_date = ?, manual_weekly_overrides = ? WHERE id = ? AND project_id = ?`
+  );
+  const updDemandDates = db.prepare(
+    `UPDATE project_role_demands
+     SET plan_start_date = ?, plan_end_date = ?, plan_onboard_date = ?
+     WHERE project_id = ? AND stage_name = ? AND fulfill_status != '已到位'
+       AND (
+         plan_start_date IS NULL OR TRIM(plan_start_date) = '' OR
+         plan_end_date IS NULL OR TRIM(plan_end_date) = '' OR
+         (plan_start_date = ? AND plan_end_date = ?)
+       )`
+  );
     const insAdj = db.prepare(
       `INSERT INTO master_plan_adjustments
         (adjustment_code, scenario_id, scenario_code, source_type, source_ref,
@@ -1245,7 +1269,7 @@ export function applyMasterPlanAdjustments(
         const baseOverrides = safeParseOverrides(targetStage.manual_weekly_overrides);
         const nextOverridesJson = JSON.stringify(shiftManualWeeklyOverrides(baseOverrides, deltaW));
         updStage.run(afterStart, afterEnd, nextOverridesJson, sid, pid);
-        updDemandDates.run(afterStart, afterEnd, afterStart, pid, targetStage.stage_name);
+        updDemandDates.run(afterStart, afterEnd, afterStart, pid, targetStage.stage_name, curWin.startDate, curWin.endDate);
       }
 
       const adjCode = nextCode('ADJ', 'master_plan_adjustments', 'adjustment_code');
@@ -1454,7 +1478,14 @@ export function applyMasterPlanAdjustments(
 
     for (const key of affectedWeeks) {
       const [engIdStr, weekCode] = key.split(':');
-      syncEngineerWeekOverDispatchStatus(Number(engIdStr), weekCode);
+      const engIdNum = Number(engIdStr);
+      if (engIdNum > 0 && weekCode && /^\d{4}-W\d{2}$/.test(weekCode)) {
+        try {
+          syncEngineerWeekOverDispatchStatus(engIdNum, weekCode);
+        } catch {
+          // post-commit best-effort sync
+        }
+      }
     }
 
     return {

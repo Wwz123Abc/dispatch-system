@@ -1,6 +1,6 @@
 {
   "version": "v2.6.3",
-  "generatedAt": "2026-12-22 07:53:02",
+  "generatedAt": "2026-12-22 09:13:07",
   "menus": [
     {
       "key": "dashboard",
@@ -3369,7 +3369,7 @@
     {
       "module": "projectsAndDispatch",
       "status": 400,
-      "message": "已终止或已归档项目不可修改阶段排期"
+      "message": "<...>项目不可修改阶段排期"
     },
     {
       "module": "projectsAndDispatch",
@@ -3404,6 +3404,31 @@
     {
       "module": "projectsAndDispatch",
       "status": 400,
+      "message": "阶段排期窗口（<...> ~ <...>）内必须包含至少 1 个工作日"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "已开工阶段不可清空排期日期"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "历史阶段「<...>」已于 <...> 结束，不可修改排期"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "进行中阶段「<...>」已于 <...> 开工，历史起点不可改写（仅允许调整尚未结束的结束日期）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "未来阶段「<...>」不可调整至今天（<...>）之前的过去日期"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
       "message": "阶段计划开始日（<...>）不能早于项目计划启动日（<...>）"
     },
     {
@@ -3429,7 +3454,7 @@
     {
       "module": "projectsAndDispatch",
       "status": 400,
-      "message": "阶段「<...>」开始日（<...>）不能晚于后续阶段「<...>」排期开始日（<...>）"
+      "message": "阶段「<...>」（<...>~<...>）与后续阶段「<...>」（<...>~<...>）日期重叠，项目各阶段需串联执行，结束日必须早于后续阶段开始日"
     },
     {
       "module": "projectsAndDispatch",
@@ -4188,8 +4213,18 @@
     },
     {
       "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "新入职占位无需绑定既有在职工程师，请直接填写姓名/岗位/职级"
+    },
+    {
+      "module": "projectsAndDispatch",
       "status": 404,
       "message": "所选工程师不存在"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "工程师「<...>」已停用，不可对其创建未来供给调整"
     },
     {
       "module": "projectsAndDispatch",
@@ -4210,6 +4245,11 @@
       "module": "projectsAndDispatch",
       "status": 400,
       "message": "调整人数与工时必须为非负数字"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "新入职人数须至少为 1 人"
     },
     {
       "module": "projectsAndDispatch",
@@ -4248,8 +4288,18 @@
     },
     {
       "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "请至少包含一条阶段调整或项目状态变更后再保存候选方案"
+    },
+    {
+      "module": "projectsAndDispatch",
       "status": 404,
       "message": "候选方案不存在"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "候选方案「<...>」当前状态为「<...>」，仅草稿方案允许删除，已回写或部分回写方案需保留审计追溯"
     },
     {
       "module": "projectsAndDispatch",

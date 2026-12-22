@@ -63,7 +63,7 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
       monthBuckets.push(addMonths(startMonth, i));
     }
     const endMonth = monthBuckets[monthBuckets.length - 1];
-    let cursor = baseMonday;
+    let cursor = weekCodeToDateRange(dateToWeekCode(`${startMonth}-01`)).start;
     for (let i = 0; i < 32; i++) {
       const wc = dateToWeekCode(cursor);
       const mon = weekCodeToDateRange(wc).start.slice(0, 7);
@@ -166,7 +166,8 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
       totalReportedAll += h;
     }
 
-    const d3Week = proj.plan_d3_date ? dateToWeekCode(proj.plan_d3_date) : weekBuckets[weekBuckets.length - 1];
+    const rawD3 = String(proj.plan_d3_date || '').slice(0, 10);
+    const d3Week = isValidIsoDate(rawD3) ? dateToWeekCode(rawD3) : weekBuckets[weekBuckets.length - 1];
     const isUrgent = d3Week < weekBuckets[0];
     let targetWeeks = weekBuckets.filter((w) => w <= d3Week);
     if (targetWeeks.length === 0) {
@@ -292,21 +293,36 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
 
   const engWeekMap: Record<string, EngWeekState> = {};
 
+  const weekPersonAdjs = db
+    .prepare(`SELECT period_key, engineer_id, change_type, delta_base_hours FROM future_supply_adjustments WHERE scope_type = 'week_person'`)
+    .all() as { period_key: string; engineer_id: number; change_type: string; delta_base_hours: number }[];
+
   for (const eng of engineers) {
-    const bench = getLevelBenchmark((eng.exp_level || '工程师') as ExpLevel);
+    const normEngLvl = (normalizeExpLevel(eng.exp_level) || '工程师') as ExpLevel;
+    const bench = getLevelBenchmark(normEngLvl);
     for (const wc of weekBuckets) {
       let weeklyCap = 0;
       if (eng.status !== '休假') {
-        const q = db
-          .prepare(`SELECT * FROM weekly_quotas WHERE engineer_id = ? AND UPPER(TRIM(week_code)) = ?`)
-          .get(eng.id, wc) as Record<string, any> | undefined;
-        if (q) {
-          const sat = q.sat_overtime_status === '已批准' ? Number(q.sat_overtime_hours || 0) : 0;
-          const sun = q.sun_overtime_status === '已批准' ? Number(q.sun_overtime_hours || 0) : 0;
-          const base = Math.max(0, Number(q.weekday_hours ?? 40) - Number(q.leave_hours || 0) + sat + sun);
-          weeklyCap = Number((base * bench.targetUtilization).toFixed(2));
-        } else {
-          weeklyCap = Number((40 * bench.targetUtilization).toFixed(2));
+        const personAdjs = weekPersonAdjs.filter(
+          (a) => normalizeWeekCode(a.period_key) === wc && Number(a.engineer_id) === Number(eng.id)
+        );
+        if (!personAdjs.some((a) => a.change_type === '调出')) {
+          const adjLeave = personAdjs
+            .filter((a) => a.change_type === '请假')
+            .reduce((s, a) => s + Math.max(0, Number(a.delta_base_hours || 0)), 0);
+          const q = db
+            .prepare(`SELECT * FROM weekly_quotas WHERE engineer_id = ? AND UPPER(TRIM(week_code)) = ?`)
+            .get(eng.id, wc) as Record<string, any> | undefined;
+          if (q) {
+            const sat = q.sat_overtime_status === '已批准' ? Number(q.sat_overtime_hours || 0) : 0;
+            const sun = q.sun_overtime_status === '已批准' ? Number(q.sun_overtime_hours || 0) : 0;
+            const dedupedLeave = Math.max(Number(q.leave_hours || 0), adjLeave);
+            const base = Math.max(0, Number(q.weekday_hours ?? 40) - dedupedLeave + sat + sun);
+            weeklyCap = Number((base * bench.targetUtilization).toFixed(2));
+          } else {
+            const base = Math.max(0, 40 - adjLeave);
+            weeklyCap = Number((base * bench.targetUtilization).toFixed(2));
+          }
         }
       }
 
@@ -803,12 +819,15 @@ export function buildAnnualDemandActualTrend(params: AnnualTrendParams) {
     if (spanWeeks.length === 0) spanWeeks.push(dateToWeekCode(startDate));
 
     const demands = db
-      .prepare(`SELECT job_role, exp_level, demand_hours FROM project_role_demands WHERE project_id = ?`)
-      .all(proj.id) as { job_role: string; exp_level: string; demand_hours: number }[];
+      .prepare(`SELECT job_role, exp_level, demand_hours, stage_name FROM project_role_demands WHERE project_id = ?`)
+      .all(proj.id) as { job_role: string; exp_level: string; demand_hours: number; stage_name?: string }[];
+
+    const stageBoundDemands = demands.filter((d) => d.stage_name && d.stage_name !== '全周期');
+    const effectiveDemands = stageBoundDemands.length > 0 ? stageBoundDemands : demands;
 
     const rows =
-      demands.length > 0
-        ? demands
+      effectiveDemands.length > 0
+        ? effectiveDemands
         : [
             {
               job_role: proj.lead_job_role || '机械',
@@ -861,14 +880,26 @@ export function buildAnnualDemandActualTrend(params: AnnualTrendParams) {
     if (matchesSenior(t.exp_level)) accMap[b].seniorActual += h;
   }
 
-  // 3. 已派工工时
+  // 3. 已派工工时（与主计划已终止/归档结算口径一致）
   const dspRows = db
     .prepare(
-      `SELECT d.week_code, d.dispatch_hours, d.job_role, d.exp_level, e.exp_level as eng_exp_level
+      `SELECT d.week_code,
+              CASE
+                WHEN p.status IN ('已终止', '归档') THEN COALESCE(ts_ok.approved_h, 0)
+                ELSE d.dispatch_hours
+              END as dispatch_hours,
+              d.job_role, d.exp_level, e.exp_level as eng_exp_level
        FROM dispatches d
        JOIN engineers e ON e.id = d.engineer_id
        JOIN projects p ON p.id = d.project_id
+       LEFT JOIN (
+         SELECT dispatch_id, SUM(hours) as approved_h
+         FROM timesheets
+         WHERE work_category = '项目有效工时' AND status = '通过'
+         GROUP BY dispatch_id
+       ) ts_ok ON ts_ok.dispatch_id = d.id
        WHERE d.dispatch_status NOT IN ('已撤销', '已顺延')
+       AND (p.status NOT IN ('已终止', '归档') OR COALESCE(ts_ok.approved_h, 0) > 0)
        ${lifecycleWhere}
        ${filterRole ? 'AND d.job_role = ?' : ''}`
     )
