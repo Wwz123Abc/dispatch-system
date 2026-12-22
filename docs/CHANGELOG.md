@@ -24,7 +24,7 @@
   - **退组/归还收口与跨 PM 仲裁**：成员退组与 Core 借用归还自动驳回名下「待审」报工、仅按「通过」工时收口，并统一「待审/驳回」审批在组与借用校验；跨 PM 超派工冲突时单方 PM 不可「确认放行」，须由调度岗/管理员仲裁。
   - **混派防护与修订同步**：禁止同一派工单混选工作日与周末（防工作日被放大 1.5 倍成本），双休须两天均批才计 `1.5x`；修订 `dueDate`（含缩短与向后延展）同步重算日期与加班倍率，修订 `stageName` 同步关联报工阶段；对齐暂停项目纯减派契约、协调撤销状态字面量、月结已确认归档全接口防篡改锁及报工页手改周次联动。
 - **项目立项后批量拉人 / CSV 导入成员 + AI 助手功能边界防幻觉加固（Suite 53）**：
-  - 项目详情「项目组成员」页签新增 **「企微树批量拉人」**（`POST /api/projects/:id/members/batch`，企微部门树多选勾选、自动匹配未满需求槽位）与 **「CSV 批量导入成员」**（`GET /api/projects/:id/members/import-template` + `POST /api/projects/:id/members/import-csv`），全部严格保留 F01 跨业务 Core 借用审批、停用人员与非活跃项目拦截。
+  - 项目详情「项目组成员」页签新增 **「企微树批量拉人」**（`POST /api/projects/:id/members/batch`，企微部门树多选勾选、自动匹配未满需求槽位）与 **「CSV 批量导入成员」**（`GET /api/projects/:id/members/import-template` + `POST /api/projects/:id/members/import-csv`），全部严格保留 F01 跨业务 Core 借用审批、停用人员与非活跃项目拦截；并修复多人需求槽位事务内双重计数与前置失败吞槽位（`P1-S53-1`）、中文自定义项目编号下载模板 500 崩溃（`P1-S53-2`）及 CSV 表头关键词优先级与工号/姓名错位防呆（`P2-S53-1`）。
   - 在 `extract_system_knowledge.ts` 自动提取全量 API 路由能力并新增 8 大模块结构化「功能支持边界清单（`capabilityBoundaries`）」，同步强化 `aiTools.ts` 检索与 `aiAssistant.ts` 零幻觉提示词，杜绝 AI 助手编造不存在的按钮或批量导入能力。
 - **全链路「异常与拦截日志」排查系统（Suite 54）**：
   - 新增 `error_event_logs` 数据表与全局零遗漏捕获中间件（[errorLogger.ts](file:///C:/Users/w/Desktop/Dispatch%20System/server/errorLogger.ts)），自动留痕全站所有 API 业务拦截（400）、批量部分拦截（200 含 `failed`/`errors`）、认证失败（401）、权限拒绝（403）、资源不存在（404）与系统异常（5xx），并对密码/密钥/Token 自动脱敏为 `[REDACTED]`。

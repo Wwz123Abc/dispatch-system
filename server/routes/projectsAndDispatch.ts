@@ -3356,8 +3356,7 @@ function parseCsvRow(line: string): string[] {
 function pickAutoDemandSlotForBatch(
   projectId: number,
   jobRole: string,
-  expLevel: string,
-  batchSlotUsed: Map<number, number>
+  expLevel: string
 ): number | null {
   const demands = db
     .prepare(
@@ -3376,22 +3375,15 @@ function pickAutoDemandSlotForBatch(
     assigned_count: number;
   }>;
 
-  const available = demands.filter((d) => {
-    const used = Number(d.assigned_count || 0) + (batchSlotUsed.get(d.id) || 0);
-    return used < Number(d.demand_headcount || 1);
-  });
+  const available = demands.filter(
+    (d) => Number(d.assigned_count || 0) < Number(d.demand_headcount || 1)
+  );
   if (available.length === 0) return null;
 
   const exact = available.find((d) => d.job_role === jobRole && d.exp_level === expLevel);
-  if (exact) {
-    batchSlotUsed.set(exact.id, (batchSlotUsed.get(exact.id) || 0) + 1);
-    return exact.id;
-  }
+  if (exact) return exact.id;
   const sameRole = available.find((d) => d.job_role === jobRole);
-  if (sameRole) {
-    batchSlotUsed.set(sameRole.id, (batchSlotUsed.get(sameRole.id) || 0) + 1);
-    return sameRole.id;
-  }
+  if (sameRole) return sameRole.id;
   return null;
 }
 
@@ -3401,12 +3393,22 @@ function validateAndInsertMemberInTx(params: {
   memberRole: string;
   assignedJobRole: string;
   demandId?: number | null;
+  autoMatchDemand?: boolean;
   estimatedHours?: number | null;
   changeReason: string;
   notes?: string;
-}): { id: number; memberCode: string } {
-  const { projectId, eng, memberRole, assignedJobRole, demandId, estimatedHours, changeReason, notes } =
-    params;
+}): { id: number; memberCode: string; demandId: number | null } {
+  const {
+    projectId,
+    eng,
+    memberRole,
+    assignedJobRole,
+    demandId,
+    autoMatchDemand = false,
+    estimatedHours,
+    changeReason,
+    notes,
+  } = params;
 
   if (Number(eng.is_active ?? 1) === 0) {
     throw new Error(`工程师「${eng.name}」账号已停用，不可加入项目组`);
@@ -3449,6 +3451,11 @@ function validateAndInsertMemberInTx(params: {
   // F01 严格校验：Core 跨业务成员必须先完成借用审批（状态='通过'）才可入组
   const borrowInfo = requireApprovedCoreBorrow(Number(eng.id), projectId);
 
+  // 全部前置校验通过后再自动匹配未满槽位，避免失败行吞槽位或事务内双重计数
+  if (resolvedDemandId === null && autoMatchDemand) {
+    resolvedDemandId = pickAutoDemandSlotForBatch(projectId, assignedJobRole, eng.exp_level);
+  }
+
   const today = getLocalDateStr();
   const memCode = nextCode('MEM', 'project_members', 'member_code');
 
@@ -3480,7 +3487,7 @@ function validateAndInsertMemberInTx(params: {
     ).run(borrowInfo.approvalCode, projectId);
   }
 
-  return { id: Number(r.lastInsertRowid), memberCode: memCode };
+  return { id: Number(r.lastInsertRowid), memberCode: memCode, demandId: resolvedDemandId };
 }
 
 projectsAndDispatchRouter.post(
@@ -3698,7 +3705,6 @@ projectsAndDispatchRouter.post(
     db.exec('BEGIN IMMEDIATE');
     try {
       const seenEngIds = new Set<number>();
-      const batchSlotUsed = new Map<number, number>();
       for (const item of rawItems) {
         const eid = Number(item.engineerId);
         if (!Number.isInteger(eid) || eid <= 0) {
@@ -3728,18 +3734,14 @@ projectsAndDispatchRouter.post(
         const reasonToUse = String(item.changeReason || cleanReason).trim() || cleanReason;
         const notesToUse = String(item.notes ?? bodyNotes ?? '').trim();
 
-        let demandIdToUse = item.demandId ?? null;
-        if (demandIdToUse == null && autoMatchDemand) {
-          demandIdToUse = pickAutoDemandSlotForBatch(projectId, jobToUse, eng.exp_level, batchSlotUsed);
-        }
-
         try {
           const inserted = validateAndInsertMemberInTx({
             projectId,
             eng,
             memberRole: roleToUse,
             assignedJobRole: jobToUse,
-            demandId: demandIdToUse,
+            demandId: item.demandId ?? null,
+            autoMatchDemand: Boolean(autoMatchDemand),
             estimatedHours: item.estimatedHours ?? null,
             changeReason: reasonToUse,
             notes: notesToUse,
@@ -3752,7 +3754,7 @@ projectsAndDispatchRouter.post(
             engineerName: eng.name,
             assignedJobRole: jobToUse,
             memberRole: roleToUse,
-            demandId: demandIdToUse,
+            demandId: inserted.demandId,
           });
         } catch (err: any) {
           failed.push({
@@ -3850,10 +3852,14 @@ projectsAndDispatchRouter.get(
       .map((row) => row.map((c) => escapeCsvCell(c)).join(','))
       .join('\r\n');
 
+    const asciiCode =
+      String(projCheck.project_code || projectId).replace(/[^A-Za-z0-9._-]/g, '_') ||
+      String(projectId);
+    const utf8Name = encodeURIComponent(`project_${projCheck.project_code}_members_template.csv`);
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename="project_${projCheck.project_code}_members_template.csv"`
+      `attachment; filename="project_${asciiCode}_members_template.csv"; filename*=UTF-8''${utf8Name}`
     );
     res.send('\uFEFF' + csvLines);
   }
@@ -3902,8 +3908,13 @@ projectsAndDispatchRouter.post(
     }
 
     const headers = parseCsvRow(lines[0]).map((h) => h.replace(/\*/g, '').trim());
-    const findCol = (kws: string[]) =>
-      headers.findIndex((h) => kws.some((k) => h.toLowerCase().includes(k.toLowerCase())));
+    const findCol = (kws: string[]) => {
+      for (const k of kws) {
+        const idx = headers.findIndex((h) => h.toLowerCase().includes(k.toLowerCase()));
+        if (idx >= 0) return idx;
+      }
+      return -1;
+    };
 
     const idxCode = findCol(['工程师工号', '工号', 'engineer_code', 'code']);
     const idxName = findCol(['姓名', 'name']);
@@ -3940,7 +3951,6 @@ projectsAndDispatchRouter.post(
     db.exec('BEGIN IMMEDIATE');
     try {
       const seenCodes = new Set<string>();
-      const batchSlotUsed = new Map<number, number>();
       const findEngByCodeStmt = db.prepare(
         `SELECT * FROM engineers WHERE LOWER(TRIM(engineer_code)) = LOWER(TRIM(?)) LIMIT 1`
       );
@@ -3988,6 +3998,15 @@ projectsAndDispatchRouter.post(
           });
           continue;
         }
+        if (refName && refName !== String(eng.name || '').trim()) {
+          failed.push({
+            row: rowNum,
+            engineerCode: empCode,
+            engineerName: refName,
+            reason: `第 ${rowNum} 行工号「${empCode}」对应工程师「${eng.name}」，与所填姓名「${refName}」不一致，请核对工号`,
+          });
+          continue;
+        }
 
         const memberRole =
           (idxMemberRole >= 0 ? String(cols[idxMemberRole] || '').trim() : '') || '协助工程师';
@@ -4011,9 +4030,6 @@ projectsAndDispatchRouter.post(
           estNum = parsedEst;
         }
         const notes = idxNotes >= 0 ? String(cols[idxNotes] || '').trim() : '';
-        const demandIdToUse = autoMatchDemand
-          ? pickAutoDemandSlotForBatch(projectId, assignedJobRole, eng.exp_level, batchSlotUsed)
-          : null;
 
         try {
           const inserted = validateAndInsertMemberInTx({
@@ -4021,7 +4037,8 @@ projectsAndDispatchRouter.post(
             eng,
             memberRole,
             assignedJobRole,
-            demandId: demandIdToUse,
+            demandId: null,
+            autoMatchDemand: Boolean(autoMatchDemand),
             estimatedHours: estNum,
             changeReason: reason,
             notes,
@@ -4034,7 +4051,7 @@ projectsAndDispatchRouter.post(
             engineerName: eng.name,
             assignedJobRole,
             memberRole,
-            demandId: demandIdToUse,
+            demandId: inserted.demandId,
           });
         } catch (err: any) {
           failed.push({

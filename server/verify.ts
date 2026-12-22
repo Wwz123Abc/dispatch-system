@@ -11918,8 +11918,8 @@ async function run() {
     const csv53 = [
       '工程师工号*(必填),姓名(参考·可选),组内角色,承担岗位,入组原因,预估工时,备注',
       'EXAMPLE-001,示例跳过,协助工程师,机械,示例,0,忽略',
-      'ENG-006,周明轩,协助工程师,,CSV批量导入测试,24,测试备注',
-      'ENG-003,未批Core,协助工程师,机械,跨业务测试,,',
+      'ENG-006,许思琪,协助工程师,,CSV批量导入测试,24,测试备注',
+      'ENG-003,顾明轩,协助工程师,机械,跨业务测试,,',
       'NO-SUCH-999,不存在,协助工程师,机械,不存在测试,,',
     ].join('\n');
     const import53Ok = await req(
@@ -11966,6 +11966,103 @@ async function run() {
       aiChat53b.fullText.includes('不支持') && aiChat53b.fullText.includes('批量导入周派工单'),
       `53c: AI 助手被问及不支持的批量导入时应明确输出不支持边界，实际: ${aiChat53b.fullText}`
     );
+
+    // 53d. 复审专项回归 (P1-S53-1 多人槽位不双重计数且失败不吞槽位 + P1-S53-2 中文编号模板下载 + P2-S53-1 project_code不抢占与工号姓名防呆)
+    const proj53Zh = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          projectCode: '锂电专案-2029S53',
+          name: 'Test53复审专项验证',
+          customerBusiness: '新能源锂电产线(升级)',
+          projectCategory: '技术研发类',
+          templateCategory: '自定义',
+          planStartDate: '2029-11-05',
+          planD3Date: '2030-01-31',
+          budgetHours: 160,
+          leadEngineerId: 1,
+          pmUserId: 3,
+          demands: [
+            { jobRole: '机械', expLevel: '工程师', demandHeadcount: 2, demandHours: 80 },
+          ],
+          applyTemplate: false,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(proj53Zh.status, 201, `53d 中文编号建项失败: ${JSON.stringify(proj53Zh.data)}`);
+    const p53ZhId = proj53Zh.data.id;
+
+    // 新建第 2 名浮动机械工程师
+    const eng53Mech2 = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerCode: 'ENG-53M2',
+          name: '测试机械二号',
+          jobRole: '机械',
+          expLevel: '工程师',
+          resourceType: 'FLOAT',
+        }),
+      },
+      hrToken
+    );
+    assert.equal(eng53Mech2.status, 201);
+
+    // 先提交失败的跨业务 Core (3)，再连续提交 2 名合法机械工程师 (5, eng53Mech2) -> 2 人均应匹配到该 2 人槽位
+    const batch53d = await req(
+      `/api/projects/${p53ZhId}/members/batch`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerIds: [3, 5, eng53Mech2.data.id],
+          defaultMemberRole: '协助工程师',
+          changeReason: '53d多人槽位回归',
+          autoMatchDemand: true,
+        }),
+      },
+      pmToken
+    );
+    assert.equal(batch53d.status, 200, `53d batch 失败: ${JSON.stringify(batch53d.data)}`);
+    assert.equal(batch53d.data.addedCount, 2);
+    assert.equal(batch53d.data.failedCount, 1);
+    assert.ok(
+      batch53d.data.added.every((a: any) => a.demandId != null),
+      `53d: P1-S53-1 2名机械工程师应全部匹配入 2人槽位，实际: ${JSON.stringify(batch53d.data.added)}`
+    );
+
+    // P1-S53-2: 中文自定义 project_code 下载成员模板不可报 500
+    const tpl53ZhResp = await fetch(`${baseUrl}/api/projects/${p53ZhId}/members/import-template`, {
+      headers: { Authorization: `Bearer ${pmToken}` },
+    });
+    assert.equal(tpl53ZhResp.status, 200, '53d: P1-S53-2 中文 project_code 下载模板应返回 200');
+    const cdHeader53 = tpl53ZhResp.headers.get('content-disposition') || '';
+    assert.ok(cdHeader53.includes("filename*=UTF-8''"), `53d: 响应头应包含 RFC 5987 UTF-8 文件名: ${cdHeader53}`);
+
+    // P2-S53-1: 首列 project_code 不抢占工号列 + 工号与参考姓名不一致拦截
+    const csv53d = [
+      '项目编号(project_code),工程师工号*(必填),姓名(参考·可选),组内角色',
+      '锂电专案-2029S53,ENG-006,许思琪,协助工程师',
+      '锂电专案-2029S53,ENG-007,错误姓名,协助工程师',
+    ].join('\n');
+    const import53d = await req(
+      `/api/projects/${p53ZhId}/members/import-csv`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ csvText: csv53d }),
+      },
+      pmToken
+    );
+    assert.equal(import53d.status, 200, `53d import-csv 失败: ${JSON.stringify(import53d.data)}`);
+    assert.equal(import53d.data.addedCount, 1, '53d: ENG-006 应成功识别工号列并入组');
+    assert.equal(import53d.data.failedCount, 1, '53d: ENG-007 姓名错位应拦截');
+    assert.ok(
+      import53d.data.failed[0].reason.includes('不一致'),
+      `53d: 拦截提示应说明工号与姓名不一致，实际: ${import53d.data.failed[0].reason}`
+    );
+
     console.log('✅ Test 53 (项目立项后批量拉人/CSV导入成员 + AI 助手功能边界防幻觉) 验证通过');
 
     console.log('54. [v2.6.3] 测试全链路异常与拦截日志自动捕获、脱敏、多维筛选、导出清理与 RBAC 隔离...');
