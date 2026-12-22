@@ -2554,6 +2554,10 @@ authAndMasterRouter.post(
     const nowStr = getLocalDateTimeStr();
     const wecomDir = await getWecomDirectoryIndex().catch(() => null);
     const headerCols = parseCsvRow(lines[0]);
+    const existingGroupRows = db
+      .prepare(`SELECT name FROM engineer_tag_groups`)
+      .all() as { name: string }[];
+    const existingGroupNames = new Set(existingGroupRows.map((g) => g.name.trim().toLowerCase()));
     const dynamicTagCols: { idx: number; groupName: string }[] = [];
     let singleTagIdx = -1;
     let thresholdIdx = -1;
@@ -2567,7 +2571,15 @@ authAndMasterRouter.post(
       const h = headerCols[idx].trim();
       const dynMatch = h.match(/^标签[-－—_:：](.+)$/);
       if (dynMatch) {
-        const cleanGroupName = dynMatch[1].replace(/[（(][^（）()]*[）)]/g, '').trim();
+        const rawGroup = dynMatch[1].trim();
+        const cleanGroupName = existingGroupNames.has(rawGroup.toLowerCase())
+          ? rawGroup
+          : rawGroup
+              .replace(
+                /[（(]\s*(?:分号分隔(?:[·•・,，]?\s*(?:可选|选填))?|可选|选填|多标签[^）)]*)\s*[）)]\s*$/,
+                ''
+              )
+              .trim();
         if (cleanGroupName) {
           dynamicTagCols.push({ idx, groupName: cleanGroupName });
           continue;
@@ -2627,54 +2639,6 @@ authAndMasterRouter.post(
             : 0.3;
         const rateRaw = rateIdx >= 0 && cols[rateIdx] !== undefined ? cols[rateIdx].trim() : '';
         const rateInput = rateRaw !== '' ? Number(rateRaw) : null;
-
-        const skillTags: string[] = [];
-        const seenEngTags = new Set<string>();
-        const registerImportTag = (groupName: string, rawTagName: string, preferExistingGroup: boolean) => {
-          const cleanName = rawTagName.trim();
-          if (!cleanName || cleanName.length > 30) return;
-          const dupTag = db
-            .prepare(`SELECT id, name FROM engineer_tags WHERE LOWER(name) = LOWER(?)`)
-            .get(cleanName) as { id: number; name: string } | undefined;
-          const canonicalName = dupTag ? dupTag.name : cleanName;
-          if (!dupTag) {
-            const targetGrpName = preferExistingGroup ? groupName : (groupName || '未分组');
-            const grpId = resolveOrCreateTagGroup(targetGrpName).id;
-            const maxTagOrder = (
-              db.prepare(`SELECT COALESCE(MAX(sort_order), 0) as m FROM engineer_tags`).get() as { m: number }
-            ).m;
-            db.prepare(
-              `INSERT OR IGNORE INTO engineer_tags (group_id, category, name, sort_order, is_active) VALUES (?, ?, ?, ?, 1)`
-            ).run(grpId, targetGrpName, canonicalName, maxTagOrder + 1);
-          }
-          if (!seenEngTags.has(canonicalName)) {
-            seenEngTags.add(canonicalName);
-            skillTags.push(canonicalName);
-          }
-        };
-
-        if (dynamicTagCols.length > 0) {
-          for (const dc of dynamicTagCols) {
-            const cell = cols[dc.idx] || '';
-            const items = cell.split(/[;；,、]/).map((s) => s.trim()).filter(Boolean);
-            for (const item of items) {
-              registerImportTag(dc.groupName, item, true);
-            }
-          }
-        } else if (singleTagIdx >= 0) {
-          const parsedTagEntries = (cols[singleTagIdx] || '')
-            .split(/[;；,、]/)
-            .map((s) => s.trim())
-            .filter(Boolean);
-          for (const entry of parsedTagEntries) {
-            const colonMatch = entry.match(/^([^:：]{1,30})[:：](.{1,30})$/);
-            if (colonMatch) {
-              registerImportTag(colonMatch[1].trim(), colonMatch[2].trim(), true);
-            } else {
-              registerImportTag('未分组', entry, false);
-            }
-          }
-        }
 
         const status = statusIdx >= 0 && validStatuses.has(cols[statusIdx]) ? cols[statusIdx] : '在岗';
         const hireDate =
@@ -2746,14 +2710,64 @@ authAndMasterRouter.post(
               .get(rawCode) as { id: number; engineer_code: string; status: string } | undefined)
           : undefined;
 
+        if (existing && req.user!.role === 'pm') {
+          errors.push(`第 ${i + 1} 行：编号「${existing.engineer_code}」已存在，项目经理仅可新增工程师档案，无权覆盖修改已有档案`);
+          continue;
+        }
+
+        // 仅在全部行级校验与权限校验通过后，再创建/绑定标签与标签组，防止失败行污染标签库
+        const skillTags: string[] = [];
+        const seenEngTags = new Set<string>();
+        const registerImportTag = (groupName: string, rawTagName: string, preferExistingGroup: boolean) => {
+          const cleanName = rawTagName.trim();
+          if (!cleanName || cleanName.length > 30) return;
+          const dupTag = db
+            .prepare(`SELECT id, name FROM engineer_tags WHERE LOWER(name) = LOWER(?)`)
+            .get(cleanName) as { id: number; name: string } | undefined;
+          const canonicalName = dupTag ? dupTag.name : cleanName;
+          if (!dupTag) {
+            const targetGrpName = preferExistingGroup ? groupName : (groupName || '未分组');
+            const grp = resolveOrCreateTagGroup(targetGrpName);
+            const maxTagOrder = (
+              db.prepare(`SELECT COALESCE(MAX(sort_order), 0) as m FROM engineer_tags`).get() as { m: number }
+            ).m;
+            db.prepare(
+              `INSERT OR IGNORE INTO engineer_tags (group_id, category, name, sort_order, is_active) VALUES (?, ?, ?, ?, 1)`
+            ).run(grp.id, grp.name, canonicalName, maxTagOrder + 1);
+          }
+          if (!seenEngTags.has(canonicalName)) {
+            seenEngTags.add(canonicalName);
+            skillTags.push(canonicalName);
+          }
+        };
+
+        if (dynamicTagCols.length > 0) {
+          for (const dc of dynamicTagCols) {
+            const cell = cols[dc.idx] || '';
+            const items = cell.split(/[;；,、]/).map((s) => s.trim()).filter(Boolean);
+            for (const item of items) {
+              registerImportTag(dc.groupName, item, true);
+            }
+          }
+        } else if (singleTagIdx >= 0) {
+          const parsedTagEntries = (cols[singleTagIdx] || '')
+            .split(/[;；,、]/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+          for (const entry of parsedTagEntries) {
+            const colonMatch = entry.match(/^([^:：]{1,30})[:：](.{1,30})$/);
+            if (colonMatch) {
+              registerImportTag(colonMatch[1].trim(), colonMatch[2].trim(), true);
+            } else {
+              registerImportTag('未分组', entry, false);
+            }
+          }
+        }
+
         let targetEngId: number;
         let finalCode: string;
 
         if (existing) {
-          if (req.user!.role === 'pm') {
-            errors.push(`第 ${i + 1} 行：编号「${existing.engineer_code}」已存在，项目经理仅可新增工程师档案，无权覆盖修改已有档案`);
-            continue;
-          }
           if (resourceType === 'CORE' && homeBusiness) {
             db.prepare(
               `INSERT OR IGNORE INTO business_lines (name, description, is_active, sort_order) VALUES (?, '导入自动补充', 1, 99)`

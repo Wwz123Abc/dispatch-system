@@ -10925,6 +10925,72 @@ async function run() {
     assert.equal(tagFallbackA?.category, '自动化控制');
     assert.equal(tagFallbackB?.category, '未分组');
 
+    // 49e: 导入失败行（如缺少工号）绝不可残留新标签或新标签组
+    const csvFail49 = [
+      '工程师工号*(必填),姓名*(必填),主岗位*,职级*,资源类型*,归属业务线,标签-失败回滚测试组(分号分隔·可选),入职日期,联系信息,备注',
+      ',缺工号失败行49,软件,工程师,FLOAT,,绝不应落库标签49,2026-03-07,,',
+    ].join('\n');
+    const imp49Fail = await req(
+      '/api/engineers/import-csv',
+      { method: 'POST', body: JSON.stringify({ csvText: csvFail49, autoCreateAccount: true }) },
+      hrToken
+    );
+    assert.equal(imp49Fail.status, 200);
+    assert.equal(imp49Fail.data.inserted, 0, '49e: 缺工号行应被拒绝且导入 0 人');
+    assert.ok((imp49Fail.data.errors || []).length >= 1, '49e: 应返回工号必填错误');
+    const leakGrp49 = db
+      .prepare(`SELECT id FROM engineer_tag_groups WHERE name = '失败回滚测试组'`)
+      .get();
+    const leakTag49 = db
+      .prepare(`SELECT id FROM engineer_tags WHERE name = '绝不应落库标签49'`)
+      .get();
+    assert.equal(leakGrp49, undefined, '49e: 导入失败行不可在库中留下新标签组');
+    assert.equal(leakTag49, undefined, '49e: 导入失败行不可在库中留下新标签');
+
+    // 49f: 带括号的标签组（如「设备技能（海外）」）模板导出与导入不可被截断为「设备技能」
+    const createBracketGrp = await req(
+      '/api/engineer-tag-groups',
+      { method: 'POST', body: JSON.stringify({ name: '设备技能（海外）', sortOrder: 20 }) },
+      hrToken
+    );
+    assert.equal(createBracketGrp.status, 201);
+    const tplRes49f = await fetch(`${baseUrl}/api/engineers/import-template`, {
+      headers: { Authorization: `Bearer ${hrToken}` },
+    });
+    assert.equal(tplRes49f.status, 200);
+    const tplText49f = await tplRes49f.text();
+    assert.ok(
+      tplText49f.includes('标签-设备技能（海外）(分号分隔·可选)'),
+      '49f: 系统模板表头应完整包含带括号标签组名'
+    );
+    const csvBracket49 = [
+      '工程师工号*(必填),姓名*(必填),主岗位*,职级*,资源类型*,归属业务线,标签-设备技能（海外）(分号分隔·可选),入职日期,联系信息,备注',
+      '809904,海外调试员49,电气,高级工程师,FLOAT,,海外调试专线49,2026-03-08,13900008094,括号组名测试',
+    ].join('\n');
+    const imp49Bracket = await req(
+      '/api/engineers/import-csv',
+      { method: 'POST', body: JSON.stringify({ csvText: csvBracket49, autoCreateAccount: true }) },
+      hrToken
+    );
+    assert.equal(imp49Bracket.status, 200);
+    assert.equal(imp49Bracket.data.inserted, 1);
+    const wrongShortGrp = db
+      .prepare(`SELECT id FROM engineer_tag_groups WHERE name = '设备技能'`)
+      .get();
+    assert.equal(wrongShortGrp, undefined, '49f: 绝不可把「设备技能（海外）」误建为「设备技能」');
+    const overseasTagRow = db
+      .prepare(`SELECT group_id, category FROM engineer_tags WHERE name = '海外调试专线49'`)
+      .get() as { group_id: number; category: string } | undefined;
+    assert.equal(overseasTagRow?.group_id, createBracketGrp.data.id, '49f: 新标签应精确落入「设备技能（海外）」组');
+    assert.equal(overseasTagRow?.category, '设备技能（海外）');
+    const tagList49f = await req('/api/engineer-tags', {}, hrToken);
+    assert.equal(tagList49f.status, 200);
+    const matchedGrp49f = (tagList49f.data.groups || []).find((g: any) => g.name === '设备技能（海外）');
+    assert.ok(
+      matchedGrp49f && (matchedGrp49f.tags || []).some((t: any) => t.name === '海外调试专线49'),
+      '49f: 标签库按原组「设备技能（海外）」应包含新导入标签'
+    );
+
     console.log('✅ Test 49 (工号必填 + 默认待派 + 零默认标签组库 + 方案B动态标签分列导入) 验证通过');
 
     // 50. [v2.6.3] 系统内置「帮助与手册」中心（RBAC 权限隔离、全文搜索、Word/ZIP 导出与 manifest 一致性）

@@ -1,6 +1,6 @@
 {
   "version": "v2.6.3",
-  "syncedAt": "2026-12-22 10:05:52",
+  "syncedAt": "2026-12-22 10:26:45",
   "count": 13,
   "items": [
     {
@@ -115,10 +115,10 @@
       "id": "changelog",
       "mdFile": "CHANGELOG.md",
       "docxFile": "CHANGELOG.docx",
-      "mdSha256": "a4c0de1c20c8c0c25b794d597e020498c70cd20d5b14ba362902dd1a32c1ddf6",
-      "mdBytes": 9887,
-      "docxBytes": 42831,
-      "updatedAt": "2026-12-22 10:05"
+      "mdSha256": "487b3be2a0758597b7ed0a3e250e1444577a365b33b4c274625e6b058333ac44",
+      "mdBytes": 10366,
+      "docxBytes": 43108,
+      "updatedAt": "2026-12-22 10:23"
     }
   ]
 }
