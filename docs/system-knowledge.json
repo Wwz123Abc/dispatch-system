@@ -1,6 +1,6 @@
 {
   "version": "v2.6.3",
-  "generatedAt": "2026-12-22 02:41:23",
+  "generatedAt": "2026-12-22 03:30:29",
   "menus": [
     {
       "key": "dashboard",
@@ -2553,6 +2553,11 @@
     },
     {
       "module": "projectsAndDispatch",
+      "status": 403,
+      "message": "权限不足：该工程师本周存在跨 PM 派工冲突（涉及项目「<...>」），超容量「确认放行」须由资源调度岗或系统管理员仲裁"
+    },
+    {
+      "module": "projectsAndDispatch",
       "status": 400,
       "message": "减派工时必须为 >= 1 的整数小时"
     },
@@ -2844,6 +2849,11 @@
     {
       "module": "timesheetsAndSettlement",
       "status": 400,
+      "message": "该工程师当月月度结算已确认归档，请先由管理员撤销月结确认后再更改历史报工状态"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
       "message": "该月份考勤快照已结算锁定，不可审批/更改历史报工状态"
     },
     {
@@ -2904,22 +2914,22 @@
     {
       "module": "timesheetsAndSettlement",
       "status": 400,
-      "message": "审批拦截：关联派工单当前状态为「<...>」，须经主管/调度岗确认生效后方可通过报工"
+      "message": "审批拦截：关联派工单当前状态为「<...>」，不可直接审批通过"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "审批拦截：该工程师当前不在所属项目组中，不可审批通过"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "审批拦截：跨业务 Core 借用已归还或未通过，不可审批通过"
     },
     {
       "module": "timesheetsAndSettlement",
       "status": 400,
       "message": "恢复通过拦截：当日累计工时（<...>h）超出 24 小时上限"
-    },
-    {
-      "module": "timesheetsAndSettlement",
-      "status": 400,
-      "message": "重新审核拦截：该工程师当前不在所属项目组中，不可恢复通过"
-    },
-    {
-      "module": "timesheetsAndSettlement",
-      "status": 400,
-      "message": "重新审核拦截：跨业务 Core 借用已归还或未通过，不可恢复通过"
     },
     {
       "module": "timesheetsAndSettlement",

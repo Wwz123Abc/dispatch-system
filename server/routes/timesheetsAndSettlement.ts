@@ -141,18 +141,18 @@ timesheetsAndSettlementRouter.get('/timesheets/reportable-dispatches', requireAu
                     COALESCE((SELECT SUM(t.hours) FROM timesheets t WHERE t.dispatch_id = d.id AND t.work_category = '项目有效工时' AND t.status != '驳回'), 0) as cumulative_reported_hours
              FROM dispatches d
              JOIN projects p ON p.id = d.project_id
-             WHERE d.engineer_id = ? AND d.dispatch_status != '已撤销' AND p.status NOT IN ('暂停', '已终止', '归档') AND p.pm_user_id = ?
-             ORDER BY CASE WHEN UPPER(TRIM(d.week_code)) = ? THEN 0 ELSE 1 END, d.due_date ASC`
+             WHERE d.engineer_id = ? AND d.dispatch_status != '已撤销' AND UPPER(TRIM(d.week_code)) = ? AND p.status NOT IN ('暂停', '已终止', '归档') AND p.pm_user_id = ?
+             ORDER BY d.due_date ASC, d.id ASC`
           )
-          .all(targetEngId, user.userId, weekCode)
+          .all(targetEngId, weekCode, user.userId)
       : db
           .prepare(
             `SELECT d.*, p.name as project_name, p.project_code, p.is_presales,
                     COALESCE((SELECT SUM(t.hours) FROM timesheets t WHERE t.dispatch_id = d.id AND t.work_category = '项目有效工时' AND t.status != '驳回'), 0) as cumulative_reported_hours
              FROM dispatches d
              JOIN projects p ON p.id = d.project_id
-             WHERE d.engineer_id = ? AND d.dispatch_status != '已撤销' AND p.status NOT IN ('暂停', '已终止', '归档')
-             ORDER BY CASE WHEN UPPER(TRIM(d.week_code)) = ? THEN 0 ELSE 1 END, d.due_date ASC`
+             WHERE d.engineer_id = ? AND d.dispatch_status != '已撤销' AND UPPER(TRIM(d.week_code)) = ? AND p.status NOT IN ('暂停', '已终止', '归档')
+             ORDER BY d.due_date ASC, d.id ASC`
           )
           .all(targetEngId, weekCode)
   ) as Record<string, any>[];
@@ -459,7 +459,10 @@ function validateAndInsertTimesheet(params: {
     status = '通过';
     approverName = params.submittedByName;
     approvedAt = now;
-    approvalTriggerReason = '批量代报免审直通';
+    approvalTriggerReason =
+      triggerReasons.length > 0
+        ? `批量代报免审直通（含：${triggerReasons.join('；')}）`
+        : '批量代报免审直通';
   } else if (triggerReasons.length > 0) {
     status = '待审';
     approverName = '';
@@ -843,9 +846,18 @@ timesheetsAndSettlementRouter.patch(
       }
     }
 
-    db.prepare(`UPDATE timesheets SET hours = ?, work_content = ? WHERE id = ?`).run(
+    const existingReason = String(existing.approval_trigger_reason || '').replace(/（已更正为\s*\d+(?:\.\d+)?h）/g, '').trim();
+    const nextReason =
+      nextHours !== Number(existing.hours)
+        ? existingReason
+          ? `${existingReason}（已更正为 ${nextHours}h）`
+          : `已更正为 ${nextHours}h`
+        : existing.approval_trigger_reason;
+
+    db.prepare(`UPDATE timesheets SET hours = ?, work_content = ?, approval_trigger_reason = ? WHERE id = ?`).run(
       nextHours,
       workContent ?? existing.work_content,
+      nextReason,
       id
     );
     syncAutoSettledDispatchHours(existing.dispatch_id);
@@ -892,6 +904,20 @@ timesheetsAndSettlementRouter.post(
     }
 
     const user = req.user!;
+    const workMonth = normalizeIsoDate(existing.work_date).slice(0, 7);
+    if (/^\d{4}-\d{2}$/.test(workMonth)) {
+      const confirmedStl = db
+        .prepare(
+          `SELECT id FROM monthly_settlements WHERE engineer_id = ? AND month_code = ? AND is_confirmed = 1`
+        )
+        .get(existing.engineer_id, workMonth);
+      if (confirmedStl) {
+        res.status(400).json({
+          error: '该工程师当月月度结算已确认归档，请先由管理员撤销月结确认后再更改历史报工状态',
+        });
+        return;
+      }
+    }
     if (user.role !== 'admin' && isMonthSettledLocked(existing.engineer_id, existing.work_date)) {
       res.status(400).json({ error: '该月份考勤快照已结算锁定，不可审批/更改历史报工状态' });
       return;
@@ -983,12 +1009,35 @@ timesheetsAndSettlementRouter.post(
         }
         if (
           existing.status === '待审' &&
-          ['已撤销', '待确认', '超派工待协调'].includes(disp.dispatch_status)
+          ['已撤销', '待确认', '超派工待协调', '已完成'].includes(disp.dispatch_status)
         ) {
           res.status(400).json({
-            error: `审批拦截：关联派工单当前状态为「${disp.dispatch_status}」，须经主管/调度岗确认生效后方可通过报工`,
+            error: `审批拦截：关联派工单当前状态为「${disp.dispatch_status}」，不可直接审批通过`,
           });
           return;
+        }
+        const inTeamCheck = db
+          .prepare(
+            `SELECT id FROM project_members WHERE project_id = ? AND engineer_id = ? AND member_status = '在组'`
+          )
+          .get(disp.project_id, existing.engineer_id);
+        if (!inTeamCheck) {
+          res.status(400).json({ error: '审批拦截：该工程师当前不在所属项目组中，不可审批通过' });
+          return;
+        }
+        const engRow = db.prepare(`SELECT * FROM engineers WHERE id = ?`).get(existing.engineer_id) as Record<string, any> | undefined;
+        const projRow = db.prepare(`SELECT * FROM projects WHERE id = ?`).get(disp.project_id) as Record<string, any> | undefined;
+        if (
+          engRow?.resource_type === 'CORE' &&
+          (engRow.home_business || '').trim() !== (projRow?.customer_business || '').trim()
+        ) {
+          const brwOk = db
+            .prepare(`SELECT id FROM borrow_requests WHERE engineer_id = ? AND to_project_id = ? AND status = '通过' LIMIT 1`)
+            .get(existing.engineer_id, disp.project_id);
+          if (!brwOk) {
+            res.status(400).json({ error: '审批拦截：跨业务 Core 借用已归还或未通过，不可审批通过' });
+            return;
+          }
         }
       }
       if (existing.status === '驳回') {
@@ -1008,29 +1057,6 @@ timesheetsAndSettlementRouter.post(
             .prepare(`SELECT * FROM dispatches WHERE id = ?`)
             .get(existing.dispatch_id) as Record<string, any>;
           const normDispWeek = normalizeWeekCode(disp.week_code);
-          const inTeam = db
-            .prepare(
-              `SELECT id FROM project_members WHERE project_id = ? AND engineer_id = ? AND member_status = '在组'`
-            )
-            .get(disp.project_id, existing.engineer_id);
-          if (!inTeam) {
-            res.status(400).json({ error: '重新审核拦截：该工程师当前不在所属项目组中，不可恢复通过' });
-            return;
-          }
-          const eng = db.prepare(`SELECT * FROM engineers WHERE id = ?`).get(existing.engineer_id) as Record<string, any> | undefined;
-          const proj = db.prepare(`SELECT * FROM projects WHERE id = ?`).get(disp.project_id) as Record<string, any> | undefined;
-          if (
-            eng?.resource_type === 'CORE' &&
-            (eng.home_business || '').trim() !== (proj?.customer_business || '').trim()
-          ) {
-            const brwOk = db
-              .prepare(`SELECT id FROM borrow_requests WHERE engineer_id = ? AND to_project_id = ? AND status = '通过' LIMIT 1`)
-              .get(existing.engineer_id, disp.project_id);
-            if (!brwOk) {
-              res.status(400).json({ error: '重新审核拦截：跨业务 Core 借用已归还或未通过，不可恢复通过' });
-              return;
-            }
-          }
           const cumAgg = db
             .prepare(
               `SELECT COALESCE(SUM(hours), 0) as cum FROM timesheets WHERE dispatch_id = ? AND work_category = '项目有效工时' AND status != '驳回' AND id != ?`

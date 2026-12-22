@@ -127,11 +127,15 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
     }
   }, [selectedEngId, isDispatcherProxyOther, isPmProxyOther]);
 
+  const [ledgerOverflowHint, setLedgerOverflowHint] = useState(false);
+
   const load = async () => {
-    const tsQuery = ledgerMonth ? `/api/timesheets?monthCode=${ledgerMonth}&limit=500` : '/api/timesheets?limit=500';
+    const tsQuery = ledgerMonth ? `/api/timesheets?monthCode=${ledgerMonth}&limit=2000` : '/api/timesheets?limit=2000';
     if (isReadOnlyHr) {
       const tsRes = await apiFetch(tsQuery);
-      setTimesheets(tsRes.timesheets || []);
+      const list = tsRes.timesheets || [];
+      setLedgerOverflowHint(list.length >= 2000);
+      setTimesheets(list);
       return;
     }
     const [tsRes, pendingRes, repRes] = await Promise.all([
@@ -146,6 +150,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
       ),
     ]);
     const monthList: any[] = tsRes.timesheets || [];
+    setLedgerOverflowHint(monthList.length >= 2000);
     const pendingList: any[] = pendingRes.timesheets || [];
     if (pendingList.length > 0) {
       const seen = new Set(monthList.map((r) => Number(r.id)));
@@ -163,15 +168,27 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
     setActiveProjects(repRes.activeProjects || []);
     setQuota(repRes.quota || null);
     setForm((prev) => {
-      if (repList.some((d: any) => String(d.id) === String(prev.dispatchId))) {
+      const prevMatched = repList.find(
+        (d: any) =>
+          String(d.id) === String(prev.dispatchId) &&
+          String(d.week_code || '').toUpperCase() === weekCode.toUpperCase() &&
+          d.dispatch_status === '已派工'
+      );
+      if (prevMatched) {
         return prev;
       }
       const firstAvail =
         repList.find(
-          (d: any) => d.dispatch_status === '已派工' && d.remaining_reportable_hours > 0
+          (d: any) =>
+            String(d.week_code || '').toUpperCase() === weekCode.toUpperCase() &&
+            d.dispatch_status === '已派工' &&
+            d.remaining_reportable_hours > 0
         ) ||
-        repList.find((d: any) => d.remaining_reportable_hours > 0) ||
-        repList[0];
+        repList.find(
+          (d: any) =>
+            String(d.week_code || '').toUpperCase() === weekCode.toUpperCase() &&
+            d.dispatch_status === '已派工'
+        );
       return { ...prev, dispatchId: firstAvail ? String(firstAvail.id) : '' };
     });
   };
@@ -206,14 +223,14 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
     }
   }, []);
 
-  const loadBatchDispatches = async (pid: string) => {
+  const loadBatchDispatches = async (pid: string, targetWeek = weekCode) => {
     setBatchProjectId(pid);
     if (!pid) {
       setBatchRows([]);
       return;
     }
     try {
-      const res = await apiFetch(`/api/dispatches?projectId=${pid}&weekCode=${weekCode}`);
+      const res = await apiFetch(`/api/dispatches?projectId=${pid}&weekCode=${targetWeek}`);
       const list = (res.dispatches || []).filter(
         (d: any) => d.dispatch_status === '已派工' && d.remaining_reportable_hours > 0
       );
@@ -251,7 +268,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
           items: selected.map((r) => ({
             engineerId: r.engineerId,
             dispatchId: r.dispatchId,
-            weekCode,
+            weekCode: dateStrToWeekCode(batchWorkDate) || weekCode,
             workDate: batchWorkDate,
             workCategory: '项目有效工时',
             hours: r.hours,
@@ -400,20 +417,23 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
     Number(form.hours || 0) > 24 + 1e-6 ||
     dayExistingHours + Number(form.hours || 0) > 24 + 1e-6;
 
-  const handleReview = async (id: number, decision: '通过' | '驳回') => {
+  const handleReview = async (id: number, decision: '通过' | '驳回', currentStatus?: string) => {
     if (decision === '驳回') {
+      const isReturnApproved = currentStatus === '通过';
       setDialogConfig({
-        title: '驳回报工单',
-        description: '驳回后工程师可修改或撤回重报，驳回原因将同步写入审计日志。',
-        confirmText: '确认驳回',
+        title: isReturnApproved ? '退回已通过报工单（重报）' : '驳回报工单',
+        description: isReturnApproved
+          ? '将已通过的报工单退回为「驳回」，退回后工程师可撤回重报，或由 PM 更正工时后重新批准。'
+          : '驳回后工程师可修改或撤回重报，驳回原因将同步写入审计日志。',
+        confirmText: isReturnApproved ? '确认退回' : '确认驳回',
         tone: 'rose',
         fields: [
           {
             key: 'rejectReason',
-            label: '驳回原因',
+            label: isReturnApproved ? '退回原因' : '驳回原因',
             type: 'textarea',
             required: true,
-            defaultValue: '工时与工作内容不匹配',
+            defaultValue: isReturnApproved ? '填报有误，退回重报' : '工时与工作内容不匹配',
           },
         ],
         onConfirm: async (vals) => {
@@ -776,43 +796,57 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
               />
             </div>
 
-            <div
-              className={`px-3 py-2 rounded-lg border text-[11px] leading-relaxed ${
-                exceeds24hCap
-                  ? 'bg-rose-50 border-rose-200 text-rose-700'
-                  : previewTriggers.length === 0
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                  : 'bg-amber-50 border-amber-200 text-amber-800'
-              }`}
-            >
-              {exceeds24hCap ? (
-                <span>
-                  ⛔ <strong>超出单日 24 小时硬上限</strong>：单笔或单日累计不可超过 24 小时
-                </span>
-              ) : previewTriggers.length === 0 ? (
-                <span>
-                  ✅ <strong>合理工时内</strong>：提交后将直接自动通过（免审批）
-                </span>
-              ) : (
-                <span>
-                  ⏳{' '}
-                  <strong>
-                    {form.workCategory === '项目有效工时'
-                      ? '多报 / 加班申请'
-                      : '非项目超额 / 加班申请'}
-                  </strong>
-                  ：将整笔进入待审转
-                  {form.workCategory === '项目有效工时'
-                    ? '项目 PM 审批'
-                    : '资源调度岗 / 管理员审批'}
-                  （触发：{previewTriggers.join('、')}）
-                </span>
-              )}
-            </div>
+            {(() => {
+              const noDispatchInWeek =
+                form.workCategory === '项目有效工时' &&
+                (!selectedDispatch || selectedDispatch.dispatch_status !== '已派工');
+              return (
+                <div
+                  className={`px-3 py-2 rounded-lg border text-[11px] leading-relaxed ${
+                    exceeds24hCap || noDispatchInWeek
+                      ? 'bg-rose-50 border-rose-200 text-rose-700'
+                      : previewTriggers.length === 0
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                      : 'bg-amber-50 border-amber-200 text-amber-800'
+                  }`}
+                >
+                  {exceeds24hCap ? (
+                    <span>
+                      ⛔ <strong>超出单日 24 小时硬上限</strong>：单笔或单日累计不可超过 24 小时
+                    </span>
+                  ) : noDispatchInWeek ? (
+                    <span>
+                      ⚠️ <strong>当前周次（{weekCode}）暂无可报派工单</strong>
+                      {selectedDispatch?.dispatch_status === '超派工待协调'
+                        ? '（所选派工单处于「超派工待协调」，须先由调度/主管放行）'
+                        : '（请切换至有派工单的周次，或改选非项目工时）'}
+                    </span>
+                  ) : previewTriggers.length === 0 ? (
+                    <span>
+                      ✅ <strong>合理工时内</strong>：提交后将直接自动通过（免审批）
+                    </span>
+                  ) : (
+                    <span>
+                      ⏳{' '}
+                      <strong>
+                        {form.workCategory === '项目有效工时'
+                          ? '多报 / 加班申请'
+                          : '非项目超额 / 加班申请'}
+                      </strong>
+                      ：将整笔进入待审转
+                      {form.workCategory === '项目有效工时'
+                        ? '项目 PM 审批'
+                        : '资源调度岗 / 管理员审批'}
+                      （触发：{previewTriggers.join('、')}）
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
 
             <button
               type="submit"
-              disabled={submitting || exceeds24hCap}
+              disabled={submitting || exceeds24hCap || (form.workCategory === '项目有效工时' && (!selectedDispatch || selectedDispatch.dispatch_status !== '已派工'))}
               className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-medium rounded-lg cursor-pointer"
             >
               {submitting
@@ -1076,6 +1110,11 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
             ))}
           </div>
         </div>
+        {ledgerOverflowHint && (
+          <div className="px-5 py-2 bg-amber-50 border-b border-amber-100 text-[11px] text-amber-800">
+            ⚠️ 当前筛选结果已达 2000 条展示上限，建议按月份、项目或关键字进一步缩小筛选范围。
+          </div>
+        )}
         {/* 移动端工时报工卡片列表 */}
         <div className="md:hidden divide-y divide-slate-100">
           {pagedTs.map((t) => {
@@ -1088,7 +1127,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
             const hasActions =
               (canReview &&
                 (((t.status === '待审' || t.status === '驳回') && canApproveRow) ||
-                  (t.status === '待审' && canApproveRow))) ||
+                  ((t.status === '待审' || t.status === '通过') && canApproveRow))) ||
               canWithdrawRow;
             return (
               <div
@@ -1189,13 +1228,13 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                         <CheckCircle2 className="w-3.5 h-3.5" /> {reviewingId === t.id ? '处理中' : '通过'}
                       </button>
                     )}
-                    {canReview && t.status === '待审' && canApproveRow && (
+                    {canReview && (t.status === '待审' || t.status === '通过') && canApproveRow && (
                       <button
                         type="button"
-                        onClick={() => handleReview(t.id, '驳回')}
+                        onClick={() => handleReview(t.id, '驳回', t.status)}
                         className="inline-flex items-center gap-1 px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-medium cursor-pointer"
                       >
-                        <XCircle className="w-3.5 h-3.5" /> 驳回
+                        <XCircle className="w-3.5 h-3.5" /> {t.status === '通过' ? '退回重报' : '驳回'}
                       </button>
                     )}
                     {canWithdrawRow && (
@@ -1330,12 +1369,13 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                             <CheckCircle2 className="w-3 h-3" /> {reviewingId === t.id ? '处理中' : '通过'}
                           </button>
                         )}
-                        {t.status === '待审' && canApproveRow && (
+                        {(t.status === '待审' || t.status === '通过') && canApproveRow && (
                           <button
-                            onClick={() => handleReview(t.id, '驳回')}
+                            onClick={() => handleReview(t.id, '驳回', t.status)}
                             className="inline-flex items-center gap-0.5 px-2 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded cursor-pointer"
+                            title={t.status === '通过' ? '退回已通过报工单以便重报或改工时' : '驳回报工单'}
                           >
-                            <XCircle className="w-3 h-3" /> 驳回
+                            <XCircle className="w-3 h-3" /> {t.status === '通过' ? '退回重报' : '驳回'}
                           </button>
                         )}
                       </>
@@ -1428,7 +1468,17 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                   <input
                     type="date"
                     value={batchWorkDate}
-                    onChange={(e) => setBatchWorkDate(e.target.value)}
+                    onChange={(e) => {
+                      const nextDate = e.target.value;
+                      setBatchWorkDate(nextDate);
+                      const nextWk = dateStrToWeekCode(nextDate);
+                      if (nextWk && nextWk !== weekCode) {
+                        setWeekCode(nextWk);
+                        if (batchProjectId) {
+                          loadBatchDispatches(batchProjectId, nextWk);
+                        }
+                      }
+                    }}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg"
                   />
                 </div>
@@ -1472,19 +1522,26 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                           </td>
                           <td className="px-3 py-2 tabular-nums">{row.remainingHours}h</td>
                           <td className="px-3 py-2">
-                            <input
-                              type="number"
-                              step="1"
-                              min="1"
-                              max="24"
-                              value={row.hours}
-                              onChange={(e) => {
-                                const next = [...batchRows];
-                                next[idx] = { ...row, hours: Number(e.target.value) };
-                                setBatchRows(next);
-                              }}
-                              className="w-20 px-2 py-1 border border-slate-300 rounded"
-                            />
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="number"
+                                step="1"
+                                min="1"
+                                max="24"
+                                value={row.hours}
+                                onChange={(e) => {
+                                  const next = [...batchRows];
+                                  next[idx] = { ...row, hours: Number(e.target.value) };
+                                  setBatchRows(next);
+                                }}
+                                className="w-20 px-2 py-1 border border-slate-300 rounded"
+                              />
+                              {row.hours > row.remainingHours && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 whitespace-nowrap">
+                                  超余量 +{Math.round((row.hours - row.remainingHours) * 10) / 10}h
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="px-3 py-2">
                             <input

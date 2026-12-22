@@ -3569,6 +3569,18 @@ projectsAndDispatchRouter.patch(
       );
 
       if (existing.member_status === '在组' && nextStatus === '已退出') {
+        const nowStr = getLocalDateTimeStr();
+        db.prepare(
+          `UPDATE timesheets
+           SET status = '驳回', approver_name = ?, approved_at = ?, reject_reason = ?
+           WHERE project_id = ? AND engineer_id = ? AND status = '待审'`
+        ).run(
+          req.user!.displayName,
+          nowStr,
+          `成员退组自动驳回待审报工：${String(changeReason).trim()}`,
+          projectId,
+          existing.engineer_id
+        );
         const openDisps = db
           .prepare(
             `SELECT * FROM dispatches
@@ -3578,7 +3590,7 @@ projectsAndDispatchRouter.patch(
         for (const disp of openDisps) {
           const repAgg = db
             .prepare(
-              `SELECT COALESCE(SUM(hours), 0) as cum FROM timesheets WHERE dispatch_id = ? AND work_category = '项目有效工时' AND status != '驳回'`
+              `SELECT COALESCE(SUM(hours), 0) as cum FROM timesheets WHERE dispatch_id = ? AND work_category = '项目有效工时' AND status = '通过'`
             )
             .get(disp.id) as { cum: number };
           const cumReported = Number((repAgg?.cum || 0).toFixed(2));
@@ -4444,6 +4456,17 @@ projectsAndDispatchRouter.post(
       );
 
       if (decision === '已归还') {
+        db.prepare(
+          `UPDATE timesheets
+           SET status = '驳回', approver_name = ?, approved_at = ?, reject_reason = ?
+           WHERE project_id = ? AND engineer_id = ? AND status = '待审'`
+        ).run(
+          req.user!.displayName,
+          now,
+          `Core 借用 ${brw.approval_code} 已归还自动驳回待审报工`,
+          brw.to_project_id,
+          brw.engineer_id
+        );
         const openDisps = db
           .prepare(
             `SELECT * FROM dispatches
@@ -4454,7 +4477,7 @@ projectsAndDispatchRouter.post(
         for (const disp of openDisps) {
           const repAgg = db
             .prepare(
-              `SELECT COALESCE(SUM(hours), 0) as cum FROM timesheets WHERE dispatch_id = ? AND work_category = '项目有效工时' AND status != '驳回'`
+              `SELECT COALESCE(SUM(hours), 0) as cum FROM timesheets WHERE dispatch_id = ? AND work_category = '项目有效工时' AND status = '通过'`
             )
             .get(disp.id) as { cum: number };
           const cumReported = Number((repAgg?.cum || 0).toFixed(2));
@@ -5150,7 +5173,7 @@ function isWeekendOvertimeApprovedForProject(
     Number(qRow.sun_overtime_hours || 0) > 0 &&
     qRow.sun_overtime_status === '已批准' &&
     (!qRow.sun_project_id || !projectId || Number(qRow.sun_project_id) === Number(projectId));
-  return Boolean(satOk || sunOk);
+  return Boolean((!hasSat || satOk) && (!hasSun || sunOk) && (hasSat || hasSun));
 }
 
 function recomputeEngineerWeekDispatchOvertime(engineerId: number, weekCode: string): void {
@@ -5238,12 +5261,19 @@ function resolveDispatchDatesAndOvertime(
   const finalStart = dates[0] || startRaw || dueRaw;
   const finalDue = dates[dates.length - 1] || dueRaw || startRaw;
 
+  let hasWorkday = false;
   let hasSat = input.dateType === '周六加班' || input.dateType === '周末双休加班';
   let hasSun = input.dateType === '周日加班' || input.dateType === '周末双休加班';
   for (const d of dates) {
     const dow = new Date(`${d}T00:00:00Z`).getUTCDay();
+    if (dow >= 1 && dow <= 5) hasWorkday = true;
     if (dow === 6) hasSat = true;
     if (dow === 0) hasSun = true;
+  }
+  if (hasWorkday && (hasSat || hasSun)) {
+    throw new Error(
+      '工作日派工与周末加班派工不可混在同一张派工单中（避免工作日工时被放大 1.5 倍成本），请拆分为两行分别下发'
+    );
   }
 
   const effDateType =
@@ -5626,16 +5656,18 @@ projectsAndDispatchRouter.patch(
       res.status(400).json({ error: `所属项目「${dispProj.name}」当前状态为「${dispProj.status}」，不可修订派工` });
       return;
     }
-    const { dispatchHours, dueDate, stageName, revisionReason, dispatchStatus } =
+    const { dispatchHours, dueDate, dispatchDates, stageName, revisionReason, dispatchStatus } =
       req.body || {};
+    const cleanDueDate = dueDate !== undefined ? normalizeIsoDate(dueDate) : undefined;
     if (dispProj && dispProj.status === '暂停') {
       const isCancelOnly = dispatchStatus === '已撤销';
       const isPureReduce =
         dispatchHours !== undefined &&
         Number(dispatchHours) < Number(existing.dispatch_hours || 0) &&
         (dispatchStatus === undefined || dispatchStatus === existing.dispatch_status) &&
-        stageName === undefined &&
-        dueDate === undefined;
+        (stageName === undefined || String(stageName).trim() === String(existing.stage_name || '')) &&
+        (cleanDueDate === undefined || cleanDueDate === '' || cleanDueDate === String(existing.due_date || '')) &&
+        dispatchDates === undefined;
       if (!isCancelOnly && !isPureReduce) {
         res.status(400).json({
           error: `所属项目「${dispProj.name}」当前为「暂停」状态，仅允许减派工时或撤销派工以释放产能`,
@@ -5651,7 +5683,6 @@ projectsAndDispatchRouter.patch(
       res.status(400).json({ error: '修改派工单必须填写修订原因（留痕要求）' });
       return;
     }
-    const cleanDueDate = dueDate !== undefined ? normalizeIsoDate(dueDate) : undefined;
     if (cleanDueDate !== undefined && cleanDueDate !== '' && !isValidIsoDate(cleanDueDate)) {
       res.status(400).json({ error: `无效任务截止日期：${dueDate}` });
       return;
@@ -5705,25 +5736,85 @@ projectsAndDispatchRouter.patch(
     }
 
     const nextDispatchStatus = dispatchStatus ?? existing.dispatch_status;
+    const nextStageName = stageName !== undefined ? String(stageName).trim() : existing.stage_name;
     const hoursIncreased =
       dispatchHours !== undefined && Number(dispatchHours) > Number(existing.dispatch_hours || 0);
+
+    let nextDatesJson = existing.dispatch_dates;
+    let nextStart = existing.plan_start_date;
+    let nextDue = cleanDueDate ?? existing.due_date;
+    let nextDateType = existing.date_type;
+    let nextOtApproved = existing.overtime_approved;
+    let nextOtMultiplier = existing.overtime_multiplier;
+
+    const dueChanged = Boolean(cleanDueDate && cleanDueDate !== String(existing.due_date || ''));
+    if (Array.isArray(dispatchDates) || dueChanged) {
+      let baseDates: string[] = [];
+      if (Array.isArray(dispatchDates)) {
+        baseDates = dispatchDates.map((d: any) => String(d || '').trim().slice(0, 10)).filter(Boolean);
+      } else {
+        try {
+          const parsed = JSON.parse(String(existing.dispatch_dates || '[]'));
+          if (Array.isArray(parsed)) baseDates = parsed.map((d: any) => String(d || '').trim().slice(0, 10)).filter(Boolean);
+        } catch {
+          baseDates = [];
+        }
+        if (cleanDueDate) {
+          baseDates = baseDates.filter((d) => d <= cleanDueDate);
+          if (baseDates.length === 0) baseDates = [cleanDueDate];
+        }
+      }
+      try {
+        const resolved = resolveDispatchDatesAndOvertime(
+          {
+            dispatchDates: baseDates,
+            planStartDate: existing.plan_start_date,
+            dueDate: nextDue,
+          },
+          existing.engineer_id,
+          existing.week_code,
+          existing.project_id
+        );
+        nextDatesJson = JSON.stringify(resolved.dates);
+        nextStart = resolved.finalStart || existing.plan_start_date;
+        nextDue = cleanDueDate || resolved.finalDue || existing.due_date;
+        nextDateType = resolved.effDateType;
+        nextOtApproved = resolved.otApproved;
+        nextOtMultiplier = resolved.otMultiplier;
+      } catch (revErr: any) {
+        res.status(400).json({ error: revErr?.message || '修订派工日期无效' });
+        return;
+      }
+    }
+
     db.prepare(
       `UPDATE dispatches
-       SET dispatch_hours = ?, due_date = ?, stage_name = ?, dispatch_status = ?,
+       SET dispatch_hours = ?, plan_start_date = ?, due_date = ?, dispatch_dates = ?,
+           date_type = ?, overtime_approved = ?, overtime_multiplier = ?,
+           stage_name = ?, dispatch_status = ?,
            coord_status = CASE WHEN ? = 1 THEN '无需协调' ELSE coord_status END,
            is_auto_settled = CASE WHEN ? = '已完成' THEN 0 ELSE is_auto_settled END,
            revision_flag = '异常修订', revision_reason = ?
        WHERE id = ?`
     ).run(
       dispatchHours !== undefined ? Number(dispatchHours) : existing.dispatch_hours,
-      cleanDueDate ?? existing.due_date,
-      stageName !== undefined ? String(stageName).trim() : existing.stage_name,
+      nextStart,
+      nextDue,
+      nextDatesJson,
+      nextDateType,
+      nextOtApproved,
+      nextOtMultiplier,
+      nextStageName,
       nextDispatchStatus,
       hoursIncreased ? 1 : 0,
       nextDispatchStatus,
       String(revisionReason).trim(),
       id
     );
+
+    if (stageName !== undefined && nextStageName !== existing.stage_name) {
+      db.prepare(`UPDATE timesheets SET stage_name = ? WHERE dispatch_id = ?`).run(nextStageName, id);
+    }
 
     const quotaAfter = syncEngineerWeekOverDispatchStatus(
       existing.engineer_id,
@@ -5783,6 +5874,27 @@ projectsAndDispatchRouter.post(
     const cumReportedAll = Number((repAggAll?.cum || 0).toFixed(2));
 
     if (coordAction === '确认放行') {
+      if (req.user!.role === 'pm') {
+        const crossPmConflict = db
+          .prepare(
+            `SELECT p.name, p.pm_user_id
+             FROM dispatches d
+             JOIN projects p ON p.id = d.project_id
+             WHERE d.engineer_id = ? AND UPPER(TRIM(d.week_code)) = ?
+               AND d.dispatch_status NOT IN ('已撤销', '已顺延')
+               AND COALESCE(p.pm_user_id, 0) != ?
+             LIMIT 1`
+          )
+          .get(existing.engineer_id, normalizeWeekCode(existing.week_code), req.user!.userId) as
+          | { name: string; pm_user_id: number }
+          | undefined;
+        if (crossPmConflict) {
+          res.status(403).json({
+            error: `权限不足：该工程师本周存在跨 PM 派工冲突（涉及项目「${crossPmConflict.name}」），超容量「确认放行」须由资源调度岗或系统管理员仲裁`,
+          });
+          return;
+        }
+      }
       // F15: 标记为 '已确认放行'，后续重新保存周额度时不覆盖为待协调
       db.prepare(
         `UPDATE dispatches SET dispatch_status = '已派工', coord_status = '已确认放行', coord_note = ? WHERE id = ?`
@@ -5974,7 +6086,7 @@ projectsAndDispatchRouter.post(
           cleanWeek,
           cleanWeek,
           nextRange.start,
-          nextRange.end,
+          nextWeekdays[4],
           JSON.stringify(nextWeekdays),
           coordNote || `顺延至 ${cleanWeek}`,
           id
@@ -5993,7 +6105,7 @@ projectsAndDispatchRouter.post(
         return;
       }
       db.prepare(
-        `UPDATE dispatches SET dispatch_status = '已撤销', coord_status = '已减派', coord_note = ? WHERE id = ?`
+        `UPDATE dispatches SET dispatch_status = '已撤销', coord_status = '已撤销', coord_note = ? WHERE id = ?`
       ).run(coordNote || '撤销派工', id);
       syncEngineerWeekOverDispatchStatus(existing.engineer_id, existing.week_code);
     } else {

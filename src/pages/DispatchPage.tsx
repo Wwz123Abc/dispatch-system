@@ -317,7 +317,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
 
   const openCoordModal = async (d: any) => {
     setCoordTarget(d);
-    setCoordAction(d.dispatch_status === '超派工待协调' ? '确认放行' : '已减派');
+    setCoordAction(d.dispatch_status === '超派工待协调' && user.role !== 'pm' ? '确认放行' : '已减派');
     setCoordHours(d.dispatch_hours);
     setCoordNote('');
     setCoordNewEngId('');
@@ -1388,11 +1388,30 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                               const lvl = (m?.engineer_exp_level || r.expLevel || '工程师') as ExpLevel;
                               const util = levelUtilMap[lvl] ?? DEFAULT_LEVEL_CONFIG[lvl]?.targetUtilization ?? 0.8;
                               const stdRate = calcStandardRate(rawRate, util);
-                              const hasWk = (r.dispatchDates || []).some((dt: string) => {
+                              const dates = r.dispatchDates || [];
+                              const hasSat = dates.some((dt: string) => new Date(`${dt}T00:00:00Z`).getUTCDay() === 6);
+                              const hasSun = dates.some((dt: string) => new Date(`${dt}T00:00:00Z`).getUTCDay() === 0);
+                              const hasWd = dates.some((dt: string) => {
                                 const dow = new Date(`${dt}T00:00:00Z`).getUTCDay();
-                                return dow === 0 || dow === 6;
+                                return dow >= 1 && dow <= 5;
                               });
-                              return sum + Math.round(Number(r.dispatchHours || 0) * stdRate * (hasWk ? 1.5 : 1.0));
+                              const q = quotas.find((x: any) => String(x.engineerId) === r.engineerId);
+                              const pid = Number(batchHeader.projectId || 0);
+                              const satOk =
+                                hasSat &&
+                                q?.satOvertimeStatus === '已批准' &&
+                                Number(q?.satOvertimeHours || 0) > 0 &&
+                                (!q?.satProjectId || !pid || Number(q.satProjectId) === pid);
+                              const sunOk =
+                                hasSun &&
+                                q?.sunOvertimeStatus === '已批准' &&
+                                Number(q?.sunOvertimeHours || 0) > 0 &&
+                                (!q?.sunProjectId || !pid || Number(q.sunProjectId) === pid);
+                              const mult =
+                                !hasWd && (hasSat || hasSun) && (!hasSat || satOk) && (!hasSun || sunOk)
+                                  ? 1.5
+                                  : 1.0;
+                              return sum + Math.round(Number(r.dispatchHours || 0) * stdRate * mult);
                             }, 0);
                             const planH = Number(st.planned_hours || 0);
                             const existH = Number(st.dispatched_hours || 0);
@@ -1609,7 +1628,12 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                                 })}
                                 {hasWeekend && (
                                   <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-medium">
-                                    含周末
+                                    {row.dispatchDates.some((dt) => {
+                                      const dow = new Date(`${dt}T00:00:00Z`).getUTCDay();
+                                      return dow >= 1 && dow <= 5;
+                                    })
+                                      ? '⚠️ 周末请单独加一行下发'
+                                      : '含周末'}
                                   </span>
                                 )}
                               </div>
@@ -1729,7 +1753,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                   onChange={(e) => setCoordAction(e.target.value)}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg"
                 >
-                  <option value="确认放行">确认放行（允许超容量执行）</option>
+                  <option value="确认放行">确认放行（{user.role === 'pm' ? '仅限同 PM 内部冲突，跨 PM 需调度仲裁' : '允许超容量执行'}）</option>
                   <option value="已减派">减派工时</option>
                   <option value="已改派">改派给同项目组其他人</option>
                   <option value="已顺延">顺延至后续周次</option>

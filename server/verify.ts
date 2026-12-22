@@ -1012,7 +1012,31 @@ async function run() {
     const afterRollbackCnt = (await req('/api/dispatches?weekCode=2026-W50', {}, pmToken)).data.dispatches.length;
     assert.equal(afterRollbackCnt, beforeBatchCnt, '批量派工单行失败必须整批回滚');
 
-    // 合法多人多行批量派工（含周六日期自由选择）
+    // 工作日与周末混选必须拦截，防止工作日工时被放大 1.5 倍
+    const mixedDateBad = await req(
+      '/api/dispatches/batch',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          weekCode: '2026-W50',
+          projectId: cpId,
+          dispatchType: '周计划',
+          items: [
+            {
+              engineerId: 6,
+              stageName: 'FAT终验测试',
+              dispatchHours: 6,
+              dispatchDates: ['2026-12-09', '2026-12-12'],
+              notes: '工作日与周六混选应拦截',
+            },
+          ],
+        }),
+      },
+      pmToken
+    );
+    assert.equal(mixedDateBad.status, 400, '工作日与周末加班派工不可混在同一张派工单中');
+
+    // 合法多人多行批量派工（纯周六日期自由选择）
     const batchOk = await req(
       '/api/dispatches/batch',
       {
@@ -1033,7 +1057,7 @@ async function run() {
               engineerId: 6,
               stageName: 'FAT终验测试',
               dispatchHours: 6,
-              dispatchDates: ['2026-12-09', '2026-12-12'], // 12-12 为周六
+              dispatchDates: ['2026-12-12'], // 12-12 为周六
               notes: '含周六自由派工',
             },
           ],
@@ -1047,7 +1071,7 @@ async function run() {
     const cpDisps = (await req(`/api/dispatches?projectId=${cpId}`, {}, pmToken)).data.dispatches;
     const eng6Disp = cpDisps.find((d: any) => d.engineer_id === 6);
     assert.equal(eng6Disp.date_type, '周六加班', '自由选择含周六日期应自动识别为周六加班');
-    assert.deepEqual(eng6Disp.dispatch_dates, ['2026-12-09', '2026-12-12']);
+    assert.deepEqual(eng6Disp.dispatch_dates, ['2026-12-12']);
 
     console.log('11. 测试岗位模板库自由新建、复制、重命名、立项联动与整套删除...');
     const createTplSet = await req(
@@ -1864,16 +1888,19 @@ async function run() {
     );
     assert.equal(otherProjSatDisp.status, 201);
 
-    // 顺序 A: 先批周六通过，再驳回周日 -> 必须为 1.5x；且另一项目不受影响保持 1.0x
+    // 顺序 A: 周六批+周日驳回 -> 双休单须保持 1.0x；双休两天均批准 -> 才升为 1.5x；且另一项目不受影响保持 1.0x
     assert.equal((await req(`/api/weekly-quotas/${qId}/approve-overtime`, { method: 'POST', body: JSON.stringify({ dayType: 'sat', decision: '已批准' }) }, pmToken)).status, 200);
     assert.equal((await req(`/api/weekly-quotas/${qId}/approve-overtime`, { method: 'POST', body: JSON.stringify({ dayType: 'sun', decision: '驳回' }) }, pmToken)).status, 200);
+    const w48Partial = (await req('/api/dispatches?weekCode=2026-W48', {}, pmToken)).data.dispatches;
+    assert.equal(w48Partial.find((d: any) => d.id === satSunDisp.data.id).overtime_multiplier, 1.0, '周六已批+周日驳回时双休派工不可放大为1.5x');
+    assert.equal((await req(`/api/weekly-quotas/${qId}/approve-overtime`, { method: 'POST', body: JSON.stringify({ dayType: 'sun', decision: '已批准' }) }, pmToken)).status, 200);
     const w48AfterA = (await req('/api/dispatches?weekCode=2026-W48', {}, pmToken)).data.dispatches;
-    assert.equal(w48AfterA.find((d: any) => d.id === satSunDisp.data.id).overtime_multiplier, 1.5, '周六已批准+周日驳回，双休派工仍应保持1.5x');
+    assert.equal(w48AfterA.find((d: any) => d.id === satSunDisp.data.id).overtime_multiplier, 1.5, '周六+周日均批准，双休派工应为1.5x');
     assert.equal(w48AfterA.find((d: any) => d.id === otherProjSatDisp.data.id).overtime_multiplier, 1.0, '加班审批不可跨项目误命中其他项目的周末派工');
 
-    // 顺序 B: 先驳回周日，再批周六通过 -> 结果必须同样为 1.5x
+    // 顺序 B: 先批周日再批周六 -> 结果必须同样为 1.5x
     assert.equal((await req(`/api/weekly-quotas/${qId}/approve-overtime`, { method: 'POST', body: JSON.stringify({ dayType: 'sat', decision: '驳回' }) }, pmToken)).status, 200);
-    assert.equal((await req(`/api/weekly-quotas/${qId}/approve-overtime`, { method: 'POST', body: JSON.stringify({ dayType: 'sun', decision: '驳回' }) }, pmToken)).status, 200);
+    assert.equal((await req(`/api/weekly-quotas/${qId}/approve-overtime`, { method: 'POST', body: JSON.stringify({ dayType: 'sun', decision: '已批准' }) }, pmToken)).status, 200);
     assert.equal((await req(`/api/weekly-quotas/${qId}/approve-overtime`, { method: 'POST', body: JSON.stringify({ dayType: 'sat', decision: '已批准' }) }, pmToken)).status, 200);
     const w48AfterB = (await req('/api/dispatches?weekCode=2026-W48', {}, pmToken)).data.dispatches;
     assert.equal(w48AfterB.find((d: any) => d.id === satSunDisp.data.id).overtime_multiplier, 1.5, '审批顺序颠倒结果必须一致');
@@ -2877,14 +2904,17 @@ async function run() {
       ).status,
       200
     );
+    const tsExitPendAfterExit = db.prepare(`SELECT status FROM timesheets WHERE id = ?`).get(tsExitPend.data.id) as { status: string };
+    assert.equal(tsExitPendAfterExit.status, '驳回', '成员退组时待审报工必须自动驳回');
     assert.equal(
-      (await req(`/api/timesheets/${tsExitPend.data.id}/review`, { method: 'POST', body: JSON.stringify({ decision: '驳回', rejectReason: '退组后驳回待审' }) }, pmToken)).status,
-      200
+      (await req(`/api/timesheets/${tsExitPend.data.id}/review`, { method: 'POST', body: JSON.stringify({ decision: '通过' }) }, pmToken)).status,
+      400,
+      '退组后不可再将该已退回待审报工批通过'
     );
     const d18ExitAfterRej = (await req(`/api/dispatches?weekCode=2026-W40&projectId=${p18Id}`, {}, pmToken)).data.dispatches.find(
       (d: any) => d.id === d18Exit.data.id
     );
-    assert.equal(d18ExitAfterRej.dispatch_hours, 4, '退组收口后驳回6h待审必须缩减派工至4h释放周容量');
+    assert.equal(d18ExitAfterRej.dispatch_hours, 4, '退组收口必须仅按已通过 4h 缩减派工释放周容量');
 
     // 18d. #04 报工驳回后，若原派工已改派给他人，不可再恢复旧报工为通过
     assert.equal(
@@ -3209,20 +3239,12 @@ async function run() {
       ).status,
       200
     );
-    assert.equal(
-      (
-        await req(
-          `/api/timesheets/${ts19ManualPend.data.id}/review`,
-          { method: 'POST', body: JSON.stringify({ decision: '驳回', rejectReason: '驳回待审不影响手动完成单' }) },
-          pmToken
-        )
-      ).status,
-      200
-    );
+    const ts19AfterExit = db.prepare(`SELECT status FROM timesheets WHERE id = ?`).get(ts19ManualPend.data.id) as { status: string };
+    assert.equal(ts19AfterExit.status, '驳回', '退组时待审报工应自动驳回');
     const d19ManualAfterRej = (
       await req(`/api/dispatches?weekCode=2026-W33&projectId=${p19Id}`, {}, pmToken)
     ).data.dispatches.find((d: any) => d.id === d19ManualDone.data.id);
-    assert.equal(d19ManualAfterRej.dispatch_status, '已完成', '手动完成的派工不可因退组后驳回待审报工而变成已撤销');
+    assert.equal(d19ManualAfterRej.dispatch_status, '已完成', '手动完成的派工不可因退组后自动驳回待审报工而变成已撤销');
 
     // 19e. #05 审批含无效日期的历史待审报工（含关联派工单），通过必须返回 400（不可 500），驳回正常放行
     const badTsIns = db
@@ -3319,35 +3341,16 @@ async function run() {
       ).status,
       200
     );
-    const qW34Before = (await req('/api/weekly-quotas?weekCode=2026-W34', {}, adminToken)).data.quotas.find(
+    const ts19PendAfterExit = db.prepare(`SELECT status FROM timesheets WHERE id = ?`).get(ts19Pend6.data.id) as { status: string };
+    assert.equal(ts19PendAfterExit.status, '驳回', '19f: 退组时未审报工必须自动驳回');
+    const qW34After = (await req('/api/weekly-quotas?weekCode=2026-W34', {}, adminToken)).data.quotas.find(
       (q: any) => q.engineerId === 8
     );
-    assert.equal(qW34Before.dispatchedHours, 10);
-    assert.equal(
-      (
-        await req(
-          `/api/timesheets/${ts19Pend6.data.id}`,
-          { method: 'PATCH', body: JSON.stringify({ hours: 12 }) },
-          pmToken
-        )
-      ).status,
-      400,
-      '已完结派工单的待审报工不可调增超出当前收口工时'
-    );
-    assert.equal(
-      (
-        await req(
-          `/api/timesheets/${ts19Pend6.data.id}`,
-          { method: 'PATCH', body: JSON.stringify({ hours: 2 }) },
-          pmToken
-        )
-      ).status,
-      200
-    );
-    const qW34Mid = (await req('/api/weekly-quotas?weekCode=2026-W34', {}, adminToken)).data.quotas.find(
-      (q: any) => q.engineerId === 8
-    );
-    assert.equal(qW34Mid.dispatchedHours, 6, '更正待审工时后自动收口派工必须立即联动缩减为6h');
+    assert.equal(qW34After.dispatchedHours, 4, '19f: 退组自动收口派工必须仅按已通过 4h 结算');
+    const d19AfterShrink = (
+      await req(`/api/dispatches?weekCode=2026-W34&projectId=${p19Id}`, {}, pmToken)
+    ).data.dispatches.find((d: any) => d.id === d19AutoShrink.data.id);
+    assert.equal(d19AfterShrink.dispatch_hours, 4, '19f: 自动收口派工工时应缩减为 4h');
     assert.equal(
       (
         await req(
@@ -3356,16 +3359,9 @@ async function run() {
           pmToken
         )
       ).status,
-      200
+      400,
+      '19f: 退组后不可再将已驳回待审单批准通过'
     );
-    const d19AfterShrink = (
-      await req(`/api/dispatches?weekCode=2026-W34&projectId=${p19Id}`, {}, pmToken)
-    ).data.dispatches.find((d: any) => d.id === d19AutoShrink.data.id);
-    assert.equal(d19AfterShrink.dispatch_hours, 6, '待审工时由6h更正为2h并批准后，自动收口派工必须缩减为6h');
-    const qW34After = (await req('/api/weekly-quotas?weekCode=2026-W34', {}, adminToken)).data.quotas.find(
-      (q: any) => q.engineerId === 8
-    );
-    assert.equal(qW34After.dispatchedHours, 6, '批准更正后的报工后，周已派工容量必须保持 6h');
 
     // 20. v2.0.8 旧库迁移顺序与周额度无损合并专项回归
     // 20a. 同一工程师同周存在大小写重复额度时，合并必须无损保留请假、自定义在岗工时、待批/已批加班及备注
@@ -11344,6 +11340,409 @@ async function run() {
     );
 
     console.log('✅ Test 51 (Agentic AI 智能助手：源码知识、RBAC 诊断、零财务脱敏、会话隔离与管理洞察) 验证通过');
+
+    // 52. [v2.6.3] 全流程深度边界审查修复（P0-FLOW-1, P1-FLOW-1..4, P2-FLOW-1..4）
+    console.log('52. [v2.6.3] 测试全流程边界审查 9 项修复（退回重报、按周过滤、归还清待审、跨PM放行、混派与改期、暂停减派、台账与文案）...');
+    const p52A = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'Suite52全流程边界项目A',
+          customerBusiness: '新能源锂电产线',
+          projectCategory: '技术研发类',
+          templateCategory: '自定义',
+          planStartDate: '2029-11-01',
+          planD3Date: '2029-12-31',
+          leadEngineerId: 5,
+          demands: [{ jobRole: '机械', expLevel: '工程师', demandHeadcount: 1, demandHours: 80 }],
+        }),
+      },
+      pmToken
+    );
+    assert.equal(p52A.status, 201);
+    const d52A = await req(
+      '/api/dispatches',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          weekCode: '2029-W45',
+          projectId: p52A.data.id,
+          stageName: '需求调研与方案设计',
+          engineerId: 5,
+          dispatchHours: 16,
+          dispatchDates: ['2029-11-05', '2029-11-06'],
+        }),
+      },
+      pmToken
+    );
+    assert.equal(d52A.status, 201);
+
+    // 52a (P0-FLOW-1): 免审通过报工可退回为驳回再撤回重报；月结已确认归档时连 admin 也禁退回
+    const tsAuto52 = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          workDate: '2029-11-05',
+          workCategory: '项目有效工时',
+          dispatchId: d52A.data.id,
+          hours: 4,
+          workContent: '免审误填测试',
+        }),
+      },
+      engToken
+    );
+    assert.equal(tsAuto52.status, 201);
+    assert.equal(tsAuto52.data.status, '通过');
+    const returnApproved52 = await req(
+      `/api/timesheets/${tsAuto52.data.id}/review`,
+      { method: 'POST', body: JSON.stringify({ decision: '驳回', rejectReason: '填写有误退回重报' }) },
+      pmToken
+    );
+    assert.equal(returnApproved52.status, 200);
+    assert.equal(returnApproved52.data.status, '驳回', '52a: 已通过报工应可由 PM 退回为驳回');
+    const withdrawReturned52 = await req(`/api/timesheets/${tsAuto52.data.id}`, { method: 'DELETE' }, engToken);
+    assert.equal(withdrawReturned52.status, 200, '52a: 退回后的报工单工程师可撤回重报');
+
+    const tsConfLock52 = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          workDate: '2029-11-06',
+          workCategory: '项目有效工时',
+          dispatchId: d52A.data.id,
+          hours: 4,
+          workContent: '月结锁定测试',
+        }),
+      },
+      engToken
+    );
+    assert.equal(tsConfLock52.status, 201);
+    db.prepare(
+      `INSERT OR REPLACE INTO monthly_settlements
+        (settlement_code, engineer_id, month_code, attendance_available_hours, effective_project_hours, internal_training_hours, idle_hours,
+         utilization_rate, standard_rate, output_value, labor_cost, monthly_profit, grade, is_confirmed, review_comment)
+       VALUES ('STL-202911-005', 5, '2029-11', 160, 4, 0, 156, 0.025, 350, 1400, 56000, -54600, 'B', 1, '52a锁定测试')`
+    ).run();
+    const lockedReview52 = await req(
+      `/api/timesheets/${tsConfLock52.data.id}/review`,
+      { method: 'POST', body: JSON.stringify({ decision: '驳回', rejectReason: '尝试绕过已确认月结' }) },
+      adminToken
+    );
+    assert.equal(lockedReview52.status, 400, '52a: 当月月结已确认归档时连 admin 也不可直接退回历史报工');
+    db.prepare(`DELETE FROM monthly_settlements WHERE month_code = '2029-11' AND engineer_id = 5`).run();
+
+    // 52b (P1-FLOW-1): reportable-dispatches 严格只返回所查 weekCode 当周派工单
+    const repEmptyWeek52 = await req('/api/timesheets/reportable-dispatches?weekCode=2030-W15', {}, engToken);
+    assert.equal(repEmptyWeek52.status, 200);
+    assert.equal((repEmptyWeek52.data.dispatches || []).length, 0, '52b: 无派工周次不可混返其他周历史派工单');
+    const repExactWeek52 = await req('/api/timesheets/reportable-dispatches?weekCode=2029-W45', {}, engToken);
+    assert.ok(
+      (repExactWeek52.data.dispatches || []).every((d: any) => d.week_code === '2029-W45'),
+      '52b: 返回派工单周次必须严格匹配 2029-W45'
+    );
+
+    // 52c (P1-FLOW-2): Core 借用归还自动驳回待审报工、不被待审撑大派工、归还后禁止批通过
+    const p52CoreBorrow = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'Suite52跨业务Core借用项目',
+          customerBusiness: '消费电子检测',
+          projectCategory: '技术研发类',
+          templateCategory: '自定义',
+          planStartDate: '2029-11-01',
+          planD3Date: '2029-12-31',
+          leadEngineerId: 8,
+          demands: [{ jobRole: '机械', expLevel: '工程师', demandHeadcount: 1, demandHours: 40 }],
+        }),
+      },
+      pmToken
+    );
+    assert.equal(p52CoreBorrow.status, 201);
+    const brw52 = await req(
+      '/api/borrow-requests',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: 1,
+          toProjectId: p52CoreBorrow.data.id,
+          startDate: '2029-11-12',
+          expectedReturnDate: '2029-11-25',
+          assignedJobRole: '机械',
+          riskAssessment: 'Suite52借用归还待审测试',
+        }),
+      },
+      pmToken
+    );
+    assert.equal(brw52.status, 201, JSON.stringify(brw52.data));
+    assert.equal(
+      (await req(`/api/borrow-requests/${brw52.data.id}/review`, { method: 'POST', body: JSON.stringify({ decision: '通过', comment: '批准' }) }, dispToken)).status,
+      200
+    );
+    const d52Core = await req(
+      '/api/dispatches',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          weekCode: '2029-W46',
+          projectId: p52CoreBorrow.data.id,
+          stageName: '需求调研与方案设计',
+          engineerId: 1,
+          dispatchHours: 8,
+          dispatchDates: ['2029-11-12'],
+        }),
+      },
+      pmToken
+    );
+    assert.equal(d52Core.status, 201);
+    const tsPendCore52 = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: 1,
+          workDate: '2029-11-12',
+          workCategory: '项目有效工时',
+          dispatchId: d52Core.data.id,
+          hours: 16,
+          workContent: '超派工待审16h',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(tsPendCore52.status, 201);
+    assert.equal(tsPendCore52.data.status, '待审');
+    assert.equal(
+      (await req(`/api/borrow-requests/${brw52.data.id}/review`, { method: 'POST', body: JSON.stringify({ decision: '已归还', comment: '归还' }) }, dispToken)).status,
+      200
+    );
+    const tsCoreAfterRet = db.prepare(`SELECT status FROM timesheets WHERE id = ?`).get(tsPendCore52.data.id) as { status: string };
+    const dispCoreAfterRet = db.prepare(`SELECT dispatch_hours, dispatch_status FROM dispatches WHERE id = ?`).get(d52Core.data.id) as {
+      dispatch_hours: number;
+      dispatch_status: string;
+    };
+    assert.equal(tsCoreAfterRet.status, '驳回', '52c: Core 借用归还必须自动驳回未审报工');
+    assert.equal(dispCoreAfterRet.dispatch_hours, 8, '52c: 原派工绝不可被待审16h反向撑大');
+    assert.equal(dispCoreAfterRet.dispatch_status, '已撤销', '52c: 无已通过报工时派工单应自动撤销');
+    assert.equal(
+      (await req(`/api/timesheets/${tsPendCore52.data.id}/review`, { method: 'POST', body: JSON.stringify({ decision: '通过' }) }, pmToken)).status,
+      400,
+      '52c: 归还退组后严禁将报工审批通过'
+    );
+
+    // 52d (P1-FLOW-3): 跨 PM 超派工冲突时单方 PM 不可确认放行，须调度/管理员仲裁
+    const pmLiUser52 = db.prepare(`SELECT id FROM users WHERE username = 'pm_li'`).get() as { id: number } | undefined;
+    assert.ok(pmLiUser52, '52d: 测试库应存在 pm_li');
+    const pmLiToken52 = await login('pm_li');
+    const p52OtherPm = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'Suite52李经理冲突项目B',
+          customerBusiness: '新能源锂电产线',
+          projectCategory: '技术研发类',
+          templateCategory: '自定义',
+          planStartDate: '2029-11-01',
+          planD3Date: '2029-12-31',
+          leadEngineerId: 5,
+          pmUserId: pmLiUser52.id,
+          demands: [{ jobRole: '机械', expLevel: '工程师', demandHeadcount: 1, demandHours: 40 }],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(p52OtherPm.status, 201);
+    const d52PmA = await req(
+      '/api/dispatches',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          weekCode: '2029-W47',
+          projectId: p52A.data.id,
+          stageName: '需求调研与方案设计',
+          engineerId: 5,
+          dispatchHours: 24,
+          dispatchDates: ['2029-11-19', '2029-11-20', '2029-11-21'],
+        }),
+      },
+      pmToken
+    );
+    const d52PmB = await req(
+      '/api/dispatches',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          weekCode: '2029-W47',
+          projectId: p52OtherPm.data.id,
+          stageName: '需求调研与方案设计',
+          engineerId: 5,
+          dispatchHours: 24,
+          dispatchDates: ['2029-11-22', '2029-11-23'],
+        }),
+      },
+      pmLiToken52
+    );
+    assert.equal(d52PmA.status, 201);
+    assert.equal(d52PmB.status, 201);
+    const pmCrossPass52 = await req(
+      `/api/dispatches/${d52PmB.data.id}/coordinate`,
+      { method: 'POST', body: JSON.stringify({ coordAction: '确认放行', coordNote: '李经理单方放行' }) },
+      pmLiToken52
+    );
+    assert.equal(pmCrossPass52.status, 403, '52d: 跨 PM 冲突时单方 PM 不可确认放行');
+    const dispCrossPass52 = await req(
+      `/api/dispatches/${d52PmB.data.id}/coordinate`,
+      { method: 'POST', body: JSON.stringify({ coordAction: '确认放行', coordNote: '调度仲裁放行' }) },
+      dispToken
+    );
+    assert.equal(dispCrossPass52.status, 200, '52d: 资源调度岗可执行跨 PM 超派工确认放行');
+
+    // 52e (P1-FLOW-4): 修订 dueDate 取消周日加班时同步刷新 dispatch_dates / date_type / overtime_multiplier
+    const q52Ot = await req(
+      '/api/weekly-quotas',
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          engineerId: 5,
+          weekCode: '2029-W48',
+          satOvertimeHours: 8,
+          satProjectId: p52A.data.id,
+          satOvertimeReason: '周六测试',
+          sunOvertimeHours: 8,
+          sunProjectId: p52A.data.id,
+          sunOvertimeReason: '周日测试',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(q52Ot.status, 200);
+    await req(`/api/weekly-quotas/${q52Ot.data.quota.quotaId}/approve-overtime`, { method: 'POST', body: JSON.stringify({ dayType: 'sat', decision: '已批准' }) }, pmToken);
+    await req(`/api/weekly-quotas/${q52Ot.data.quota.quotaId}/approve-overtime`, { method: 'POST', body: JSON.stringify({ dayType: 'sun', decision: '驳回' }) }, pmToken);
+    const d52Wknd = await req(
+      '/api/dispatches',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          weekCode: '2029-W48',
+          projectId: p52A.data.id,
+          stageName: '需求调研与方案设计',
+          engineerId: 5,
+          dispatchHours: 8,
+          dispatchDates: ['2029-12-01', '2029-12-02'],
+        }),
+      },
+      pmToken
+    );
+    assert.equal(d52Wknd.status, 201);
+    const beforeRev52 = db.prepare(`SELECT overtime_multiplier, date_type FROM dispatches WHERE id = ?`).get(d52Wknd.data.id) as any;
+    assert.equal(beforeRev52.overtime_multiplier, 1.0, '52e: 周日被驳回时双休单倍率应为 1.0');
+    const revCancelSun52 = await req(
+      `/api/dispatches/${d52Wknd.data.id}`,
+      { method: 'PATCH', body: JSON.stringify({ dueDate: '2029-12-01', revisionReason: '取消周日仅留周六' }) },
+      pmToken
+    );
+    assert.equal(revCancelSun52.status, 200);
+    const afterRev52 = db.prepare(`SELECT dispatch_dates, date_type, overtime_multiplier FROM dispatches WHERE id = ?`).get(d52Wknd.data.id) as any;
+    assert.equal(afterRev52.dispatch_dates, '["2029-12-01"]', '52e: 改截止日应裁剪 dispatch_dates');
+    assert.equal(afterRev52.date_type, '周六加班', '52e: 改截止日应重算 date_type 为周六加班');
+    assert.equal(afterRev52.overtime_multiplier, 1.5, '52e: 仅留已批周六后倍率应自动重算为 1.5x');
+
+    // 52f (P2-FLOW-1..4): 暂停带原 dueDate 减派 / 改 stageName 同步报工 / 批量代报留痕 / 协调撤销状态 / 改工时文案
+    const revStage52 = await req(
+      `/api/dispatches/${d52A.data.id}`,
+      { method: 'PATCH', body: JSON.stringify({ stageName: '项目立项与审批', revisionReason: '迁移阶段同步报工' }) },
+      pmToken
+    );
+    assert.equal(revStage52.status, 200);
+    const syncedTsStage52 = db.prepare(`SELECT stage_name FROM timesheets WHERE id = ?`).get(tsConfLock52.data.id) as { stage_name: string };
+    assert.equal(syncedTsStage52.stage_name, '项目立项与审批', '52f: 修订派工阶段应同步更新关联报工单 stage_name');
+
+    const batchOver52 = await req(
+      '/api/timesheets/batch-proxy',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          items: [
+            {
+              engineerId: 5,
+              dispatchId: d52A.data.id,
+              weekCode: '2029-W45',
+              workDate: '2029-11-07',
+              workCategory: '项目有效工时',
+              hours: 16,
+              workContent: '超余量代报留痕测试',
+            },
+          ],
+        }),
+      },
+      pmToken
+    );
+    assert.equal(batchOver52.status, 201);
+    assert.ok(
+      String(batchOver52.data.results?.[0]?.approvalTriggerReason || '').includes('超出派工剩余'),
+      '52f: 批量代报超余量直通必须在 approvalTriggerReason 中保留超额留痕'
+    );
+
+    const pendEdit52 = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          workDate: '2029-11-08',
+          workCategory: '项目有效工时',
+          dispatchId: d52A.data.id,
+          hours: 10,
+          workContent: '待审改工时测试',
+        }),
+      },
+      engToken
+    );
+    assert.equal(pendEdit52.status, 201);
+    assert.equal(
+      (await req(`/api/timesheets/${pendEdit52.data.id}`, { method: 'PATCH', body: JSON.stringify({ hours: 6 }) }, pmToken)).status,
+      200
+    );
+    const editedReason52 = db.prepare(`SELECT approval_trigger_reason FROM timesheets WHERE id = ?`).get(pendEdit52.data.id) as {
+      approval_trigger_reason: string;
+    };
+    assert.ok(editedReason52.approval_trigger_reason.includes('已更正为 6h'), '52f: 更正工时应同步刷新 trigger_reason 文案');
+
+    const d52PausedTest = await req(
+      '/api/dispatches',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          weekCode: '2029-W49',
+          projectId: p52A.data.id,
+          stageName: '需求调研与方案设计',
+          engineerId: 5,
+          dispatchHours: 10,
+          dispatchDates: ['2029-12-03'],
+        }),
+      },
+      pmToken
+    );
+    assert.equal(d52PausedTest.status, 201);
+    assert.equal((await req(`/api/projects/${p52A.data.id}`, { method: 'PATCH', body: JSON.stringify({ status: '暂停' }) }, pmToken)).status, 200);
+    const pausedReduce52 = await req(
+      `/api/dispatches/${d52PausedTest.data.id}`,
+      { method: 'PATCH', body: JSON.stringify({ dispatchHours: 6, dueDate: '2029-12-03', revisionReason: '暂停项目带原dueDate减派' }) },
+      pmToken
+    );
+    assert.equal(pausedReduce52.status, 200, '52f: 暂停项目携带未变 dueDate 纯减派应放行');
+    assert.equal(
+      (await req(`/api/dispatches/${d52PausedTest.data.id}/coordinate`, { method: 'POST', body: JSON.stringify({ coordAction: '已撤销', coordNote: '撤销状态字面量测试' }) }, dispToken)).status,
+      200
+    );
+    const revokedCoord52 = db.prepare(`SELECT coord_status FROM dispatches WHERE id = ?`).get(d52PausedTest.data.id) as { coord_status: string };
+    assert.equal(revokedCoord52.coord_status, '已撤销', '52f: 协调撤销后 coord_status 应为「已撤销」');
+
+    console.log('✅ Test 52 (全流程边界审查 9 项修复：退回重报/按周过滤/归还清待审/跨PM放行/混派改期/暂停减派) 验证通过');
 
     console.log('✅ 全部 51 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
   } finally {
