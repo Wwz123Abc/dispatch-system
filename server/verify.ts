@@ -11151,10 +11151,14 @@ async function run() {
     assert.ok(listEng51.toolsUsed.includes('inspect_engineer'), '51e: 应触发无关键字空闲工程师列表查询');
     assert.ok(!listEng51.fullText.includes('standard_rate'), '51e: 列表查询不应泄露单价字段');
 
-    // 51f: 校验 fieldGlossary 字段词典提取、PM 精准口径作答及工程师脱敏摘要
+    // 51f: 校验全站 38 项术语词典、UI 标签提取、多模块术语精准作答及工程师脱敏摘要
     assert.ok(
-      Array.isArray(sk51.fieldGlossary) && sk51.fieldGlossary.length >= 8,
-      '51f: system-knowledge.json 应包含 >= 8 条关键表单字段词典'
+      Array.isArray(sk51.fieldGlossary) && sk51.fieldGlossary.length >= 35,
+      `51f: system-knowledge.json 应包含 >= 35 条全站术语与字段词典，实际: ${sk51.fieldGlossary?.length}`
+    );
+    assert.ok(
+      sk51.pageUiLabels && Array.isArray(sk51.pageUiLabels.ProjectsPage) && sk51.pageUiLabels.ProjectsPage.length >= 5,
+      '51f: system-knowledge.json 应自动提取前端页面真实 UI 标签'
     );
     const pmQuote51 = await readSseChat(pmToken, {
       message: '项目立项里面的基准报价是什么？',
@@ -11166,6 +11170,25 @@ async function run() {
         pmQuote51.fullText.includes('项目立项登记') &&
         pmQuote51.fullText.includes('售前'),
       `51f: PM 回答应包含真实 60% 预警、项目立项登记与售前差异，实际: ${pmQuote51.fullText.slice(0, 200)}`
+    );
+    const pmFourStage51 = await readSseChat(pmToken, {
+      message: '什么是四段差异和报工完成率？',
+      currentTab: 'reports',
+    });
+    assert.ok(
+      pmFourStage51.toolsUsed.includes('search_system_knowledge') &&
+        pmFourStage51.fullText.includes('模板') &&
+        pmFourStage51.fullText.includes('有效派工'),
+      '51f: PM 问四段差异与报工完成率应返回准确定义与公式'
+    );
+    const engMatch51 = await readSseChat(engToken, {
+      message: '组队里面的高配和低配是什么意思？',
+      currentTab: 'projects',
+    });
+    assert.ok(
+      engMatch51.toolsUsed.includes('search_system_knowledge') &&
+        engMatch51.fullText.includes('职级'),
+      '51f: 工程师问组队高配/低配应返回清晰解释'
     );
     const engQuote51 = await readSseChat(engToken, {
       message: '项目立项里面的基准报价是什么？',

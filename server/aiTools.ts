@@ -171,17 +171,22 @@ function loadCatalogForRole(role: UserRole): {
 }
 
 const SYNONYM_GROUPS: string[][] = [
-  ['报工', '工时', '填报', '报不了', '不能报', '超派工', '待审', '驳回', '免审', '直通'],
-  ['请假', '额度', '加班', '周六', '周日', '可用上限', '非项目', '预留'],
-  ['归档', '结项', '验收', '暂停', '终止', '重启'],
-  ['立项', '项目立项登记', '基准报价', '报价', '售前', '转正', '转为正式项目', 'cbb', '物料', '周期标记', '重要度', 'd3', '归属维度'],
-  ['入组', '成员', '借用', 'core', '跨业务', '认领', '开放池'],
-  ['标签', '模板', '导入', 'csv', 'excel', '工号', '职级', '单价'],
+  ['报工', '工时', '填报', '报不了', '不能报', '超派工', '待审', '驳回', '免审', '直通', '批量代报', '撤回'],
+  ['请假', '额度', '加班', '周六', '周日', '可用上限', '非项目', '预留', '1.5倍', '倍率', '在岗'],
+  ['归档', '结项', '验收', '暂停', '终止', '重启', '中止'],
+  ['立项', '项目立项登记', '基准报价', '报价', '售前', '转正', '转为正式项目', 'cbb', '物料', '周期标记', '重要度', 'd3', 'bd', 'bu', '归属维度'],
+  ['入组', '成员', '借用', 'core', 'float', '跨业务', '认领', '开放池', '高配', '低配', '超编', '跨岗', '计划外', '完全匹配'],
+  ['派工', '协调', '放行', '减派', '改派', '拆单', '顺延', '撤销', '修订', '待派中', '项目占用中'],
+  ['标签', '标签组', '模板', '导入', 'csv', 'excel', '工号', '职级', '单价', '物理删除'],
   ['企微', '企业微信', '扫码', '免登', '部门树', '通讯录'],
-  ['钉钉', '考勤', '锁月', '快照', '月结', '结算', '绩效'],
-  ['主计划', '甘特', '拖拽', 'ai平衡', '紧张周', '硬缺口', '草稿', '调整单'],
-  ['备份', '热备', '恢复', '弱密码', '改密码', '密码', '限流'],
+  ['钉钉', '考勤', '锁月', '快照', '月结', '结算', '绩效', '盈亏', '利用率', '定级', '超报', '漏报'],
+  ['维保', '质量', 'dcn', 'lop', '返工', '终身', '能力回写', '交付周期偏差'],
+  ['四段差异', '四段对比', '报工完成率', '模板工时', '需求工时'],
+  ['主计划', '甘特', '拖拽', 'ai平衡', '紧张周', '硬缺口', '草稿', '调整单', '四大系列', '关键岗位', '摊分', '覆盖', '未来供给', '硬约束'],
+  ['备份', '热备', '双目录', '恢复', '弱密码', '改密码', '密码', '限流', '阶段模板分类'],
 ];
+
+const SHORT_DOMAIN_TERMS = new Set(['d3', 'bd', 'bu', 'pm', 'hr', 'cbb', 'dcn', 'lop']);
 
 function buildQueryTerms(query: string): string[] {
   const clean = query.trim().toLowerCase();
@@ -196,13 +201,16 @@ function buildQueryTerms(query: string): string[] {
       }
     }
   }
+  for (const shortTerm of SHORT_DOMAIN_TERMS) {
+    if (clean.includes(shortTerm)) baseTerms.add(shortTerm);
+  }
   for (const grp of SYNONYM_GROUPS) {
     if (grp.some((w) => clean.includes(w))) {
       for (const w of grp) baseTerms.add(w);
     }
   }
   if (baseTerms.size === 0 && clean) baseTerms.add(clean);
-  return Array.from(baseTerms).slice(0, 24);
+  return Array.from(baseTerms).slice(0, 32);
 }
 
 export function searchKnowledgeForRole(role: UserRole, query: string) {
@@ -271,6 +279,7 @@ export function searchKnowledgeForRole(role: UserRole, query: string) {
   // 同时检索源码提取的 system-knowledge.json（字段词典 + 规则 + 真实拦截错误目录）
   const knowledgePath = path.join(DOCS_DIR, 'system-knowledge.json');
   let matchedGlossary: {
+    category?: string;
     field: string;
     location: string;
     meaning: string;
@@ -304,19 +313,21 @@ export function searchKnowledgeForRole(role: UserRole, query: string) {
         })
         .filter((x: any) => x.sc > 0)
         .sort((a: any, b: any) => b.sc - a.sc)
-        .slice(0, 3)
+        .slice(0, 4)
         .map((x: any) => {
           const g = x.g;
           if (role === 'engineer' && g.managementOnly) {
             return {
+              category: g.category || '管理侧配置',
               field: g.field,
               location: '管理侧项目立项/档案配置表单（不对工程师角色开放）',
-              meaning: '该字段属于管理侧商务/核算配置项，系统已对「工程师」角色自动隐藏脱敏，不影响您的日常入组与报工操作。',
+              meaning: '该字段或功能属于管理侧商务/核算/配置项，系统已对「工程师」角色自动隐藏脱敏，不影响您的日常入组与报工操作。',
               rules: '如需了解具体项目工时或阶段安排，可在「项目与项目组」查看阶段工时计划或联系项目 PM。',
               visibility: g.visibility,
             };
           }
           return {
+            category: g.category || '通用',
             field: g.field,
             location: g.location,
             meaning: g.meaning,

@@ -249,7 +249,7 @@ function buildSystemPrompt(user: AuthPayload, currentTab: string): string {
     coreRulesBlock || '请调用 search_system_knowledge 查询最新规则。',
     ``,
     `【核心行为准则】`,
-    `1. 必须先查再答、严禁编造：凡涉及实时数据（「我的额度/派工、有哪些项目/归档阻塞、有哪些空闲人员/入组限制、待审待办、主计划紧张周、系统健康」），**必须先调用对应 inspect_* 工具核实实时数据库**；凡涉及表单字段含义、计算公式、预警阈值、精确按钮名称、权限归属或报错原因，**必须先调用 search_system_knowledge 核对真实字段词典（matchedFieldGlossary）与手册原文**。若知识库与手册未明确记载，必须如实说明未记载，严禁按外部常识猜测或编造按钮名/规则。`,
+    `1. 必须先查再答、严禁编造：系统已内置涵盖全站 9 大模块的 38 项权威术语、页面字段与功能词典（fieldGlossary）。凡涉及实时数据（「我的额度/派工、有哪些项目/归档阻塞、有哪些空闲人员/入组限制、待审待办、主计划紧张周、系统健康」），**必须先调用对应 inspect_* 工具核实实时数据库**；凡用户问及任何词语解释、表单字段含义、计算公式、预警阈值、功能作用、精确按钮名称、权限归属或报错原因，**必须先调用 search_system_knowledge 核对真实字段词典（matchedFieldGlossary）与手册原文**，并按「入口位置 + 业务含义 + 规则公式/阈值 + 可见权限」清晰结构化作答。若知识库与手册未明确记载，必须如实说明未记载，严禁按外部常识猜测或编造按钮名/规则。`,
     `2. 严格区分「系统页面权限」与「AI 对话零财务脱敏」：`,
     `   - 系统页面权限：单价、项目基准报价、项目成本、月结盈亏等字段在系统界面中仅对「工程师 (engineer)」角色隐藏脱敏；PM（限本人项目及近 3 月成员）、调度岗、HR、管理员在各自系统界面中可正常查看/维护对应字段。`,
     `   - AI 助手边界：AI 工具绝不读取或发送具体某员工/某项目的真实金额数字，严禁泄露或编造任何真实报价/单价/薪资/盈亏数字；但当管理角色询问字段含义、计算公式、阈值（如 60% 占比预警）或录入位置时，应依据 search_system_knowledge 准确解答。`,
@@ -494,11 +494,11 @@ function runLocalFallbackEngine(
   const guardErrors = know.data?.matchedBackendGuards || [];
 
   if (glossaryHits.length > 0) {
-    sections.push(`### 关键字段与口径速查`);
+    sections.push(`### 关键术语、字段与功能作用速查`);
     for (const g of glossaryHits) {
-      sections.push(`- **${g.field}**（入口：${g.location}）`);
-      sections.push(`  - 含义：${g.meaning}`);
-      sections.push(`  - 规则：${g.rules}`);
+      sections.push(`- **${g.field}**${g.category ? `（${g.category}）` : ''} — 入口：${g.location}`);
+      sections.push(`  - 含义与作用：${g.meaning}`);
+      sections.push(`  - 规则与口径：${g.rules}`);
       sections.push(`  - 可见权限：${g.visibility}`);
     }
     sections.push('');

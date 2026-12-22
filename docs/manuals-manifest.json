@@ -1,16 +1,16 @@
 {
   "version": "v2.6.3",
-  "syncedAt": "2026-12-22 09:58:29",
+  "syncedAt": "2026-12-22 10:05:52",
   "count": 13,
   "items": [
     {
       "id": "overview",
       "mdFile": "00-总览与通用入门手册.md",
       "docxFile": "00-总览与通用入门手册.docx",
-      "mdSha256": "ff8334db1c1ea0bb2e30d7bd79235388aac81897e2ecce9b6cc8814506e65c47",
-      "mdBytes": 11337,
-      "docxBytes": 43840,
-      "updatedAt": "2026-12-21 16:23"
+      "mdSha256": "4bd5d8468b905a8f193f1e7cf4fa1252f7a79d944409c5f1987908a06dfe86a4",
+      "mdBytes": 13694,
+      "docxBytes": 45559,
+      "updatedAt": "2026-12-22 10:05"
     },
     {
       "id": "engineer",
@@ -61,10 +61,10 @@
       "id": "standards",
       "mdFile": "06-系统标准口径与核心逻辑表.md",
       "docxFile": "06-系统标准口径与核心逻辑表.docx",
-      "mdSha256": "883b8de69246315ba8f64b29ac991cd429e866e4ee57224db698a556ccf5088a",
-      "mdBytes": 39893,
-      "docxBytes": 62235,
-      "updatedAt": "2026-12-22 09:57"
+      "mdSha256": "c2fbe13e7659a23b5fac7f73a7130647a363bf0d44a81494a5a59239022571a2",
+      "mdBytes": 50573,
+      "docxBytes": 69315,
+      "updatedAt": "2026-12-22 10:05"
     },
     {
       "id": "wecom",
@@ -115,10 +115,10 @@
       "id": "changelog",
       "mdFile": "CHANGELOG.md",
       "docxFile": "CHANGELOG.docx",
-      "mdSha256": "14ae75c033f8733725ba713360c259b152a89ac5011bbd5af71f874991be9435",
-      "mdBytes": 9572,
-      "docxBytes": 42598,
-      "updatedAt": "2026-12-22 09:57"
+      "mdSha256": "a4c0de1c20c8c0c25b794d597e020498c70cd20d5b14ba362902dd1a32c1ddf6",
+      "mdBytes": 9887,
+      "docxBytes": 42831,
+      "updatedAt": "2026-12-22 10:05"
     }
   ]
 }
