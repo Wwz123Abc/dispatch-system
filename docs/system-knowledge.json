@@ -1,6 +1,6 @@
 {
   "version": "v2.6.3",
-  "generatedAt": "2026-12-22 09:13:07",
+  "generatedAt": "2026-12-23 00:56:24",
   "menus": [
     {
       "key": "dashboard",
@@ -2427,6 +2427,7 @@
       "工作内容简述 *",
       "备注",
       "选择项目",
+      "代报周期（单人上限）",
       "统一报工日期",
       "周六加班工时 (h)",
       "所属项目（路由 PM）",
@@ -4399,12 +4400,17 @@
     {
       "module": "timesheetsAndSettlement",
       "status": 400,
-      "message": "修改后的工时必须为 1 ~ 24 之间的正整数小时（按每小时计，不可填小数）"
+      "message": "修改后的工时必须为 1 ~ <...> 之间的正整数小时（按每小时计，不可填小数）"
     },
     {
       "module": "timesheetsAndSettlement",
       "status": 400,
-      "message": "修改后单日累计工时（<...>h）不可超过 24 小时"
+      "message": "修改后周次 <...> 累计工时（<...>h）不可超过 <...> 小时"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "修改后单日累计工时（<...>h）不可超过 <...> 小时"
     },
     {
       "module": "timesheetsAndSettlement",

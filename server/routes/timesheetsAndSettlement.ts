@@ -273,6 +273,9 @@ timesheetsAndSettlementRouter.get('/timesheets', requireAuth, (req, res) => {
   res.json({ timesheets: enriched });
 });
 
+const MAX_DAILY_HOURS = 24;
+const MAX_WEEKLY_HOURS = 84;
+
 function validateAndInsertTimesheet(params: {
   engineerId: number;
   reportCycleType: string;
@@ -291,9 +294,17 @@ function validateAndInsertTimesheet(params: {
 }): { id: number; timesheetCode: string; status: string; approvalTriggerReason: string } {
   const cleanWorkDate = normalizeIsoDate(params.workDate);
   const cleanWeekParam = params.weekCode ? normalizeWeekCode(params.weekCode) : undefined;
+  const cleanCycle = String(params.reportCycleType || '每日报工').trim() || '每日报工';
+  if (!['每日报工', '每周报工'].includes(cleanCycle)) {
+    throw new Error(`无效的报工周期「${cleanCycle}」，仅允许：每日报工 / 每周报工`);
+  }
+  const isWeeklyCycle = cleanCycle === '每周报工';
+  const maxSingleHours = isWeeklyCycle ? MAX_WEEKLY_HOURS : MAX_DAILY_HOURS;
   const hours = Number(params.hours);
-  if (!Number.isFinite(hours) || !Number.isInteger(hours) || hours < 1 || hours > 24) {
-    throw new Error('填报工时必须为 1 ~ 24 之间的正整数小时（按每小时计，不可填小数）');
+  if (!Number.isFinite(hours) || !Number.isInteger(hours) || hours < 1 || hours > maxSingleHours) {
+    throw new Error(
+      `${cleanCycle}填报工时必须为 1 ~ ${maxSingleHours} 之间的正整数小时（按每小时计，不可填小数）`
+    );
   }
   if (!isValidIsoDate(cleanWorkDate)) {
     throw new Error(`无效工作日期：${params.workDate}`);
@@ -327,27 +338,44 @@ function validateAndInsertTimesheet(params: {
       : null;
   const triggerReasons: string[] = [];
 
-  const parsedDay = new Date(`${cleanWorkDate}T00:00:00Z`).getUTCDay();
-  if (parsedDay === 0 || parsedDay === 6) {
-    triggerReasons.push('周末报工');
-  }
   if (params.isOvertime) {
     triggerReasons.push('勾选加班申请');
   }
 
-  const dayAgg = db
+  const weekAgg = db
     .prepare(
-      `SELECT COALESCE(SUM(hours), 0) as day_sum
+      `SELECT COALESCE(SUM(hours), 0) as week_sum
        FROM timesheets
-       WHERE engineer_id = ? AND TRIM(work_date) = ? AND status != '驳回'`
+       WHERE engineer_id = ? AND UPPER(TRIM(week_code)) = ? AND status != '驳回'`
     )
-    .get(params.engineerId, cleanWorkDate) as { day_sum: number };
-  const dayTotal = Number(((dayAgg?.day_sum || 0) + hours).toFixed(2));
-  if (dayTotal > 24 + 1e-6) {
-    throw new Error(`单日累计填报工时（${dayTotal}h）不可超过 24 小时`);
+    .get(params.engineerId, effectiveWeekCode) as { week_sum: number };
+  const weekTotal = Number(((weekAgg?.week_sum || 0) + hours).toFixed(2));
+  if (weekTotal > MAX_WEEKLY_HOURS + 1e-6) {
+    throw new Error(
+      `周次 ${effectiveWeekCode} 累计填报工时（${weekTotal}h）不可超过 ${MAX_WEEKLY_HOURS} 小时`
+    );
   }
-  if (dayTotal > 8 + 1e-6) {
-    triggerReasons.push(`单日累计 ${dayTotal}h 超出 8h`);
+
+  if (!isWeeklyCycle) {
+    const parsedDay = new Date(`${cleanWorkDate}T00:00:00Z`).getUTCDay();
+    if (parsedDay === 0 || parsedDay === 6) {
+      triggerReasons.push('周末报工');
+    }
+    const dayAgg = db
+      .prepare(
+        `SELECT COALESCE(SUM(hours), 0) as day_sum
+         FROM timesheets
+         WHERE engineer_id = ? AND TRIM(work_date) = ? AND status != '驳回'
+           AND COALESCE(report_cycle_type, '每日报工') != '每周报工'`
+      )
+      .get(params.engineerId, cleanWorkDate) as { day_sum: number };
+    const dayTotal = Number(((dayAgg?.day_sum || 0) + hours).toFixed(2));
+    if (dayTotal > MAX_DAILY_HOURS + 1e-6) {
+      throw new Error(`单日累计填报工时（${dayTotal}h）不可超过 ${MAX_DAILY_HOURS} 小时`);
+    }
+    if (dayTotal > 8 + 1e-6) {
+      triggerReasons.push(`单日累计 ${dayTotal}h 超出 8h`);
+    }
   }
 
   if (params.workCategory === '项目有效工时') {
@@ -486,7 +514,7 @@ function validateAndInsertTimesheet(params: {
     )
     .run(
       code,
-      params.reportCycleType || '每日报工',
+      cleanCycle,
       effectiveWeekCode,
       effectiveDispatchId,
       params.engineerId,
@@ -713,7 +741,7 @@ timesheetsAndSettlementRouter.post(
           dispatchId: effDispatchId,
           workCategory: effCategory,
           hours: Number(item.hours),
-          workContent: item.workContent || '主管批量代报',
+          workContent: item.workContent || '项目内批量代报',
           isOvertime: Boolean(item.isOvertime),
           notes: item.notes || '',
           submittedByName: req.user!.displayName,
@@ -829,21 +857,41 @@ timesheetsAndSettlementRouter.patch(
       });
       return;
     }
+    const isWeeklyCycle = String(existing.report_cycle_type || '每日报工') === '每周报工';
+    const maxSingleHours = isWeeklyCycle ? MAX_WEEKLY_HOURS : MAX_DAILY_HOURS;
     const nextHours = hours !== undefined ? Number(hours) : Number(existing.hours);
-    if (!Number.isFinite(nextHours) || !Number.isInteger(nextHours) || nextHours < 1 || nextHours > 24) {
-      res.status(400).json({ error: '修改后的工时必须为 1 ~ 24 之间的正整数小时（按每小时计，不可填小数）' });
+    if (!Number.isFinite(nextHours) || !Number.isInteger(nextHours) || nextHours < 1 || nextHours > maxSingleHours) {
+      res.status(400).json({
+        error: `修改后的工时必须为 1 ~ ${maxSingleHours} 之间的正整数小时（按每小时计，不可填小数）`,
+      });
       return;
     }
-    const otherDayAgg = db
+    const otherWeekAgg = db
       .prepare(
-        `SELECT COALESCE(SUM(hours), 0) as day_sum FROM timesheets
-         WHERE engineer_id = ? AND TRIM(work_date) = ? AND status != '驳回' AND id != ?`
+        `SELECT COALESCE(SUM(hours), 0) as week_sum FROM timesheets
+         WHERE engineer_id = ? AND UPPER(TRIM(week_code)) = ? AND status != '驳回' AND id != ?`
       )
-      .get(existing.engineer_id, normalizeIsoDate(existing.work_date), id) as { day_sum: number };
-    const nextDayTotal = Number(((otherDayAgg?.day_sum || 0) + nextHours).toFixed(2));
-    if (nextDayTotal > 24 + 1e-6) {
-      res.status(400).json({ error: `修改后单日累计工时（${nextDayTotal}h）不可超过 24 小时` });
+      .get(existing.engineer_id, normalizeWeekCode(existing.week_code), id) as { week_sum: number };
+    const nextWeekTotal = Number(((otherWeekAgg?.week_sum || 0) + nextHours).toFixed(2));
+    if (nextWeekTotal > MAX_WEEKLY_HOURS + 1e-6) {
+      res.status(400).json({
+        error: `修改后周次 ${normalizeWeekCode(existing.week_code)} 累计工时（${nextWeekTotal}h）不可超过 ${MAX_WEEKLY_HOURS} 小时`,
+      });
       return;
+    }
+    if (!isWeeklyCycle) {
+      const otherDayAgg = db
+        .prepare(
+          `SELECT COALESCE(SUM(hours), 0) as day_sum FROM timesheets
+           WHERE engineer_id = ? AND TRIM(work_date) = ? AND status != '驳回' AND id != ?
+             AND COALESCE(report_cycle_type, '每日报工') != '每周报工'`
+        )
+        .get(existing.engineer_id, normalizeIsoDate(existing.work_date), id) as { day_sum: number };
+      const nextDayTotal = Number(((otherDayAgg?.day_sum || 0) + nextHours).toFixed(2));
+      if (nextDayTotal > MAX_DAILY_HOURS + 1e-6) {
+        res.status(400).json({ error: `修改后单日累计工时（${nextDayTotal}h）不可超过 ${MAX_DAILY_HOURS} 小时` });
+        return;
+      }
     }
 
     if (

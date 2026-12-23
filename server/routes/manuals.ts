@@ -139,6 +139,20 @@ function getBeijingToday(): string {
   }).format(new Date());
 }
 
+function extractLatestDateFromMd(mdPath: string | null): string {
+  if (!mdPath) return getBeijingToday();
+  try {
+    const content = fs.readFileSync(mdPath, 'utf-8');
+    const matches = Array.from(content.matchAll(/^##\s+(\d{4}-\d{2}-\d{2})\b/gm)).map((m) => m[1]);
+    if (matches.length > 0) {
+      return matches.sort().reverse()[0];
+    }
+  } catch {
+    // ignore and fall back to today
+  }
+  return getBeijingToday();
+}
+
 function resolveDisplayNames(item: ManualCatalogItem) {
   if (item.id === 'changelog') {
     const today = getBeijingToday();
@@ -150,12 +164,12 @@ function resolveDisplayNames(item: ManualCatalogItem) {
     };
   }
   if (item.id === 'changelog-report') {
-    const today = getBeijingToday();
+    const latestDate = extractLatestDateFromMd(resolveDocFile(DOCS_DIR, item.mdFile));
     return {
-      title: `系统更新日志-${today}-1`,
-      shortTitle: `系统更新日志（${today}）-1`,
-      mdFile: `系统更新日志-${today}-1.md`,
-      docxFile: `系统更新日志-${today}-1.docx`,
+      title: `更新日志-${latestDate}`,
+      shortTitle: `更新日志-${latestDate}`,
+      mdFile: `更新日志-${latestDate}.md`,
+      docxFile: `更新日志-${latestDate}.docx`,
     };
   }
   return {

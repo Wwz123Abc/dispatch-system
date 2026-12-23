@@ -1,34 +1,34 @@
 {
   "version": "v2.6.3",
-  "syncedAt": "2026-12-22 17:13:11",
+  "syncedAt": "2026-12-23 08:56:29",
   "count": 14,
   "items": [
     {
       "id": "overview",
       "mdFile": "00-总览与通用入门手册.md",
       "docxFile": "00-总览与通用入门手册.docx",
-      "mdSha256": "aa0d82eda2ce71abd4d78b5bee95227e5d0aa95ade2aba9101995204d68efd3a",
-      "mdBytes": 14712,
-      "docxBytes": 46123,
-      "updatedAt": "2026-12-22 15:52"
+      "mdSha256": "127415ebcb70327491a6e89249a246368f6a796a027d01eb26bfd9ead082f32e",
+      "mdBytes": 14728,
+      "docxBytes": 46132,
+      "updatedAt": "2026-12-22 17:21"
     },
     {
       "id": "engineer",
       "mdFile": "01-工程师操作手册.md",
       "docxFile": "01-工程师操作手册.docx",
-      "mdSha256": "93b2338bc184cbfb9323662483eb7f4a7eec6e23899d77de0ee57ad52716367c",
-      "mdBytes": 14535,
-      "docxBytes": 46023,
-      "updatedAt": "2026-12-22 15:52"
+      "mdSha256": "02bb78bf9704604ce7dc695c0df42d3baedee6c547009c427d671e20281961cf",
+      "mdBytes": 14803,
+      "docxBytes": 46147,
+      "updatedAt": "2026-12-23 08:55"
     },
     {
       "id": "pm",
       "mdFile": "02-PM操作手册.md",
       "docxFile": "02-PM操作手册.docx",
-      "mdSha256": "7420fe921c81f47beee2cfc125c89b30ab2124134bce15e5fcbbfe291f972862",
-      "mdBytes": 20409,
-      "docxBytes": 49138,
-      "updatedAt": "2026-12-22 17:09"
+      "mdSha256": "c1f1f7731f78b8249df4ee8be6160ea3ba434b5ab019248430f88563ba33fd1f",
+      "mdBytes": 20540,
+      "docxBytes": 49206,
+      "updatedAt": "2026-12-23 08:55"
     },
     {
       "id": "dispatcher",
@@ -52,19 +52,19 @@
       "id": "admin",
       "mdFile": "05-系统管理员操作手册.md",
       "docxFile": "05-系统管理员操作手册.docx",
-      "mdSha256": "f28445bb27370d8f4d0500c770c8a2b75be9504a4c5823361b6c5c08af9f6216",
-      "mdBytes": 17611,
-      "docxBytes": 48006,
-      "updatedAt": "2026-12-22 15:52"
+      "mdSha256": "f060aa5ff7629cea23a093e1c07b9311664ce6f078b24d90feeb41b830ad040b",
+      "mdBytes": 17616,
+      "docxBytes": 48010,
+      "updatedAt": "2026-12-22 17:21"
     },
     {
       "id": "standards",
       "mdFile": "06-系统标准口径与核心逻辑表.md",
       "docxFile": "06-系统标准口径与核心逻辑表.docx",
-      "mdSha256": "4a0cc708bdff447ed028f8fa243f40653a220588e0434a437fd02fa291cda65d",
-      "mdBytes": 51862,
-      "docxBytes": 70176,
-      "updatedAt": "2026-12-22 17:09"
+      "mdSha256": "f4410c3761094fd3a0820531ee4ed54f53cff1b969160b718d49f733d57ee44a",
+      "mdBytes": 52137,
+      "docxBytes": 70291,
+      "updatedAt": "2026-12-23 08:55"
     },
     {
       "id": "wecom",
@@ -106,28 +106,28 @@
       "id": "tech",
       "mdFile": "11-项目技术说明手册.md",
       "docxFile": "11-项目技术说明手册.docx",
-      "mdSha256": "8f908634220a38e1ffcfeb92c2595fde16f097b5271c89c2391cf60f3eb4bc88",
-      "mdBytes": 31182,
-      "docxBytes": 59623,
-      "updatedAt": "2026-12-22 17:09"
+      "mdSha256": "c68ebf5f282396658daa1a2fd24e291156e2c65417faf63f89d64af7b06642ac",
+      "mdBytes": 31475,
+      "docxBytes": 59798,
+      "updatedAt": "2026-12-23 08:55"
     },
     {
       "id": "changelog",
       "mdFile": "CHANGELOG.md",
       "docxFile": "CHANGELOG.docx",
-      "mdSha256": "8399bdbf516863e9c5b2fbda948d1d1fd9d31d5e61fd3625e5cecfc8899beec0",
-      "mdBytes": 17034,
-      "docxBytes": 47521,
-      "updatedAt": "2026-12-22 17:09"
+      "mdSha256": "f2a770f10bc2de6901648ae076a3bf7624a69434903f7c2868e0f8b5d4b252af",
+      "mdBytes": 18359,
+      "docxBytes": 48315,
+      "updatedAt": "2026-12-23 08:55"
     },
     {
       "id": "changelog-report",
-      "mdFile": "CHANGELOG-1.md",
-      "docxFile": "CHANGELOG-1.docx",
-      "mdSha256": "9ee3ae1da04e6fb4176aaec1757175ddb880b6d5198dfcfc4a1a57e01e4ba241",
-      "mdBytes": 7124,
-      "docxBytes": 40980,
-      "updatedAt": "2026-12-22 17:09"
+      "mdFile": "更新日志-2026-12-23.md",
+      "docxFile": "更新日志-2026-12-23.docx",
+      "mdSha256": "9520793b2d0e76b00505bc5a2ba3f6f2fbef9766ecb5b3605e2d95bb55a96505",
+      "mdBytes": 7901,
+      "docxBytes": 41393,
+      "updatedAt": "2026-12-23 08:55"
     }
   ]
 }

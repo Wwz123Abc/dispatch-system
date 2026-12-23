@@ -78,6 +78,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
   const [showBatchModal, setShowBatchModal] = useState(false);
   const [projects, setProjects] = useState<any[]>([]);
   const [batchProjectId, setBatchProjectId] = useState('');
+  const [batchReportCycleType, setBatchReportCycleType] = useState<'每周报工' | '每日报工'>('每周报工');
   const [batchWorkDate, setBatchWorkDate] = useState(() => getLocalDateStr());
   const [batchRows, setBatchRows] = useState<
     {
@@ -197,7 +198,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
     if (canReview) {
       apiFetch('/api/engineers?scope=basic')
         .then((r) => {
-          const list = r.engineers || [];
+          const list = (r.engineers || []).filter((e: any) => Number(e.is_active ?? 1) !== 0);
           setEngineers(list);
           if (!selectedEngId && list.length > 0) {
             setSelectedEngId(String(list[0].id));
@@ -223,12 +224,17 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
     }
   }, []);
 
-  const loadBatchDispatches = async (pid: string, targetWeek = weekCode) => {
+  const loadBatchDispatches = async (
+    pid: string,
+    targetWeek = weekCode,
+    cycleType: '每周报工' | '每日报工' = batchReportCycleType
+  ) => {
     setBatchProjectId(pid);
     if (!pid) {
       setBatchRows([]);
       return;
     }
+    const prefillCap = cycleType === '每周报工' ? 84 : 8;
     try {
       const res = await apiFetch(`/api/dispatches?projectId=${pid}&weekCode=${targetWeek}`);
       const list = (res.dispatches || []).filter(
@@ -242,7 +248,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
           engineerId: d.engineer_id,
           engineerName: d.engineer_name,
           remainingHours: d.remaining_reportable_hours,
-          hours: Math.max(1, Math.min(8, Math.floor(Number(d.remaining_reportable_hours || 1)))),
+          hours: Math.max(1, Math.min(prefillCap, Math.floor(Number(d.remaining_reportable_hours || 1)))),
           workContent: `${d.stage_name || '项目'}本周推进交付`,
         }))
       );
@@ -260,6 +266,17 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
       setToast({ type: 'err', text: '请至少勾选一条有效工时明细' });
       return;
     }
+    const batchMaxCap = batchReportCycleType === '每周报工' ? 84 : 24;
+    const invalidRow = selected.find(
+      (r) => !Number.isInteger(Number(r.hours)) || Number(r.hours) < 1 || Number(r.hours) > batchMaxCap
+    );
+    if (invalidRow) {
+      setToast({
+        type: 'err',
+        text: `${invalidRow.engineerName} 填报工时须为 1 ~ ${batchMaxCap} 之间的正整数小时`,
+      });
+      return;
+    }
     setBatchSubmitting(true);
     try {
       const res = await apiFetch('/api/timesheets/batch-proxy', {
@@ -268,6 +285,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
           items: selected.map((r) => ({
             engineerId: r.engineerId,
             dispatchId: r.dispatchId,
+            reportCycleType: batchReportCycleType,
             weekCode: dateStrToWeekCode(batchWorkDate) || weekCode,
             workDate: batchWorkDate,
             workCategory: '项目有效工时',
@@ -310,7 +328,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
 
   const handleSubmitTimesheet = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting || exceeds24hCap) return;
+    if (submitting || exceedsHardCap) return;
     setSubmitting(true);
     setToast(null);
     try {
@@ -380,22 +398,35 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
 
   const targetEngIdNum =
     user.role === 'engineer' ? Number(user.engineerId || 0) : Number(selectedEngId || 0);
+  const isWeeklyCycle = form.reportCycleType === '每周报工';
+  const maxSingleHours = isWeeklyCycle ? 84 : 24;
   const dayExistingHours = timesheets
     .filter(
       (t) =>
         Number(t.engineer_id) === targetEngIdNum &&
         t.work_date === form.workDate &&
-        t.status !== '驳回'
+        t.status !== '驳回' &&
+        (t.report_cycle_type || '每日报工') !== '每周报工'
     )
     .reduce((acc, t) => acc + Number(t.hours || 0), 0);
+  const weekExistingHours = quota
+    ? Number(quota.reportedHours || 0) + Number(quota.nonProjectReportedHours || 0)
+    : timesheets
+        .filter(
+          (t) =>
+            Number(t.engineer_id) === targetEngIdNum &&
+            String(t.week_code || '').toUpperCase() === weekCode.toUpperCase() &&
+            t.status !== '驳回'
+        )
+        .reduce((acc, t) => acc + Number(t.hours || 0), 0);
   const selectedDispatch = reportable.find((d) => String(d.id) === String(form.dispatchId));
   const previewTriggers: string[] = [];
-  if (form.workDate) {
+  if (!isWeeklyCycle && form.workDate) {
     const day = new Date(`${form.workDate}T00:00:00`).getDay();
     if (day === 0 || day === 6) previewTriggers.push('周末报工');
   }
   if (form.isOvertime) previewTriggers.push('勾选加班申请');
-  if (dayExistingHours + Number(form.hours || 0) > 8 + 1e-6) {
+  if (!isWeeklyCycle && dayExistingHours + Number(form.hours || 0) > 8 + 1e-6) {
     previewTriggers.push(
       `单日累计 ${(dayExistingHours + Number(form.hours || 0)).toFixed(1)}h > 8h`
     );
@@ -418,9 +449,12 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
       previewTriggers.push(`本周非项目工时累计 ${afterNonProj} 小时，超出预留 ${exceed} 小时`);
     }
   }
-  const exceeds24hCap =
-    Number(form.hours || 0) > 24 + 1e-6 ||
-    dayExistingHours + Number(form.hours || 0) > 24 + 1e-6;
+  const exceedsDailyCap =
+    !isWeeklyCycle &&
+    (Number(form.hours || 0) > 24 + 1e-6 || dayExistingHours + Number(form.hours || 0) > 24 + 1e-6);
+  const exceedsWeeklyCap =
+    Number(form.hours || 0) > 84 + 1e-6 || weekExistingHours + Number(form.hours || 0) > 84 + 1e-6;
+  const exceedsHardCap = exceedsDailyCap || exceedsWeeklyCap;
 
   const handleReview = async (id: number, decision: '通过' | '驳回', currentStatus?: string) => {
     if (decision === '驳回') {
@@ -474,14 +508,16 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
   };
 
   const handleEditHours = (ts: any) => {
+    const isWeeklyRow = String(ts.report_cycle_type || '每日报工') === '每周报工';
+    const rowMaxHours = isWeeklyRow ? 84 : 24;
     setDialogConfig({
       title: `更正 ${ts.engineer_name} 的报工工时`,
-      description: `单号 ${ts.timesheet_code}（原报工 ${ts.hours}h，禁止负数冲抵）。`,
+      description: `单号 ${ts.timesheet_code}（${isWeeklyRow ? '每周报工' : '每日报工'} · 原报工 ${ts.hours}h，禁止负数冲抵）。`,
       confirmText: '保存更正',
       fields: [
         {
           key: 'hours',
-          label: '更正后工时（整小时，1 ~ 24h）',
+          label: `更正后工时（整小时，1 ~ ${rowMaxHours}h）`,
           type: 'number',
           required: true,
           min: 1,
@@ -534,7 +570,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
           <p className="text-sm text-slate-500 mt-0.5">
             {isReadOnlyHr
               ? 'HR 只读查看全员报工台账与审批状态，用于考勤核对与月度结算复核'
-              : '合理工时内（派工余量、周额度与单日 ≤ 8h 且非加班）提交即免审通过；多报或加班自动转所属项目 PM 审批；批量代报直接通过'}
+              : '每日报工（1~24h，单日 ≤ 8h 且非周末/加班）或每周报工（1~84h，不超派工余量与周可用额度）合理工时内免审直通；多报或加班自动转批；批量代报直接通过'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -640,9 +676,16 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {/* 左侧：报工表单 */}
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-4 sm:p-5 space-y-4">
-          <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-            <Plus className="w-4 h-4 text-indigo-600" />
-            {user.role === 'engineer' ? '填写工时报工单' : '主管代报 / 填报工时'}
+          <h3 className="text-sm font-semibold text-slate-900 flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-2">
+              <Plus className="w-4 h-4 text-indigo-600" />
+              {user.role === 'engineer' ? '填写工时报工单' : '代报 / 填报工时'}
+            </span>
+            {user.role !== 'engineer' && quota?.engineerName && (
+              <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                {Number(selectedEngId) === Number(user.engineerId || -1) ? '本人' : '代报'}：{quota.engineerName}
+              </span>
+            )}
           </h3>
 
           {quota && (
@@ -754,13 +797,13 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
 
             <div>
               <label className="block font-medium text-slate-700 mb-1">
-                填报工时（整小时，1 ~ 24h） *
+                填报工时（整小时，1 ~ {maxSingleHours}h{isWeeklyCycle ? ' · 本周累计 ≤ 84h' : ' · 单日累计 ≤ 24h'}） *
               </label>
               <input
                 type="number"
                 step="1"
                 min="1"
-                max="24"
+                max={maxSingleHours}
                 required
                 value={form.hours}
                 onChange={(e) => setForm({ ...form, hours: Number(e.target.value) })}
@@ -808,22 +851,26 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
               return (
                 <div
                   className={`px-3 py-2 rounded-lg border text-[11px] leading-relaxed ${
-                    exceeds24hCap || noDispatchInWeek
+                    exceedsHardCap || noDispatchInWeek
                       ? 'bg-rose-50 border-rose-200 text-rose-700'
                       : previewTriggers.length === 0
                       ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
                       : 'bg-amber-50 border-amber-200 text-amber-800'
                   }`}
                 >
-                  {exceeds24hCap ? (
+                  {exceedsWeeklyCap ? (
                     <span>
-                      ⛔ <strong>超出单日 24 小时硬上限</strong>：单笔或单日累计不可超过 24 小时
+                      ⛔ <strong>超出每周 84 小时硬上限</strong>：单笔或本周累计不可超过 84 小时（当前本周已报 {weekExistingHours}h）
+                    </span>
+                  ) : exceedsDailyCap ? (
+                    <span>
+                      ⛔ <strong>超出单日 24 小时硬上限</strong>：每日报工单笔或单日累计不可超过 24 小时（当前已报 {dayExistingHours}h）
                     </span>
                   ) : noDispatchInWeek ? (
                     <span>
                       ⚠️ <strong>当前周次（{weekCode}）暂无可报派工单</strong>
                       {selectedDispatch?.dispatch_status === '超派工待协调'
-                        ? '（所选派工单处于「超派工待协调」，须先由调度/主管放行）'
+                        ? '（所选派工单处于「超派工待协调」，须先由调度/PM放行）'
                         : '（请切换至有派工单的周次，或改选非项目工时）'}
                     </span>
                   ) : previewTriggers.length === 0 ? (
@@ -851,7 +898,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
 
             <button
               type="submit"
-              disabled={submitting || exceeds24hCap || (form.workCategory === '项目有效工时' && (!selectedDispatch || selectedDispatch.dispatch_status !== '已派工'))}
+              disabled={submitting || exceedsHardCap || (form.workCategory === '项目有效工时' && (!selectedDispatch || selectedDispatch.dispatch_status !== '已派工'))}
               className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-medium rounded-lg cursor-pointer"
             >
               {submitting
@@ -953,8 +1000,22 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                     </td>
                   </tr>
                 ) : (
-                  reportable.map((d) => (
-                    <tr key={d.id}>
+                  reportable.map((d) => {
+                    const isSelected = String(form.dispatchId) === String(d.id);
+                    return (
+                    <tr
+                      key={d.id}
+                      onClick={() => {
+                        setForm((prev) => ({
+                          ...prev,
+                          workCategory: '项目有效工时',
+                          dispatchId: String(d.id),
+                        }));
+                      }}
+                      className={`cursor-pointer transition-colors ${
+                        isSelected ? 'bg-indigo-50/70' : 'hover:bg-slate-50'
+                      }`}
+                    >
                       <td className="px-3 py-2.5">
                         <span className="font-mono font-semibold">{d.dispatch_code}</span>
                         <span className="ml-1.5 text-slate-500">{d.week_code}</span>
@@ -980,7 +1041,8 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                         </span>
                       </td>
                     </tr>
-                  ))
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -1147,6 +1209,9 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                       </span>
                       <span className="font-semibold text-sm text-indigo-700 tabular-nums">
                         {t.hours} h
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px]">
+                        {t.report_cycle_type === '每周报工' ? '按周' : '按日'}
                       </span>
                     </div>
                     <div className="text-[11px] text-slate-500 font-mono mt-0.5">
@@ -1319,7 +1384,10 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                     )}
                   </td>
                   <td className="px-3 py-2.5 font-semibold text-indigo-700 tabular-nums">
-                    {t.hours} h
+                    <span>{t.hours} h</span>
+                    <span className="ml-1.5 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-normal">
+                      {t.report_cycle_type === '每周报工' ? '按周' : '按日'}
+                    </span>
                   </td>
                   <td className="px-3 py-2.5 max-w-xs text-slate-600">{t.work_content}</td>
                   <td className="px-3 py-2.5">
@@ -1437,7 +1505,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
 
       {/* 项目内批量代报弹窗 */}
       {showBatchModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[60] bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <h3 className="font-semibold text-slate-900">
@@ -1451,7 +1519,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
               </button>
             </div>
             <form onSubmit={handleBatchSubmit} className="space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">选择项目</label>
                   <select
@@ -1466,6 +1534,23 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                         {p.name} ({p.team_code})
                       </option>
                     ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">代报周期（单人上限）</label>
+                  <select
+                    value={batchReportCycleType}
+                    onChange={(e) => {
+                      const nextCycle = e.target.value as '每周报工' | '每日报工';
+                      setBatchReportCycleType(nextCycle);
+                      if (batchProjectId) {
+                        void loadBatchDispatches(batchProjectId, weekCode, nextCycle);
+                      }
+                    }}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="每周报工">每周报工（1 ~ 84h）</option>
+                    <option value="每日报工">每日报工（1 ~ 24h）</option>
                   </select>
                 </div>
                 <div>
@@ -1532,7 +1617,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                                 type="number"
                                 step="1"
                                 min="1"
-                                max="24"
+                                max={batchReportCycleType === '每周报工' ? 84 : 24}
                                 value={row.hours}
                                 onChange={(e) => {
                                   const next = [...batchRows];
@@ -1589,7 +1674,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
 
       {/* 工程师申请周六 / 周日加班弹窗（路由所属项目 PM 审批） */}
       {showOvertimeModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[60] bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <h3 className="font-semibold text-slate-900">

@@ -368,12 +368,55 @@ def read_app_version(root: Path) -> str:
     return "v2.6.3"
 
 
+def extract_latest_date(md_path: Path) -> str:
+    if md_path.exists():
+        text = md_path.read_text(encoding="utf-8")
+        dates = re.findall(r"^##\s+(\d{4}-\d{2}-\d{2})\b", text, flags=re.MULTILINE)
+        if dates:
+            return max(dates)
+    return datetime.datetime.now().strftime("%Y-%m-%d")
+
+
 def sync_docs(root: Path) -> int:
     docs_dir = root / "docs"
     word_dir = docs_dir / "word"
     word_dir.mkdir(parents=True, exist_ok=True)
 
     catalog = load_catalog(docs_dir)
+    catalog_changed = False
+    for item in catalog:
+        if item.get("id") != "changelog-report":
+            continue
+        cur_md = docs_dir / item["mdFile"]
+        if not cur_md.exists():
+            candidates = sorted(docs_dir.glob("更新日志-*.md"), reverse=True)
+            if candidates:
+                cur_md = candidates[0]
+        latest_date = extract_latest_date(cur_md)
+        target_name = f"更新日志-{latest_date}"
+        target_md = f"{target_name}.md"
+        target_docx = f"{target_name}.docx"
+        if cur_md.exists() and cur_md.name != target_md:
+            cur_md.replace(docs_dir / target_md)
+        for old_docx in list(word_dir.glob("更新日志-*.docx")) + [word_dir / "CHANGELOG-1.docx"]:
+            if old_docx.exists() and old_docx.name != target_docx:
+                old_docx.unlink()
+        if (
+            item.get("mdFile") != target_md
+            or item.get("docxFile") != target_docx
+            or item.get("title") != target_name
+            or item.get("shortTitle") != target_name
+        ):
+            item["title"] = target_name
+            item["shortTitle"] = target_name
+            item["mdFile"] = target_md
+            item["docxFile"] = target_docx
+            catalog_changed = True
+    if catalog_changed:
+        (docs_dir / "manuals-catalog.json").write_text(
+            json.dumps(catalog, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+
     manifest_items = []
 
     for item in catalog:

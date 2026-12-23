@@ -2186,7 +2186,7 @@ async function run() {
       '派工已报满时恢复驳回单必须拦截'
     );
 
-    // #12 单笔 > 24h 拦截（含批量代报与普通报工）
+    // #12 每日报工单笔 > 24h 与每周报工单笔 > 84h 拦截（含批量代报与普通报工）
     assert.equal(
       (
         await req(
@@ -2198,10 +2198,11 @@ async function run() {
                 {
                   engineerId: 8,
                   dispatchId: dispTs15.data.id,
+                  reportCycleType: '每日报工',
                   workDate: '2026-10-29',
                   workCategory: '项目有效工时',
                   hours: 25,
-                  workContent: '超24h测试',
+                  workContent: '每日批量代报超24h测试',
                 },
               ],
             }),
@@ -2210,7 +2211,33 @@ async function run() {
         )
       ).status,
       400,
-      '批量代报单笔超过24h必须拦截'
+      '每日批量代报单笔超过24h必须拦截'
+    );
+    assert.equal(
+      (
+        await req(
+          '/api/timesheets/batch-proxy',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              items: [
+                {
+                  engineerId: 8,
+                  dispatchId: dispTs15.data.id,
+                  reportCycleType: '每周报工',
+                  workDate: '2026-10-29',
+                  workCategory: '项目有效工时',
+                  hours: 85,
+                  workContent: '每周批量代报超84h测试',
+                },
+              ],
+            }),
+          },
+          adminToken
+        )
+      ).status,
+      400,
+      '每周批量代报单笔超过84h必须拦截'
     );
 
     // #14 非项目工时传入错误 weekCode 时必须强制按 workDate 推导周次
@@ -11117,11 +11144,13 @@ async function run() {
       '50d-2: 打包 ZIP 内更新日志文件名应为当天日期格式'
     );
     const reportMeta = (mAdminRes.data.manuals || []).find((m: any) => m.id === 'changelog-report');
-    assert.ok(reportMeta, '50d-2: 管理员应可见系统更新日志-1');
-    assert.equal(reportMeta.docxFile, `系统更新日志-${bjToday}-1.docx`, '50d-2: 系统更新日志-1 应按当天日期命名');
+    assert.ok(reportMeta, '50d-2: 管理员应可见更新日志');
+    assert.equal(reportMeta.title, `更新日志-${bjToday}`, '50d-2: 更新日志标题应为 更新日志-最新日期');
+    assert.equal(reportMeta.mdFile, `更新日志-${bjToday}.md`, '50d-2: 更新日志 mdFile 应按最新日期命名');
+    assert.equal(reportMeta.docxFile, `更新日志-${bjToday}.docx`, '50d-2: 更新日志 docxFile 应按最新日期命名');
     assert.ok(
-      adminZipNames.includes(`系统更新日志-${bjToday}-1.docx`),
-      '50d-2: 管理员 ZIP 应包含当天日期 系统更新日志-1 Word'
+      adminZipNames.includes(`更新日志-${bjToday}.docx`),
+      '50d-2: 管理员 ZIP 应包含最新日期 更新日志 Word'
     );
     assert.equal((await req('/api/manuals/changelog-report', {}, engToken)).status, 403, '50d-2: 工程师不可查阅汇报版日志');
     const changelogDocxRes = await fetch(`${baseUrl}/api/manuals/changelog/docx`, {
@@ -12434,7 +12463,289 @@ async function run() {
     }
     console.log('✅ Test 55 (人力资源主计划全栈修复：按月精准口径、排期硬校验、RBAC与成本脱敏、AI仅保护紧急项目与零供给加班口径) 验证通过');
 
-    console.log('✅ 全部 55 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
+    // ==================== Test 56: 工时「每日 24h / 每周 84h」限额分口径与代报回归 ====================
+    const eng56 = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerCode: 'ENG-56W',
+          name: '周报限额测试员',
+          jobRole: '机械',
+          expLevel: '资深工程师',
+          resourceType: 'FLOAT',
+        }),
+      },
+      hrToken
+    );
+    assert.equal(eng56.status, 201);
+    const eng56Id = eng56.data.id;
+
+    // 高级工程师目标利用率 100%，推荐周额度 40h
+    const p56 = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          projectCode: 'P56-WEEKLY',
+          name: 'Test56周报工84h验证',
+          customerBusiness: '新能源锂电产线(升级)',
+          projectCategory: '技术研发类',
+          templateCategory: '自定义',
+          leadEngineerId: 1,
+          pmUserId: 3,
+          applyTemplate: false,
+          planStartDate: '2028-06-19',
+          planD3Date: '2028-07-14',
+          budgetHours: 120,
+          stages: [{ stageName: '方案设计', hoursRatio: 100, plannedHours: 120, planStartDate: '2028-06-19', planEndDate: '2028-07-14' }],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(p56.status, 201);
+    const p56Id = p56.data.id;
+    const m56 = await req(
+      `/api/projects/${p56Id}/members`,
+      { method: 'POST', body: JSON.stringify({ engineerId: eng56Id, memberRole: '协助工程师', assignedJobRole: '机械', changeReason: 'Test56测试入组' }) },
+      adminToken
+    );
+    assert.equal(m56.status, 201, `56 入组失败: ${JSON.stringify(m56.data)}`);
+    const p56Detail = await req(`/api/projects/${p56Id}`, {}, adminToken);
+    const p56StageName = p56Detail.data.stages[0]?.stage_name || '方案设计';
+    const ot56 = await req(
+      '/api/weekly-quotas',
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          engineerId: eng56Id,
+          weekCode: '2028-W25',
+          weekdayHours: 40,
+          satOvertimeHours: 8,
+          satProjectId: p56Id,
+          satOvertimeReason: 'Test56周六加班增额',
+          sunOvertimeHours: 8,
+          sunProjectId: p56Id,
+          sunOvertimeReason: 'Test56周日加班增额',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(ot56.status, 200);
+    const repPre56 = await req(
+      `/api/timesheets/reportable-dispatches?weekCode=2028-W25&engineerId=${eng56Id}`,
+      {},
+      adminToken
+    );
+    const q56Id = repPre56.data.quota.quotaId;
+    assert.equal(
+      (
+        await req(
+          `/api/weekly-quotas/${q56Id}/approve-overtime`,
+          { method: 'POST', body: JSON.stringify({ dayType: 'sat', decision: '已批准' }) },
+          pmToken
+        )
+      ).status,
+      200
+    );
+    assert.equal(
+      (
+        await req(
+          `/api/weekly-quotas/${q56Id}/approve-overtime`,
+          { method: 'POST', body: JSON.stringify({ dayType: 'sun', decision: '已批准' }) },
+          pmToken
+        )
+      ).status,
+      200
+    );
+
+    const d56 = await req(
+      '/api/dispatches',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          projectId: p56Id,
+          engineerId: eng56Id,
+          weekCode: '2028-W25',
+          jobRole: '机械',
+          expLevel: '资深工程师',
+          dispatchHours: 28,
+          dispatchType: '周计划',
+          dateType: '工作日',
+          planStartDate: '2028-06-19',
+          dueDate: '2028-06-23',
+          stageName: p56StageName,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(d56.status, 201, `56 派工失败: ${JSON.stringify(d56.data)}`);
+    assert.equal(
+      d56.data.quotaSummary?.isOverDispatched,
+      false,
+      `56 派工不应超派工: d56=${JSON.stringify(d56.data)}`
+    );
+    const d56Id = d56.data.id;
+
+    // 56a. 每周报工 28h（即使用周六日期 2028-06-24 填报，且 > 24h）不触发单日 >8h 与周末报工，在周推荐额度内免审直通
+    const ts56a = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: eng56Id,
+          reportCycleType: '每周报工',
+          workDate: '2028-06-24',
+          weekCode: '2028-W25',
+          dispatchId: d56Id,
+          workCategory: '项目有效工时',
+          hours: 28,
+          workContent: '56a每周报工28h免审直通验证',
+        }),
+      },
+      pmToken
+    );
+    assert.equal(ts56a.status, 201, `56a 每周报工 28h 失败: ${JSON.stringify(ts56a.data)}`);
+    assert.equal(ts56a.data.status, '通过', `56a 每周报工 28h 应免审通过，实际 ${JSON.stringify(ts56a.data)}`);
+
+    // 56b. 同日(2028-06-24)再提一条「每日报工」8h（按日行独立累计 8h <= 24h），且本周累计 36h <= 84h；
+    // 若提交超过周上限 84h（例如再提 49h -> 累计 85h）必须被拦截
+    const ts56Daily = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: eng56Id,
+          reportCycleType: '每日报工',
+          workDate: '2028-06-24',
+          weekCode: '2028-W25',
+          dispatchId: d56Id,
+          workCategory: '项目有效工时',
+          hours: 8,
+          workContent: '56b同日每日报工不与周报工混算单日24h',
+        }),
+      },
+      pmToken
+    );
+    assert.equal(ts56Daily.status, 201, `56b 同日每日报工 8h 不应被周报工40h卡死: ${JSON.stringify(ts56Daily.data)}`);
+
+    const ts56DailyOver24 = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: eng56Id,
+          reportCycleType: '每日报工',
+          workDate: '2028-06-24',
+          weekCode: '2028-W25',
+          dispatchId: d56Id,
+          workCategory: '项目有效工时',
+          hours: 17,
+          workContent: '56b单日每日报工累计25h超限拦截',
+        }),
+      },
+      pmToken
+    );
+    assert.equal(ts56DailyOver24.status, 400, '56b 每日报工单日累计 25h 必须拦截');
+
+    const ts56Over84 = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: eng56Id,
+          reportCycleType: '每周报工',
+          workDate: '2028-06-25',
+          weekCode: '2028-W25',
+          dispatchId: d56Id,
+          workCategory: '项目有效工时',
+          hours: 49,
+          workContent: '56b每周累计85h超84h上限拦截',
+        }),
+      },
+      pmToken
+    );
+    assert.equal(ts56Over84.status, 400, '56b 本周累计 85h 超过 84h 上限必须拦截');
+
+    // 56c. PATCH 更正待审工时：每周报工允许改到 <=84h（28 + 8 + 44 = 80h <= 84h），超过 84h（49h -> 85h）拦截；每日报工不可改 >24h
+    const ts56Pending = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: eng56Id,
+          reportCycleType: '每周报工',
+          workDate: '2028-06-25',
+          weekCode: '2028-W25',
+          dispatchId: d56Id,
+          workCategory: '项目有效工时',
+          hours: 30,
+          isOvertime: true,
+          workContent: '56c待审周报工用于PATCH校验',
+        }),
+      },
+      pmToken
+    );
+    assert.equal(ts56Pending.status, 201);
+    assert.equal(ts56Pending.data.status, '待审');
+
+    const patchWeeklyOk = await req(
+      `/api/timesheets/${ts56Pending.data.id}`,
+      { method: 'PATCH', body: JSON.stringify({ hours: 44 }) },
+      pmToken
+    );
+    assert.equal(patchWeeklyOk.status, 200, `56c 每周报工改至44h应成功: ${JSON.stringify(patchWeeklyOk.data)}`);
+
+    const patchWeeklyOver = await req(
+      `/api/timesheets/${ts56Pending.data.id}`,
+      { method: 'PATCH', body: JSON.stringify({ hours: 49 }) },
+      pmToken
+    );
+    assert.equal(patchWeeklyOver.status, 400, '56c 每周报工修改后周累计超 84h 必须拦截');
+
+    // 驳回 ts56Pending 释放额度，再测试每日报工驳回/待审不可改 >24h
+    assert.equal(
+      (await req(`/api/timesheets/${ts56Pending.data.id}/review`, { method: 'POST', body: JSON.stringify({ decision: '驳回', rejectReason: '释放额度' }) }, pmToken)).status,
+      200
+    );
+    assert.equal(
+      (await req(`/api/timesheets/${ts56Daily.data.id}/review`, { method: 'POST', body: JSON.stringify({ decision: '驳回', rejectReason: '准备改工时' }) }, pmToken)).status,
+      200
+    );
+    const patchDailyOver = await req(
+      `/api/timesheets/${ts56Daily.data.id}`,
+      { method: 'PATCH', body: JSON.stringify({ hours: 25 }) },
+      pmToken
+    );
+    assert.equal(patchDailyOver.status, 400, '56c 每日报工不可修改为 >24h');
+
+    // 56d. 项目内批量代报每周报工支持单笔 >24h（如 30h）直接通过（且累计 <= 84h）
+    const batch56 = await req(
+      '/api/timesheets/batch-proxy',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          items: [
+            {
+              engineerId: eng56Id,
+              dispatchId: d56Id,
+              reportCycleType: '每周报工',
+              weekCode: '2028-W25',
+              workDate: '2028-06-25',
+              workCategory: '项目有效工时',
+              hours: 30,
+              workContent: '56d批量按周代报30h直通',
+            },
+          ],
+        }),
+      },
+      pmToken
+    );
+    assert.equal(batch56.status, 201, `56d 批量按周代报 30h 失败: ${JSON.stringify(batch56.data)}`);
+    assert.equal(batch56.data.results[0].status, '通过');
+    console.log('✅ Test 56 (工时每日24h/每周84h限额分口径、免审条件、同日互不干扰与批量代报) 验证通过');
+
+    console.log('✅ 全部 56 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
   } finally {
     server.close();
     try {
