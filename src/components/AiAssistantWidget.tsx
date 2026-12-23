@@ -11,8 +11,9 @@ import {
   CheckCircle2,
   Loader2,
   Bot,
+  Trash2,
 } from 'lucide-react';
-import { apiFetch, getToken, type CurrentUser } from '../api';
+import { apiFetch, getToken, setToken, type CurrentUser } from '../api';
 import { MarkdownViewer } from './MarkdownViewer';
 import { ROLE_LABELS } from '../shared/domain';
 
@@ -86,6 +87,12 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
     if (externalOpenTick > 0) {
       setOpen(true);
     }
@@ -121,8 +128,10 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
   }, [messages, activeToolLabel, open]);
 
   const handleLoadSession = async (sid: number) => {
+    if (streaming) abortRef.current?.abort();
     setShowHistory(false);
     setErrorMsg('');
+    setActiveToolLabel('');
     try {
       const res = await apiFetch<{
         session: SessionSummary;
@@ -201,6 +210,10 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
       });
 
       if (!resp.ok) {
+        if (resp.status === 401) {
+          setToken(null);
+          window.dispatchEvent(new Event('ers:unauthorized'));
+        }
         let msg = `请求失败 (${resp.status})`;
         try {
           const j = await resp.json();
@@ -281,8 +294,13 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
       loadBootstrap();
     } catch (err: any) {
       if (err?.name === 'AbortError') {
+        setActiveToolLabel('');
         setMessages((prev) =>
-          prev.map((m) => (m.id === botMsgId ? { ...m, streaming: false } : m))
+          prev.map((m) =>
+            m.id === botMsgId
+              ? { ...m, content: m.content || '（已手动停止生成）', streaming: false }
+              : m
+          )
         );
       } else {
         setErrorMsg(err?.message || '发送失败，请稍后重试');
@@ -299,6 +317,17 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
         );
       }
     } finally {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === botMsgId && m.streaming
+            ? {
+                ...m,
+                content: m.content || '（连接意外中断，请重试）',
+                streaming: false,
+              }
+            : m
+        )
+      );
       setStreaming(false);
       setActiveToolLabel('');
       abortRef.current = null;
@@ -385,21 +414,48 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
                   <div className="px-2 py-3 text-xs text-slate-400">暂无历史对话记录</div>
                 ) : (
                   sessions.map((s) => (
-                    <button
+                    <div
                       key={s.id}
-                      type="button"
-                      onClick={() => handleLoadSession(s.id)}
-                      className={`w-full text-left px-2.5 py-2 rounded-lg text-xs flex items-center justify-between gap-2 cursor-pointer ${
+                      className={`w-full px-2.5 py-2 rounded-lg text-xs flex items-center justify-between gap-2 ${
                         s.id === activeSessionId
                           ? 'bg-indigo-50 text-indigo-800 border border-indigo-200'
                           : 'hover:bg-white text-slate-700'
                       }`}
                     >
-                      <span className="truncate font-medium">{s.title}</span>
-                      <span className="text-[10px] text-slate-400 shrink-0">
-                        {s.updated_at.slice(5, 16)}
-                      </span>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => handleLoadSession(s.id)}
+                        className="flex-1 text-left flex items-center justify-between gap-2 min-w-0 cursor-pointer"
+                      >
+                        <span className="truncate font-medium">{s.title}</span>
+                        <span className="text-[10px] text-slate-400 shrink-0">
+                          {s.updated_at.slice(5, 16)}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        title="删除会话"
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          if (activeSessionId === s.id) {
+                            abortRef.current?.abort();
+                          }
+                          try {
+                            await apiFetch(`/api/ai-assistant/sessions/${s.id}`, { method: 'DELETE' });
+                            setSessions((prev) => prev.filter((item) => item.id !== s.id));
+                            if (activeSessionId === s.id) {
+                              setActiveSessionId(0);
+                              setMessages([]);
+                            }
+                          } catch (err: any) {
+                            setErrorMsg(err?.message || '删除会话失败');
+                          }
+                        }}
+                        className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   ))
                 )}
               </div>

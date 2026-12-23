@@ -1377,6 +1377,22 @@ export function applyMasterPlanAdjustments(
                    WHERE id = ?`
                 ).run(`主计划中止撤销：${reasonClean}`, disp.id);
               }
+            } else if (disp.dispatch_status === '已完成' && Number(disp.is_auto_settled || 0) === 1) {
+              const rAgg = db
+                .prepare(
+                  `SELECT COALESCE(SUM(hours), 0) as cum
+                   FROM timesheets
+                   WHERE dispatch_id = ? AND work_category = '项目有效工时' AND status != '驳回'`
+                )
+                .get(disp.id) as { cum: number };
+              const remCum = Number((rAgg?.cum || 0).toFixed(2));
+              if (remCum === 0) {
+                db.prepare(
+                  `UPDATE dispatches SET dispatch_status = '已撤销', coord_note = '主计划中止驳回待审后自动撤销' WHERE id = ?`
+                ).run(disp.id);
+              } else if (remCum < Number(disp.dispatch_hours || 0) - 1e-6) {
+                db.prepare(`UPDATE dispatches SET dispatch_hours = ? WHERE id = ?`).run(remCum, disp.id);
+              }
             }
             affectedWeeks.add(`${disp.engineer_id}:${String(disp.week_code || '').trim().toUpperCase()}`);
           }

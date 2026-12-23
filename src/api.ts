@@ -28,9 +28,11 @@ export function setToken(token: string | null): void {
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  data?: any;
+  constructor(message: string, status: number, data?: any) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -87,7 +89,7 @@ export async function apiFetch<T = any>(
       throw new ApiError(`服务返回格式异常 (${res.status})`, res.status);
     }
     if (!res.ok) {
-      throw new ApiError(data?.error || `请求失败 (${res.status})`, res.status);
+      throw new ApiError(data?.error || `请求失败 (${res.status})`, res.status, data);
     }
     return data as T;
   }

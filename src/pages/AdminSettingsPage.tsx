@@ -254,6 +254,7 @@ export const AdminSettingsPage: React.FC = () => {
       ]);
       setWecomLogs(wxLogRes?.logs || []);
       setBackups(bkRes.backups || []);
+      setErrLogPage(0);
       loadErrorLogs(0);
       setBackupConfig(bkRes.config || null);
       setUsers(uRes.users || []);
@@ -408,37 +409,78 @@ export const AdminSettingsPage: React.FC = () => {
     }
   };
 
+  const loadAiLogs = async (
+    page = aiLogPage,
+    overrideRole = aiLogRole,
+    overrideMode = aiLogMode
+  ) => {
+    setAiLogsLoading(true);
+    try {
+      const qs = new URLSearchParams({
+        limit: '20',
+        offset: String(page * 20),
+        ...(overrideRole ? { role: overrideRole } : {}),
+        ...(overrideMode ? { sourceMode: overrideMode } : {}),
+        ...(aiLogKw.trim() ? { keyword: aiLogKw.trim() } : {}),
+      });
+      const res = await apiFetch<{ total: number; stats: any; logs: any[] }>(
+        `/api/ai-assistant/admin/logs?${qs.toString()}`
+      );
+      setAiLogs(res.logs || []);
+      setAiLogsTotal(Number(res.total || 0));
+      if (res.stats) setAiLogsStats(res.stats);
+    } catch (err: any) {
+      setMsg(err?.message || '查询 AI 对话日志失败');
+    } finally {
+      setAiLogsLoading(false);
+    }
+  };
+
   const handleRenameTemplateSet = (s: any) => {
     setDialogConfig({
-      title: `重命名岗位模板「${s.name}」`,
-      description: '重命名后将同步更新所有关联岗位明细与已立项项目的模板引用。',
-      confirmText: '确认重命名',
+      title: `编辑岗位模板「${s.name}」`,
+      description: '可修改模板名称与默认关联项目大类（将同步更新关联岗位明细）。',
+      confirmText: '保存修改',
       fields: [
         {
           key: 'name',
-          label: '新模板名称',
+          label: '模板名称',
           type: 'text',
           required: true,
           defaultValue: s.name,
         },
+        {
+          key: 'defaultProjectCategory',
+          label: '默认项目大类',
+          type: 'select',
+          required: true,
+          defaultValue: s.default_project_category || '技术研发类',
+          options: Array.from(
+            new Set([
+              ...PROJECT_CATEGORIES,
+              ...allStageTemplates.map((st: any) => st.project_category).filter(Boolean),
+            ])
+          ).map((c: string) => ({ value: c, label: c })),
+        },
       ],
       onConfirm: async (vals) => {
         const nextName = (vals.name || '').trim();
-        if (!nextName || nextName === s.name) return;
+        const nextCat = vals.defaultProjectCategory || s.default_project_category || '技术研发类';
+        if (!nextName) return;
         setMsg('');
         try {
           await apiFetch(`/api/template-sets/${s.id}`, {
             method: 'PATCH',
-            body: JSON.stringify({ name: nextName }),
+            body: JSON.stringify({ name: nextName, defaultProjectCategory: nextCat }),
           });
           if (tplFilter === s.name) setTplFilter(nextName);
           if (newTpl.templateCategory === s.name) {
             setNewTpl((prev) => ({ ...prev, templateCategory: nextName }));
           }
           await load();
-          setMsg(`模板已重命名为「${nextName}」`);
+          setMsg(`模板「${nextName}」已更新`);
         } catch (err: any) {
-          setMsg(err?.message || '重命名失败');
+          setMsg(err?.message || '更新失败');
         }
       },
     });
@@ -2962,27 +3004,9 @@ export const AdminSettingsPage: React.FC = () => {
               <button
                 type="button"
                 disabled={aiLogsLoading}
-                onClick={async () => {
-                  setAiLogsLoading(true);
-                  try {
-                    const qs = new URLSearchParams({
-                      limit: '20',
-                      offset: String(aiLogPage * 20),
-                      ...(aiLogRole ? { role: aiLogRole } : {}),
-                      ...(aiLogMode ? { sourceMode: aiLogMode } : {}),
-                      ...(aiLogKw.trim() ? { keyword: aiLogKw.trim() } : {}),
-                    });
-                    const res = await apiFetch<{ total: number; stats: any; logs: any[] }>(
-                      `/api/ai-assistant/admin/logs?${qs.toString()}`
-                    );
-                    setAiLogs(res.logs || []);
-                    setAiLogsTotal(Number(res.total || 0));
-                    if (res.stats) setAiLogsStats(res.stats);
-                  } catch (err: any) {
-                    setMsg(err?.message || '查询 AI 对话日志失败');
-                  } finally {
-                    setAiLogsLoading(false);
-                  }
+                onClick={() => {
+                  setAiLogPage(0);
+                  loadAiLogs(0);
                 }}
                 className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-medium cursor-pointer"
               >
@@ -2994,8 +3018,10 @@ export const AdminSettingsPage: React.FC = () => {
               <select
                 value={aiLogRole}
                 onChange={(e) => {
-                  setAiLogRole(e.target.value);
+                  const nextRole = e.target.value;
+                  setAiLogRole(nextRole);
                   setAiLogPage(0);
+                  void loadAiLogs(0, nextRole, aiLogMode);
                 }}
                 className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
               >
@@ -3007,8 +3033,10 @@ export const AdminSettingsPage: React.FC = () => {
               <select
                 value={aiLogMode}
                 onChange={(e) => {
-                  setAiLogMode(e.target.value);
+                  const nextMode = e.target.value;
+                  setAiLogMode(nextMode);
                   setAiLogPage(0);
+                  void loadAiLogs(0, aiLogRole, nextMode);
                 }}
                 className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
               >
@@ -3071,16 +3099,24 @@ export const AdminSettingsPage: React.FC = () => {
                     <div className="flex gap-2">
                       <button
                         type="button"
-                        disabled={aiLogPage === 0}
-                        onClick={() => setAiLogPage((p) => Math.max(0, p - 1))}
+                        disabled={aiLogPage === 0 || aiLogsLoading}
+                        onClick={() => {
+                          const next = Math.max(0, aiLogPage - 1);
+                          setAiLogPage(next);
+                          loadAiLogs(next);
+                        }}
                         className="px-2.5 py-1 border border-slate-300 rounded-lg disabled:opacity-40 cursor-pointer"
                       >
                         上一页
                       </button>
                       <button
                         type="button"
-                        disabled={(aiLogPage + 1) * 20 >= aiLogsTotal}
-                        onClick={() => setAiLogPage((p) => p + 1)}
+                        disabled={(aiLogPage + 1) * 20 >= aiLogsTotal || aiLogsLoading}
+                        onClick={() => {
+                          const next = aiLogPage + 1;
+                          setAiLogPage(next);
+                          loadAiLogs(next);
+                        }}
                         className="px-2.5 py-1 border border-slate-300 rounded-lg disabled:opacity-40 cursor-pointer"
                       >
                         下一页

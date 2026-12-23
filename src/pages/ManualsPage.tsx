@@ -77,12 +77,16 @@ export const ManualsPage: React.FC<ManualsPageProps> = ({
   const contentTopRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (initialManualId && manuals.some((m) => m.id === initialManualId || m.mdFile.replace(/\.md$/, '') === initialManualId)) {
-      const matched = manuals.find(
-        (m) => m.id === initialManualId || m.mdFile.replace(/\.md$/, '') === initialManualId
-      );
-      if (matched) setSelectedId(matched.id);
-    }
+    if (!initialManualId) return;
+    const isChangelogAlias =
+      initialManualId.toUpperCase() === 'CHANGELOG' || /^更新日志/.test(initialManualId);
+    const matched = manuals.find(
+      (m) =>
+        m.id === initialManualId ||
+        m.mdFile.replace(/\.md$/, '') === initialManualId ||
+        (isChangelogAlias && (m.id === 'changelog' || /更新日志|CHANGELOG/i.test(m.mdFile)))
+    );
+    if (matched) setSelectedId(matched.id);
   }, [initialManualId, manuals]);
 
   // 搜索防抖
@@ -175,10 +179,12 @@ export const ManualsPage: React.FC<ManualsPageProps> = ({
   }, [manuals, user.role]);
 
   const handleNavigateManualByFile = (mdFileName: string) => {
+    const isChangelogReport = /^更新日志-\d{4}-\d{2}-\d{2}\.md$/i.test(mdFileName.trim());
     const target = manuals.find(
       (m) =>
         m.mdFile === mdFileName ||
-        (mdFileName.toUpperCase() === 'CHANGELOG.MD' && m.id === 'changelog')
+        (mdFileName.toUpperCase() === 'CHANGELOG.MD' && m.id === 'changelog') ||
+        (isChangelogReport && m.id === 'changelog-report')
     );
     if (target) {
       setSelectedId(target.id);

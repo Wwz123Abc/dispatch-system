@@ -4,7 +4,7 @@ import { X } from 'lucide-react';
 export interface ActionDialogField {
   key: string;
   label: string;
-  type: 'text' | 'number' | 'textarea' | 'select';
+  type: 'text' | 'number' | 'textarea' | 'select' | 'date';
   required?: boolean;
   placeholder?: string;
   defaultValue?: string;
@@ -56,6 +56,7 @@ export const ActionDialog: React.FC<ActionDialogProps> = ({ config, onClose }) =
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setSubmitting(true);
     setErrMsg('');
     try {
@@ -69,7 +70,7 @@ export const ActionDialog: React.FC<ActionDialogProps> = ({ config, onClose }) =
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-[70] bg-slate-900/50 flex items-center justify-center p-4">
       <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -80,8 +81,9 @@ export const ActionDialog: React.FC<ActionDialogProps> = ({ config, onClose }) =
           </div>
           <button
             type="button"
+            disabled={submitting}
             onClick={onClose}
-            className="text-slate-400 hover:text-slate-600 cursor-pointer shrink-0"
+            className="text-slate-400 hover:text-slate-600 cursor-pointer shrink-0 disabled:opacity-40"
           >
             <X className="w-4 h-4" />
           </button>
@@ -141,8 +143,9 @@ export const ActionDialog: React.FC<ActionDialogProps> = ({ config, onClose }) =
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
+              disabled={submitting}
               onClick={onClose}
-              className="px-4 py-2 text-xs text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+              className="px-4 py-2 text-xs text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer disabled:opacity-40"
             >
               {config.cancelText || '取消'}
             </button>

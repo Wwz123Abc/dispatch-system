@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { Wrench, AlertOctagon, Plus, CheckCircle2, X, Clock } from 'lucide-react';
 import { apiFetch, fmtMoney, type CurrentUser } from '../api';
+import { ActionDialog, type ActionDialogConfig } from '../components/ActionDialog';
 import {
   MAINTENANCE_TYPES,
   QUALITY_RECORD_TYPES,
   COMPLAINT_CATEGORIES,
+  dateStrToWeekCode,
   getLocalDateStr,
 } from '../shared/domain';
 
@@ -33,9 +35,11 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
   const [mntDispatches, setMntDispatches] = useState<any[]>([]);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [dialogConfig, setDialogConfig] = useState<ActionDialogConfig | null>(null);
 
   const canManageMaintenance = ['admin', 'pm', 'dispatcher'].includes(user.role);
   const canManageQuality = ['admin', 'pm', 'dispatcher', 'hr'].includes(user.role);
+  const activeEngineers = engineers.filter((e) => Number(e.is_active ?? 1) === 1);
   const eligibleProjects = projects.filter((p) => {
     if (Number(p.is_presales || 0) === 1) return false;
     if (['已终止', '归档'].includes(String(p.status || ''))) return false;
@@ -92,8 +96,9 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
         setMntForm((prev) => ({ ...prev, projectId: pid }));
         setQualForm((prev) => ({ ...prev, projectId: pid }));
       }
-      if (!mntForm.engineerId && (eRes.engineers || []).length > 0) {
-        const eid = String(eRes.engineers[0].id);
+      const activeEngs = (eRes.engineers || []).filter((e: any) => Number(e.is_active ?? 1) === 1);
+      if (!mntForm.engineerId && activeEngs.length > 0) {
+        const eid = String(activeEngs[0].id);
         setMntForm((prev) => ({ ...prev, engineerId: eid }));
         setQualForm((prev) => ({ ...prev, engineerId: eid }));
       }
@@ -130,21 +135,29 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
     }
   };
 
-  const handleCloseMnt = async (id: number) => {
-    setToast(null);
-    try {
-      await apiFetch(`/api/maintenance-orders/${id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          status: '闭环',
-          endDate: getLocalDateStr(),
-        }),
-      });
-      await load();
-      setToast({ type: 'ok', text: '维保工单已闭环' });
-    } catch (err: any) {
-      setToast({ type: 'err', text: err?.message || '操作失败' });
-    }
+  const handleCloseMnt = (m: any) => {
+    setDialogConfig({
+      title: `闭环维保工单（${m.order_code}）`,
+      description: '请确认实际结束日期与客户反馈（如已进入已确认月结月份，仅允许更新状态/日期/反馈）。',
+      confirmText: '确认闭环',
+      tone: 'emerald',
+      fields: [
+        { key: 'endDate', label: '实际结束日期', type: 'date', required: true, defaultValue: getLocalDateStr() },
+        { key: 'customerFeedback', label: '客户反馈 / 处理结论', type: 'textarea', defaultValue: m.customer_feedback || '' },
+      ],
+      onConfirm: async (vals) => {
+        await apiFetch(`/api/maintenance-orders/${m.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            status: '闭环',
+            endDate: vals.endDate || getLocalDateStr(),
+            customerFeedback: vals.customerFeedback ?? m.customer_feedback ?? '',
+          }),
+        });
+        await load();
+        setToast({ type: 'ok', text: '维保工单已闭环' });
+      },
+    });
   };
 
   const handleCreateQual = async (e: React.FormEvent) => {
@@ -171,22 +184,39 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
     }
   };
 
-  const handleCloseQual = async (id: number) => {
-    setToast(null);
-    try {
-      await apiFetch(`/api/quality-records/${id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ isClosed: true, resolution: '已整改闭环并复验通过' }),
-      });
-      await load();
-      setToast({ type: 'ok', text: '质量记录已标记闭环' });
-    } catch (err: any) {
-      setToast({ type: 'err', text: err?.message || '标记闭环失败' });
-    }
+  const handleCloseQual = (q: any) => {
+    setDialogConfig({
+      title: `标记质量记录闭环（${q.record_code}）`,
+      description: '请确认整改处理方案后标记闭环：',
+      confirmText: '标记闭环',
+      tone: 'emerald',
+      fields: [
+        {
+          key: 'resolution',
+          label: '整改处理结论',
+          type: 'textarea',
+          required: true,
+          defaultValue: q.resolution || '已整改闭环并复验通过',
+        },
+      ],
+      onConfirm: async (vals) => {
+        await apiFetch(`/api/quality-records/${q.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            isClosed: true,
+            resolution: String(vals.resolution || q.resolution || '已整改闭环并复验通过').trim(),
+          }),
+        });
+        await load();
+        setToast({ type: 'ok', text: '质量记录已标记闭环' });
+      },
+    });
   };
 
   const openMntTimesheet = async (m: any) => {
     setMntTsTarget(m);
+    const todayStr = getLocalDateStr();
+    const curWeekCode = dateStrToWeekCode(todayStr);
     const defaultH = Math.min(24, Math.max(1, Math.round(Number(m.planned_hours || 4))));
     const isPmProxyForOther =
       user.role === 'pm' && Number(m.engineer_id) !== Number(user.engineerId || -1);
@@ -200,16 +230,17 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
           d.dispatch_status === '已派工' &&
           Number(d.remaining_reportable_hours || 0) > 0
       );
+      const curWkDsp = myDsp.filter((d: any) => d.week_code === curWeekCode);
       setMntDispatches(myDsp);
       setMntTsForm({
-        workDate: getLocalDateStr(),
+        workDate: todayStr,
         hours: defaultH,
         workCategory: isDispatcherProxyForOther
           ? '内部支持'
-          : myDsp.length > 0 || isPmProxyForOther
+          : curWkDsp.length > 0 || isPmProxyForOther
           ? '项目有效工时'
           : '内部支持',
-        dispatchId: !isDispatcherProxyForOther && myDsp.length > 0 ? String(myDsp[0].id) : '',
+        dispatchId: !isDispatcherProxyForOther && curWkDsp.length > 0 ? String(curWkDsp[0].id) : '',
         workContent: `[维保 ${m.order_code}] ${m.description}`,
       });
     } catch (err: any) {
@@ -345,14 +376,21 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
                 <th className="px-4 py-3">维保内容</th>
                 <th className="px-4 py-3">计划工时 / 起止</th>
                 <th className="px-4 py-3">状态</th>
-                {canManageMaintenance && <th className="px-4 py-3 text-right">操作</th>}
+                {(canManageMaintenance || user.role === 'engineer') && <th className="px-4 py-3 text-right">操作</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {orders.map((m) => (
                 <tr key={m.id}>
                   <td className="px-4 py-3">
-                    <div className="font-mono font-semibold">{m.order_code}</div>
+                    <div className="font-mono font-semibold flex items-center gap-1.5">
+                      <span>{m.order_code}</span>
+                      {Number(m.has_complaint || 0) === 1 && (
+                        <span className="px-1.5 py-0.5 text-[10px] rounded bg-rose-100 text-rose-700 font-medium">
+                          客诉
+                        </span>
+                      )}
+                    </div>
                     <div className="text-slate-500">{m.maintenance_type}</div>
                   </td>
                   <td className="px-4 py-3 font-medium text-slate-800">{m.project_name}</td>
@@ -380,21 +418,29 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
                       {m.status}
                     </span>
                   </td>
-                  {canManageMaintenance && (
+                  {(canManageMaintenance || user.role === 'engineer') && (
                     <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
-                      <button
-                        onClick={() => openMntTimesheet(m)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded cursor-pointer"
-                      >
-                        <Clock className="w-3 h-3" /> 记报工
-                      </button>
-                      {m.status !== '闭环' && (
-                        <button
-                          onClick={() => handleCloseMnt(m.id)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-600 text-white rounded cursor-pointer"
-                        >
-                          <CheckCircle2 className="w-3 h-3" /> 闭环
-                        </button>
+                      {m.status !== '闭环' ? (
+                        <>
+                          {(canManageMaintenance || Number(m.engineer_id) === Number(user.engineerId || -1)) && (
+                            <button
+                              onClick={() => openMntTimesheet(m)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded cursor-pointer"
+                            >
+                              <Clock className="w-3 h-3" /> 记报工
+                            </button>
+                          )}
+                          {canManageMaintenance && (
+                            <button
+                              onClick={() => handleCloseMnt(m)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-600 text-white rounded cursor-pointer"
+                            >
+                              <CheckCircle2 className="w-3 h-3" /> 闭环
+                            </button>
+                          )}
+                        </>
+                      ) : (
+                        <span className="text-slate-400">已闭环</span>
                       )}
                     </td>
                   )}
@@ -462,7 +508,7 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
                     <td className="px-4 py-3 text-right">
                       {!q.is_closed && (
                         <button
-                          onClick={() => handleCloseQual(q.id)}
+                          onClick={() => handleCloseQual(q)}
                           className="px-2.5 py-1 bg-emerald-600 text-white rounded cursor-pointer"
                         >
                           标记闭环
@@ -515,7 +561,7 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
                   onChange={(e) => setMntForm({ ...mntForm, engineerId: e.target.value })}
                   className="px-3 py-2 border border-slate-300 rounded-lg"
                 >
-                  {engineers.map((eng) => (
+                  {activeEngineers.map((eng) => (
                     <option key={eng.id} value={eng.id}>{eng.name}</option>
                   ))}
                 </select>
@@ -615,7 +661,7 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
                   onChange={(e) => setQualForm({ ...qualForm, engineerId: e.target.value })}
                   className="px-3 py-2 border border-slate-300 rounded-lg"
                 >
-                  {engineers.map((eng) => (
+                  {activeEngineers.map((eng) => (
                     <option key={eng.id} value={eng.id}>{eng.name}</option>
                   ))}
                 </select>
@@ -728,7 +774,25 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
                     type="date"
                     required
                     value={mntTsForm.workDate}
-                    onChange={(e) => setMntTsForm({ ...mntTsForm, workDate: e.target.value })}
+                    onChange={(e) => {
+                      const nextDate = e.target.value;
+                      const nextWk = dateStrToWeekCode(nextDate);
+                      const matchingDsp = nextWk
+                        ? mntDispatches.filter((d) => d.week_code === nextWk)
+                        : mntDispatches;
+                      const curStillValid = matchingDsp.some(
+                        (d) => String(d.id) === String(mntTsForm.dispatchId)
+                      );
+                      setMntTsForm({
+                        ...mntTsForm,
+                        workDate: nextDate,
+                        dispatchId: curStillValid
+                          ? mntTsForm.dispatchId
+                          : matchingDsp[0]
+                          ? String(matchingDsp[0].id)
+                          : '',
+                      });
+                    }}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg"
                   />
                 </div>
@@ -778,9 +842,16 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
                   );
                 })()}
               </div>
-              {mntTsForm.workCategory === '项目有效工时' && (
+              {mntTsForm.workCategory === '项目有效工时' && (() => {
+                const targetWk = dateStrToWeekCode(mntTsForm.workDate);
+                const weekFilteredDispatches = targetWk
+                  ? mntDispatches.filter((d) => d.week_code === targetWk)
+                  : mntDispatches;
+                return (
                 <div>
-                  <label className="block font-medium text-slate-700 mb-1">关联派工单</label>
+                  <label className="block font-medium text-slate-700 mb-1">
+                    关联派工单{targetWk ? `（${targetWk}）` : ''}
+                  </label>
                   <select
                     required
                     value={mntTsForm.dispatchId}
@@ -788,14 +859,15 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg"
                   >
                     <option value="">请选择派工单...</option>
-                    {mntDispatches.map((d) => (
+                    {weekFilteredDispatches.map((d) => (
                       <option key={d.id} value={d.id}>
                         {d.dispatch_code} ({d.week_code} · 剩 {d.remaining_reportable_hours}h)
                       </option>
                     ))}
                   </select>
                 </div>
-              )}
+                );
+              })()}
               <div>
                 <label className="block font-medium text-slate-700 mb-1">维保工作内容 *</label>
                 <textarea
@@ -817,6 +889,8 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
           </div>
         </div>
       )}
+
+      <ActionDialog config={dialogConfig} onClose={() => setDialogConfig(null)} />
     </div>
   );
 };

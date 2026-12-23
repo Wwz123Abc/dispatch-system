@@ -4,8 +4,9 @@ import {
   getCurrentWeekCode,
   getLocalDateStr,
   getLocalDateTimeStr,
+  getMonthOverlappingWeeks,
 } from '../src/shared/domain.js';
-import { getEngineerWeeklyQuotaSummary } from './helpers.js';
+import { dateToWeekCode, getEngineerWeeklyQuotaSummary } from './helpers.js';
 
 export interface WecomConfigRow {
   id: number;
@@ -803,20 +804,22 @@ export async function sendWecomTextCard(params: {
     await getWecomAccessToken();
   } catch (err: any) {
     const errMsg = err?.message || '获取 token 失败';
-    for (const u of cleanUsers) {
-      db.prepare(
-        `INSERT INTO wecom_notify_logs (event_type, biz_key, receiver_user_id, receiver_name, wecom_userid, title, content, status, error_msg)
-         VALUES (?, ?, ?, ?, ?, ?, ?, '失败', ?)`
-      ).run(
-        params.eventType,
-        params.bizKey || '',
-        u.userId ?? null,
-        u.displayName || '',
-        u.wecomUserid,
-        params.title,
-        params.description,
-        errMsg
-      );
+    if (db.isOpen) {
+      for (const u of cleanUsers) {
+        db.prepare(
+          `INSERT INTO wecom_notify_logs (event_type, biz_key, receiver_user_id, receiver_name, wecom_userid, title, content, status, error_msg)
+           VALUES (?, ?, ?, ?, ?, ?, ?, '失败', ?)`
+        ).run(
+          params.eventType,
+          params.bizKey || '',
+          u.userId ?? null,
+          u.displayName || '',
+          u.wecomUserid,
+          params.title,
+          params.description,
+          errMsg
+        );
+      }
     }
     return { sentCount: 0, failedCount: cleanUsers.length };
   }
@@ -850,6 +853,41 @@ export async function sendWecomTextCard(params: {
       );
       if (!ok || resData.errcode !== 0) {
         failedCount += 1;
+        if (db.isOpen) {
+          db.prepare(
+            `INSERT INTO wecom_notify_logs (event_type, biz_key, receiver_user_id, receiver_name, wecom_userid, title, content, status, error_msg)
+             VALUES (?, ?, ?, ?, ?, ?, ?, '失败', ?)`
+          ).run(
+            params.eventType,
+            params.bizKey || '',
+            u.userId ?? null,
+            u.displayName || '',
+            u.wecomUserid,
+            params.title,
+            params.description,
+            `${resData.errcode ?? status}: ${resData.errmsg || '发送失败'}`
+          );
+        }
+      } else {
+        sentCount += 1;
+        if (db.isOpen) {
+          db.prepare(
+            `INSERT INTO wecom_notify_logs (event_type, biz_key, receiver_user_id, receiver_name, wecom_userid, title, content, status, error_msg)
+             VALUES (?, ?, ?, ?, ?, ?, ?, '成功', '')`
+          ).run(
+            params.eventType,
+            params.bizKey || '',
+            u.userId ?? null,
+            u.displayName || '',
+            u.wecomUserid,
+            params.title,
+            params.description
+          );
+        }
+      }
+    } catch (err: any) {
+      failedCount += 1;
+      if (db.isOpen) {
         db.prepare(
           `INSERT INTO wecom_notify_logs (event_type, biz_key, receiver_user_id, receiver_name, wecom_userid, title, content, status, error_msg)
            VALUES (?, ?, ?, ?, ?, ?, ?, '失败', ?)`
@@ -861,38 +899,9 @@ export async function sendWecomTextCard(params: {
           u.wecomUserid,
           params.title,
           params.description,
-          `${resData.errcode ?? status}: ${resData.errmsg || '发送失败'}`
-        );
-      } else {
-        sentCount += 1;
-        db.prepare(
-          `INSERT INTO wecom_notify_logs (event_type, biz_key, receiver_user_id, receiver_name, wecom_userid, title, content, status, error_msg)
-           VALUES (?, ?, ?, ?, ?, ?, ?, '成功', '')`
-        ).run(
-          params.eventType,
-          params.bizKey || '',
-          u.userId ?? null,
-          u.displayName || '',
-          u.wecomUserid,
-          params.title,
-          params.description
+          err?.message || '网络异常'
         );
       }
-    } catch (err: any) {
-      failedCount += 1;
-      db.prepare(
-        `INSERT INTO wecom_notify_logs (event_type, biz_key, receiver_user_id, receiver_name, wecom_userid, title, content, status, error_msg)
-         VALUES (?, ?, ?, ?, ?, ?, ?, '失败', ?)`
-      ).run(
-        params.eventType,
-        params.bizKey || '',
-        u.userId ?? null,
-        u.displayName || '',
-        u.wecomUserid,
-        params.title,
-        params.description,
-        err?.message || '网络异常'
-      );
     }
   }
   return { sentCount, failedCount };
@@ -1132,7 +1141,7 @@ async function runWecomRemindersTick(): Promise<void> {
     const cfg = getWecomConfig();
     if (!isWecomReady(cfg) || cfg.notify_enabled !== 1) return;
 
-    const { year, month, day, dayOfWeek, hour, monthCode } = getShanghaiClock();
+    const { year, month, day, dayOfWeek, hour, todayStr, monthCode } = getShanghaiClock();
     const fridayHour = Number.isFinite(Number(cfg.remind_friday_hour))
       ? Number(cfg.remind_friday_hour ?? 16)
       : 16;
@@ -1142,7 +1151,7 @@ async function runWecomRemindersTick(): Promise<void> {
 
     // 1. 周五下午提醒未补全本周工时的工程师（按当周可用额度动态判断）
     if (cfg.remind_friday_enabled === 1 && dayOfWeek === 5 && hour >= fridayHour) {
-      const weekCode = getCurrentWeekCode();
+      const weekCode = dateToWeekCode(todayStr);
       const bizKey = `friday_${weekCode}`;
       const engUsers = db
         .prepare(
@@ -1188,6 +1197,11 @@ async function runWecomRemindersTick(): Promise<void> {
     const lastDayOfMonth = new Date(year, month, 0).getDate();
     if (cfg.remind_monthend_enabled === 1 && day >= lastDayOfMonth - 1 && hour >= monthendHour) {
       const bizKey = `monthend_${monthCode}`;
+      const overlapWks = getMonthOverlappingWeeks(monthCode).map((w: { weekCode: string }) => w.weekCode);
+      const monthCond =
+        overlapWks.length > 0
+          ? `(substr(TRIM(t.work_date), 1, 7) = ? OR (t.report_cycle_type = '每周报工' AND t.week_code IN (${overlapWks.map(() => '?').join(',')})))`
+          : `substr(TRIM(t.work_date), 1, 7) = ?`;
       const pmPending = db
         .prepare(
           `SELECT u.id as user_id, u.display_name, u.wecom_userid, COUNT(t.id) as pending_cnt
@@ -1195,12 +1209,12 @@ async function runWecomRemindersTick(): Promise<void> {
            JOIN projects p ON p.id = t.project_id
            JOIN users u ON u.id = p.pm_user_id
            WHERE t.status = '待审'
-             AND substr(TRIM(t.work_date), 1, 7) = ?
+             AND ${monthCond}
              AND u.is_active = 1
              AND u.wecom_userid IS NOT NULL AND u.wecom_userid != ''
            GROUP BY u.id`
         )
-        .all(monthCode) as {
+        .all(monthCode, ...overlapWks) as {
         user_id: number;
         display_name: string;
         wecom_userid: string;
@@ -1222,10 +1236,10 @@ async function runWecomRemindersTick(): Promise<void> {
 
       const nonProjPending = db
         .prepare(
-          `SELECT COUNT(*) as cnt FROM timesheets
-           WHERE status = '待审' AND project_id IS NULL AND substr(TRIM(work_date), 1, 7) = ?`
+          `SELECT COUNT(*) as cnt FROM timesheets t
+           WHERE t.status = '待审' AND t.project_id IS NULL AND ${monthCond}`
         )
-        .get(monthCode) as { cnt: number };
+        .get(monthCode, ...overlapWks) as { cnt: number };
       if (Number(nonProjPending?.cnt || 0) > 0) {
         const nonProjBizKey = `monthend_nonproj_${monthCode}`;
         const dispatchAdmins = getBoundUsersByRoles(['dispatcher', 'admin']);

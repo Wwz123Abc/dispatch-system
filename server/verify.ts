@@ -1837,14 +1837,14 @@ async function run() {
       pmToken
     );
     assert.equal(p15Other.status, 201);
-    // eng 8 在 2026-W48 申请周六 4h + 周日 4h，项目归属 p15Id
+    // eng 8 在 2026-W52 申请周六 4h + 周日 4h，项目归属 p15Id
     const qOtRes = await req(
       '/api/weekly-quotas',
       {
         method: 'PUT',
         body: JSON.stringify({
           engineerId: 8,
-          weekCode: '2026-W48',
+          weekCode: '2026-W52',
           satOvertimeHours: 4,
           satProjectId: p15Id,
           satOvertimeReason: '周六联调',
@@ -1862,11 +1862,11 @@ async function run() {
       {
         method: 'POST',
         body: JSON.stringify({
-          weekCode: '2026-W48',
+          weekCode: '2026-W52',
           projectId: p15Id,
           engineerId: 8,
           dispatchHours: 4,
-          dispatchDates: ['2026-11-28', '2026-11-29'], // 周六+周日
+          dispatchDates: ['2026-12-26', '2026-12-27'], // 周六+周日
         }),
       },
       pmToken
@@ -1877,11 +1877,11 @@ async function run() {
       {
         method: 'POST',
         body: JSON.stringify({
-          weekCode: '2026-W48',
+          weekCode: '2026-W52',
           projectId: p15Other.data.id,
           engineerId: 8,
           dispatchHours: 4,
-          dispatchDates: ['2026-11-28'], // 同人同周另一项目周六
+          dispatchDates: ['2026-12-26'], // 同人同周另一项目周六
         }),
       },
       pmToken
@@ -1891,10 +1891,10 @@ async function run() {
     // 顺序 A: 周六批+周日驳回 -> 双休单须保持 1.0x；双休两天均批准 -> 才升为 1.5x；且另一项目不受影响保持 1.0x
     assert.equal((await req(`/api/weekly-quotas/${qId}/approve-overtime`, { method: 'POST', body: JSON.stringify({ dayType: 'sat', decision: '已批准' }) }, pmToken)).status, 200);
     assert.equal((await req(`/api/weekly-quotas/${qId}/approve-overtime`, { method: 'POST', body: JSON.stringify({ dayType: 'sun', decision: '驳回' }) }, pmToken)).status, 200);
-    const w48Partial = (await req('/api/dispatches?weekCode=2026-W48', {}, pmToken)).data.dispatches;
+    const w48Partial = (await req('/api/dispatches?weekCode=2026-W52', {}, pmToken)).data.dispatches;
     assert.equal(w48Partial.find((d: any) => d.id === satSunDisp.data.id).overtime_multiplier, 1.0, '周六已批+周日驳回时双休派工不可放大为1.5x');
     assert.equal((await req(`/api/weekly-quotas/${qId}/approve-overtime`, { method: 'POST', body: JSON.stringify({ dayType: 'sun', decision: '已批准' }) }, pmToken)).status, 200);
-    const w48AfterA = (await req('/api/dispatches?weekCode=2026-W48', {}, pmToken)).data.dispatches;
+    const w48AfterA = (await req('/api/dispatches?weekCode=2026-W52', {}, pmToken)).data.dispatches;
     assert.equal(w48AfterA.find((d: any) => d.id === satSunDisp.data.id).overtime_multiplier, 1.5, '周六+周日均批准，双休派工应为1.5x');
     assert.equal(w48AfterA.find((d: any) => d.id === otherProjSatDisp.data.id).overtime_multiplier, 1.0, '加班审批不可跨项目误命中其他项目的周末派工');
 
@@ -1902,7 +1902,7 @@ async function run() {
     assert.equal((await req(`/api/weekly-quotas/${qId}/approve-overtime`, { method: 'POST', body: JSON.stringify({ dayType: 'sat', decision: '驳回' }) }, pmToken)).status, 200);
     assert.equal((await req(`/api/weekly-quotas/${qId}/approve-overtime`, { method: 'POST', body: JSON.stringify({ dayType: 'sun', decision: '已批准' }) }, pmToken)).status, 200);
     assert.equal((await req(`/api/weekly-quotas/${qId}/approve-overtime`, { method: 'POST', body: JSON.stringify({ dayType: 'sat', decision: '已批准' }) }, pmToken)).status, 200);
-    const w48AfterB = (await req('/api/dispatches?weekCode=2026-W48', {}, pmToken)).data.dispatches;
+    const w48AfterB = (await req('/api/dispatches?weekCode=2026-W52', {}, pmToken)).data.dispatches;
     assert.equal(w48AfterB.find((d: any) => d.id === satSunDisp.data.id).overtime_multiplier, 1.5, '审批顺序颠倒结果必须一致');
 
     // #05 修改已批周六加班工时 4h -> 6h（回到待批），原派工必须立即重置为 1.0x
@@ -1914,7 +1914,7 @@ async function run() {
             method: 'PUT',
             body: JSON.stringify({
               engineerId: 8,
-              weekCode: '2026-W48',
+              weekCode: '2026-W52',
               satOvertimeHours: 6,
               satProjectId: p15Id,
               satOvertimeReason: '变更加班工时',
@@ -1925,7 +1925,7 @@ async function run() {
       ).status,
       200
     );
-    const w48AfterEditOt = (await req('/api/dispatches?weekCode=2026-W48', {}, pmToken)).data.dispatches;
+    const w48AfterEditOt = (await req('/api/dispatches?weekCode=2026-W52', {}, pmToken)).data.dispatches;
     const resetRow = w48AfterEditOt.find((d: any) => d.id === satSunDisp.data.id);
     assert.equal(resetRow.overtime_approved, 0);
     assert.equal(resetRow.overtime_multiplier, 1.0, '加班回到待批后原派工倍率必须立即重置为1.0');
@@ -2182,8 +2182,8 @@ async function run() {
     );
     assert.equal(
       (await req(`/api/timesheets/${tsOverRes.data.id}/review`, { method: 'POST', body: JSON.stringify({ decision: '通过' }) }, pmToken)).status,
-      400,
-      '派工已报满时恢复驳回单必须拦截'
+      200,
+      'P0-3: PM/管理员更正或复核后允许恢复通过原超派工驳回单'
     );
 
     // #12 每日报工单笔 > 24h 与每周报工单笔 > 84h 拦截（含批量代报与普通报工）
@@ -2994,8 +2994,8 @@ async function run() {
     );
 
     // 18e. #05 仅修改请假时数不可改变已完成派工的 1.5x 加班倍率
-    const qW48Eng8 = (await req('/api/weekly-quotas?weekCode=2026-W48', {}, adminToken)).data.quotas.find((q: any) => q.engineerId === 8);
-    // 重新批准 W48 周六加班使未完成派工恢复 1.5x，随后完成派工再改请假
+    const qW48Eng8 = (await req('/api/weekly-quotas?weekCode=2026-W52', {}, adminToken)).data.quotas.find((q: any) => q.engineerId === 8);
+    // 重新批准 W52 周六加班使未完成派工恢复 1.5x，随后完成派工再改请假
     assert.equal(
       (await req(`/api/weekly-quotas/${qW48Eng8.quotaId}/approve-overtime`, { method: 'POST', body: JSON.stringify({ dayType: 'sat', decision: '已批准' }) }, pmToken)).status,
       200
@@ -3005,11 +3005,11 @@ async function run() {
       {
         method: 'POST',
         body: JSON.stringify({
-          weekCode: '2026-W48',
+          weekCode: '2026-W52',
           projectId: p18Id,
           engineerId: 7,
           dispatchHours: 4,
-          dispatchDates: ['2026-11-28'],
+          dispatchDates: ['2026-12-26'],
         }),
       },
       pmToken
@@ -3021,7 +3021,7 @@ async function run() {
         method: 'PUT',
         body: JSON.stringify({
           engineerId: 7,
-          weekCode: '2026-W48',
+          weekCode: '2026-W52',
           satOvertimeHours: 4,
           satProjectId: p18Id,
           satOvertimeReason: '周六测试',
@@ -3040,10 +3040,10 @@ async function run() {
     );
     // 仅调整请假工时，不应改变已完成派工的 1.5x 倍率
     assert.equal(
-      (await req('/api/weekly-quotas', { method: 'PUT', body: JSON.stringify({ engineerId: 7, weekCode: '2026-W48', leaveHours: 4 }) }, adminToken)).status,
+      (await req('/api/weekly-quotas', { method: 'PUT', body: JSON.stringify({ engineerId: 7, weekCode: '2026-W52', leaveHours: 4 }) }, adminToken)).status,
       200
     );
-    const d18DoneAfterLeave = (await req(`/api/dispatches?weekCode=2026-W48&projectId=${p18Id}`, {}, pmToken)).data.dispatches.find(
+    const d18DoneAfterLeave = (await req(`/api/dispatches?weekCode=2026-W52&projectId=${p18Id}`, {}, pmToken)).data.dispatches.find(
       (d: any) => d.id === d18DoneOt.data.id
     );
     assert.equal(d18DoneAfterLeave.overtime_multiplier, 1.5, '仅修改请假时数不可改变已完成派工的1.5x加班倍率');
@@ -4334,14 +4334,14 @@ async function run() {
     const stageARow = (await req(`/api/projects/${mpProjA}`, {}, pmToken)).data.stages[0];
     const stageBRow = (await req(`/api/projects/${mpProjB}`, {}, pmToken)).data.stages[0];
     // 项目 A：先录初级 20h，再录专家 20h；项目 B：先录专家 20h，再录初级 20h
-    await req(`/api/projects/${mpProjA}/demands`, { method: 'POST', body: JSON.stringify({ stageId: stageARow.id, jobRole: '算法仿真', expLevel: '初级', demandHours: 20 }) }, pmToken);
-    await req(`/api/projects/${mpProjA}/demands`, { method: 'POST', body: JSON.stringify({ stageId: stageARow.id, jobRole: '算法仿真', expLevel: '专家', demandHours: 20 }) }, pmToken);
-    await req(`/api/projects/${mpProjB}/demands`, { method: 'POST', body: JSON.stringify({ stageId: stageBRow.id, jobRole: '算法仿真', expLevel: '专家', demandHours: 20 }) }, pmToken);
-    await req(`/api/projects/${mpProjB}/demands`, { method: 'POST', body: JSON.stringify({ stageId: stageBRow.id, jobRole: '算法仿真', expLevel: '初级', demandHours: 20 }) }, pmToken);
-    // 给项目 A 和 B 各派专家林致远（按 job_role='算法仿真' 且工程师等级='专家'）10h
-    await req('/api/dispatches', { method: 'POST', body: JSON.stringify({ projectId: mpProjA, stageName: stageARow.stage_name, engineerId: 1, weekCode: '2026-W51', jobRole: '算法仿真', dispatchHours: 10, dueDate: '2026-12-18' }) }, pmToken);
-    await req('/api/dispatches', { method: 'POST', body: JSON.stringify({ projectId: mpProjB, stageName: stageBRow.stage_name, engineerId: 1, weekCode: '2026-W51', jobRole: '算法仿真', dispatchHours: 10, dueDate: '2026-12-18' }) }, pmToken);
-    const mpCheck = await req('/api/master-plan?granularity=week&startWeek=2026-W51&horizon=1&jobRole=算法仿真', {}, pmToken);
+    await req(`/api/projects/${mpProjA}/demands`, { method: 'POST', body: JSON.stringify({ stageId: stageARow.id, jobRole: '维保调试', expLevel: '初级', demandHours: 20 }) }, pmToken);
+    await req(`/api/projects/${mpProjA}/demands`, { method: 'POST', body: JSON.stringify({ stageId: stageARow.id, jobRole: '维保调试', expLevel: '专家', demandHours: 20 }) }, pmToken);
+    await req(`/api/projects/${mpProjB}/demands`, { method: 'POST', body: JSON.stringify({ stageId: stageBRow.id, jobRole: '维保调试', expLevel: '专家', demandHours: 20 }) }, pmToken);
+    await req(`/api/projects/${mpProjB}/demands`, { method: 'POST', body: JSON.stringify({ stageId: stageBRow.id, jobRole: '维保调试', expLevel: '初级', demandHours: 20 }) }, pmToken);
+    // 给项目 A 和 B 各派专家林致远（按 job_role='维保调试' 且工程师等级='专家'）10h
+    await req('/api/dispatches', { method: 'POST', body: JSON.stringify({ projectId: mpProjA, stageName: stageARow.stage_name, engineerId: 1, weekCode: '2026-W51', jobRole: '维保调试', dispatchHours: 10, dueDate: '2026-12-18' }) }, pmToken);
+    await req('/api/dispatches', { method: 'POST', body: JSON.stringify({ projectId: mpProjB, stageName: stageBRow.stage_name, engineerId: 1, weekCode: '2026-W51', jobRole: '维保调试', dispatchHours: 10, dueDate: '2026-12-18' }) }, pmToken);
+    const mpCheck = await req('/api/master-plan?granularity=week&startWeek=2026-W51&horizon=1&jobRole=维保调试', {}, pmToken);
     const gapsA = mpCheck.data.gaps.filter((g: any) => g.projectId === mpProjA).map((g: any) => `${g.expLevel}:${g.gapHours}`).sort();
     const gapsB = mpCheck.data.gaps.filter((g: any) => g.projectId === mpProjB).map((g: any) => `${g.expLevel}:${g.gapHours}`).sort();
     assert.deepEqual(gapsA, gapsB, '主计划同岗位不同等级剩余需求不应受需求录入顺序影响');
@@ -10639,7 +10639,7 @@ async function run() {
         body: JSON.stringify({
           templateCategory: '自定义',
           planD3Date: '2030-03-29',
-          demands: [{ jobRole: '机械', expLevel: '工程师', demandHeadcount: 1, demandHours: 100 }],
+          demands: [{ jobRole: '机械', expLevel: '工程师', demandHeadcount: 1, demandHours: 200 }],
           stageAllocations: [
             { stageName: '项目立项与审批', hoursRatio: 50, costRatio: 50 },
             { stageName: '方案验证', hoursRatio: 50, costRatio: 50 },
@@ -12595,7 +12595,7 @@ async function run() {
         body: JSON.stringify({
           engineerId: eng56Id,
           reportCycleType: '每周报工',
-          workDate: '2028-06-24',
+          workDate: '2028-06-21',
           weekCode: '2028-W25',
           dispatchId: d56Id,
           workCategory: '项目有效工时',
@@ -12608,7 +12608,7 @@ async function run() {
     assert.equal(ts56a.status, 201, `56a 每周报工 28h 失败: ${JSON.stringify(ts56a.data)}`);
     assert.equal(ts56a.data.status, '通过', `56a 每周报工 28h 应免审通过，实际 ${JSON.stringify(ts56a.data)}`);
 
-    // 56b. 同日(2028-06-24)再提一条「每日报工」8h（按日行独立累计 8h <= 24h），且本周累计 36h <= 84h；
+    // 56b. 同日(2028-06-21)再提一条「每日报工」8h（按日行独立累计 8h <= 24h），且本周累计 36h <= 84h；
     // 若提交超过周上限 84h（例如再提 49h -> 累计 85h）必须被拦截
     const ts56Daily = await req(
       '/api/timesheets',
@@ -12617,7 +12617,7 @@ async function run() {
         body: JSON.stringify({
           engineerId: eng56Id,
           reportCycleType: '每日报工',
-          workDate: '2028-06-24',
+          workDate: '2028-06-21',
           weekCode: '2028-W25',
           dispatchId: d56Id,
           workCategory: '项目有效工时',
@@ -12636,7 +12636,7 @@ async function run() {
         body: JSON.stringify({
           engineerId: eng56Id,
           reportCycleType: '每日报工',
-          workDate: '2028-06-24',
+          workDate: '2028-06-21',
           weekCode: '2028-W25',
           dispatchId: d56Id,
           workCategory: '项目有效工时',
@@ -12655,7 +12655,7 @@ async function run() {
         body: JSON.stringify({
           engineerId: eng56Id,
           reportCycleType: '每周报工',
-          workDate: '2028-06-25',
+          workDate: '2028-06-22',
           weekCode: '2028-W25',
           dispatchId: d56Id,
           workCategory: '项目有效工时',
@@ -12675,7 +12675,7 @@ async function run() {
         body: JSON.stringify({
           engineerId: eng56Id,
           reportCycleType: '每周报工',
-          workDate: '2028-06-25',
+          workDate: '2028-06-22',
           weekCode: '2028-W25',
           dispatchId: d56Id,
           workCategory: '项目有效工时',
@@ -12731,7 +12731,7 @@ async function run() {
               dispatchId: d56Id,
               reportCycleType: '每周报工',
               weekCode: '2028-W25',
-              workDate: '2028-06-25',
+              workDate: '2028-06-23',
               workCategory: '项目有效工时',
               hours: 30,
               workContent: '56d批量按周代报30h直通',
@@ -13011,7 +13011,801 @@ async function run() {
 
     console.log('✅ Test 57 (月结标准单价与1.5x加班、派工完成拦截、跨月每周报工按工作日拆分、维保投诉计入) 验证通过');
 
-    console.log('✅ 全部 57 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
+    // =========================================================================
+    // Test 58: 1289f29 全量深度复审 P0/P1/P2 修复回归验证（58a-58h）
+    // =========================================================================
+    // 58a (P0-1): 跨月每周报工锁月整笔拦截 + settle-month/台账跨月纳入
+    const p1DispW49 = await req(
+      '/api/dispatches',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          projectId: 1,
+          engineerId: 1,
+          weekCode: '2026-W49',
+          stageName: '样机设计与交付',
+          dispatchHours: 8,
+          dateType: '工作日',
+          dispatchDates: ['2026-12-01', '2026-12-02'],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(p1DispW49.status, 201);
+    const crossMonthLockTs = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: 1,
+          reportCycleType: '每周报工',
+          workDate: '2026-12-04',
+          workCategory: '项目有效工时',
+          dispatchId: p1DispW49.data.id,
+          hours: 8,
+          workContent: '58a跨月每周报工锁月拦截',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(crossMonthLockTs.status, 400, '58a 跨2026-11已锁月的2026-W49每周报工必须整笔拦截');
+    assert.ok(String(crossMonthLockTs.data?.error || '').includes('每日报工'), '58a 报错应引导改用每日报工');
+
+    // 58b (P0-2): 调薪不追溯篡改已关联派工单的 reported_cost
+    const eng58Res = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerCode: 'ENG-T58',
+          name: '复审测试工58',
+          jobRole: '机械',
+          expLevel: '工程师',
+          resourceType: 'FLOAT',
+          standardRate: 350,
+          hireDate: '2026-01-01',
+          skillTags: [{ group: '技能', name: 'SolidWorks' }],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(eng58Res.status, 201);
+    const eng58Id = eng58Res.data.id;
+    const p58CostProj = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '复审快照防篡改58b',
+          customerBusiness: '新能源锂电产线',
+          projectCategory: '技术研发类',
+          templateCategory: '自定义',
+          planStartDate: '2030-01-01',
+          planD3Date: '2030-03-31',
+          baselineQuote: 0,
+          leadEngineerId: eng58Id,
+          pmUserId: 1,
+          demands: [{ stageName: '全周期', jobRole: '机械', expLevel: '工程师', demandHeadcount: 1, demandHours: 40 }],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(p58CostProj.status, 201, `58b 立项失败: ${JSON.stringify(p58CostProj.data)}`);
+    const p58CostId = p58CostProj.data.id;
+    const d58Cost = await req(
+      '/api/dispatches',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          projectId: p58CostId,
+          engineerId: eng58Id,
+          weekCode: '2030-W02',
+          stageName: '需求调研与方案设计',
+          dispatchHours: 8,
+          dateType: '工作日',
+          dispatchDates: ['2030-01-07'],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(d58Cost.status, 201);
+    const ts58Cost = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: eng58Id,
+          reportCycleType: '每日报工',
+          workDate: '2030-01-07',
+          workCategory: '项目有效工时',
+          dispatchId: d58Cost.data.id,
+          hours: 8,
+          workContent: '58b快照成本测试',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(ts58Cost.status, 201);
+    const p58Before = await req(`/api/projects/${p58CostId}`, {}, adminToken);
+    const p58ReportedCostBefore = Number(p58Before.data.project.reported_cost || 0);
+    assert.equal(
+      (
+        await req(
+          `/api/engineers/${eng58Id}`,
+          {
+            method: 'PUT',
+            body: JSON.stringify({
+              expLevel: '资深工程师',
+              standardRate: 450,
+            }),
+          },
+          adminToken
+        )
+      ).status,
+      200
+    );
+    const p58After = await req(`/api/projects/${p58CostId}`, {}, adminToken);
+    assert.equal(
+      Number(p58After.data.project.reported_cost || 0),
+      p58ReportedCostBefore,
+      '58b 工程师晋升调薪不得追溯篡改已关联派工单项目的 reported_cost'
+    );
+    // 还原 eng58Id 职级
+    await req(
+      `/api/engineers/${eng58Id}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ expLevel: '工程师', standardRate: 350 }),
+      },
+      adminToken
+    );
+
+    // 58d (P0-4): PATCH /projects/:id 空主责 400 + Core 跨业务主责拦截
+    const emptyLeadRes = await req('/api/projects/1', { method: 'PATCH', body: JSON.stringify({ leadEngineerId: '' }) }, adminToken);
+    assert.equal(emptyLeadRes.status, 400, '58d 空 leadEngineerId 应返回 400 而非 500');
+    const crossLeadRes = await req('/api/projects/1', { method: 'PATCH', body: JSON.stringify({ leadEngineerId: 3 }) }, adminToken);
+    assert.equal(crossLeadRes.status, 400, '58d 跨业务 Core 主责未审批借用应拦截');
+
+    // 58e (P0-5, P0-7): 停用账号不可绑向在职工程师，DELETE /engineers/:id 返回 blockers + canDeactivate
+    const disUserRes = await req(
+      '/api/users',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          username: 'disabled_u58',
+          password: 'Password58',
+          displayName: '停用测试账号58',
+          role: 'pm',
+          isActive: false,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(disUserRes.status, 201, `58e 创建停用账号失败: ${JSON.stringify(disUserRes.data)}`);
+    assert.equal(
+      (await req(`/api/users/${disUserRes.data.id}`, { method: 'PATCH', body: JSON.stringify({ isActive: false }) }, adminToken)).status,
+      200
+    );
+    const bindDupRes = await req(
+      `/api/users/${disUserRes.data.id}`,
+      { method: 'PATCH', body: JSON.stringify({ role: 'engineer', engineerId: 1, isActive: false }) },
+      adminToken
+    );
+    assert.equal(bindDupRes.status, 400, '58e 已停用账号绑定到已有启用账号的工程师1应被拦截');
+    const bindActiveRes = await req(
+      `/api/users/${disUserRes.data.id}`,
+      { method: 'PATCH', body: JSON.stringify({ role: 'engineer', engineerId: eng58Id, isActive: false }) },
+      adminToken
+    );
+    assert.equal(bindActiveRes.status, 200);
+    const eng58After = db.prepare(`SELECT is_active FROM engineers WHERE id = ?`).get(eng58Id) as { is_active: number };
+    assert.equal(Number(eng58After.is_active), 1, '58e 编辑已停用账号不得静默停用在职工程师');
+    const delEng1Res = await req('/api/engineers/1', { method: 'DELETE' }, adminToken);
+    assert.equal(delEng1Res.status, 400);
+    assert.ok(Array.isArray(delEng1Res.data?.blockers) && delEng1Res.data.blockers.length > 0, '58e 删除拦截应返回 blockers');
+    assert.equal(delEng1Res.data?.canDeactivate, true, '58e 删除拦截应返回 canDeactivate: true');
+
+    // 58f (P0-6, P1-9): 含已完成阶段项目晋升配比=100% + 解锁重算
+    const pre58 = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          projectCode: 'PRE-T58',
+          name: '复审售前转正式58',
+          isPresales: true,
+          customerBusiness: '新能源锂电产线',
+          projectCategory: '技术研发类',
+          templateCategory: '自定义',
+          planStartDate: '2030-01-01',
+          planD3Date: '2030-03-31',
+          baselineQuote: 0,
+          leadEngineerId: eng58Id,
+          pmUserId: 1,
+          demands: [{ stageName: '全周期', jobRole: '机械', expLevel: '工程师', demandHeadcount: 1, demandHours: 40 }],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(pre58.status, 201);
+    const pre58Id = pre58.data.id;
+    const pre58InitDetail = await req(`/api/projects/${pre58Id}`, {}, adminToken);
+    const pre58Stage1Id = pre58InitDetail.data.stages[0].id;
+    assert.equal(
+      (await req(`/api/projects/${pre58Id}/stages/${pre58Stage1Id}`, { method: 'PATCH', body: JSON.stringify({ stageStatus: '已完成' }) }, adminToken)).status,
+      200
+    );
+    assert.equal(
+      (await req(`/api/projects/${pre58Id}/promote`, { method: 'POST', body: JSON.stringify({ templateCategory: 'A类-全自研', planD3Date: '2030-03-31' }) }, adminToken)).status,
+      200
+    );
+    const pre58Detail = await req(`/api/projects/${pre58Id}`, {}, adminToken);
+    const ratioSum58 = (pre58Detail.data.stages || []).reduce((s: number, st: any) => s + Number(st.hours_ratio || 0), 0);
+    assert.ok(Math.abs(ratioSum58 - 100) <= 0.5, `58f 含已完成阶段转正后阶段占比之和应=100% (actual=${ratioSum58})`);
+    assert.equal(
+      (await req(`/api/projects/${pre58Id}/stages/allocations`, { method: 'PATCH', body: JSON.stringify({ unlockAllStages: true }) }, adminToken)).status,
+      200
+    );
+
+    // 58g (P1-1, P1-2, P1-3, P1-4): 维保已确认月结可闭环但禁改客诉 + 主计划 PM 财务脱敏
+    const mnt58Ins = db
+      .prepare(
+        `INSERT INTO maintenance_orders (order_code, project_id, maintenance_type, engineer_id, start_date, end_date, description, planned_hours, has_complaint, status, customer_feedback)
+         VALUES ('MNT-58G', 1, '质保维保', 1, '2026-11-15', '', '58g跨月闭环测试', 2, 0, '待处理', '')`
+      )
+      .run();
+    const mnt58Id = Number(mnt58Ins.lastInsertRowid);
+    assert.equal(
+      (await req(`/api/maintenance-orders/${mnt58Id}`, { method: 'PATCH', body: JSON.stringify({ status: '闭环', endDate: '2026-12-05', customerFeedback: '已解决' }) }, adminToken)).status,
+      200,
+      '58g 已确认月结月份的历史维保单应允许更新闭环状态与反馈'
+    );
+    assert.equal(
+      (await req(`/api/maintenance-orders/${mnt58Id}`, { method: 'PATCH', body: JSON.stringify({ hasComplaint: true }) }, adminToken)).status,
+      400,
+      '58g 已确认月结月份的维保单严禁修改 hasComplaint'
+    );
+    const mpPmRes = await req('/api/master-plan/demand-by-week?granularity=week&horizon=4', {}, pmToken);
+    assert.equal(mpPmRes.status, 200);
+    const nonZeroSeriesCost = (mpPmRes.data.overtimeBySeries || []).some((r: any) => Number(r.demandCost || 0) !== 0);
+    assert.equal(nonZeroSeriesCost, false, '58g PM 视角主计划 overtimeBySeries.demandCost 必须脱敏为 0');
+
+    // 58h (P1-7, P1-8, P2-6): Dashboard周次联动 + CSV留空标签保留 + DELETE AI会话
+    const dash58 = await req('/api/dashboard/overview?weekCode=2026-W50&monthCode=2026-12', {}, adminToken);
+    assert.equal(dash58.status, 200);
+    assert.ok(dash58.data.stats.totalOverDispatchCount !== undefined, '58h 工作台应返回 totalOverDispatchCount');
+    assert.ok(dash58.data.stats.weekDispatchHours !== undefined, '58h 工作台应返回 weekDispatchHours');
+    const csvInit58 = await req(
+      '/api/engineers/import-csv',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          csvText: [
+            '工号*(必填),姓名*(必填),主岗位*(必填),职级*(必填),资源类型*(必填),归属业务线,入职日期,标签-技能',
+            'ENG-T58,复审测试工58,机械,工程师,FLOAT,,2026-01-01,SolidWorks',
+          ].join('\n'),
+        }),
+      },
+      adminToken
+    );
+    assert.equal(csvInit58.status, 200);
+    assert.equal(csvInit58.data.updated, 1);
+    const csvKeepTag = await req(
+      '/api/engineers/import-csv',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          csvText: [
+            '工号*(必填),姓名*(必填),主岗位*(必填),职级*(必填),资源类型*(必填),归属业务线,入职日期,标签-技能',
+            'ENG-T58,复审测试工58,机械,工程师,FLOAT,,2026-01-01,',
+          ].join('\n'),
+        }),
+      },
+      adminToken
+    );
+    assert.equal(csvKeepTag.status, 200);
+    assert.equal(csvKeepTag.data.updated, 1);
+    const eng58AfterCsv = db.prepare(`SELECT skill_tags FROM engineers WHERE id = ?`).get(eng58Id) as { skill_tags: string };
+    assert.ok(String(eng58AfterCsv.skill_tags || '').includes('SolidWorks'), '58h CSV 留空标签列不得清空既有标签');
+    const aiSesRow = db.prepare(`SELECT id FROM ai_chat_sessions WHERE user_id = 1 ORDER BY id DESC LIMIT 1`).get() as { id: number } | undefined;
+    if (aiSesRow) {
+      assert.equal((await req(`/api/ai-assistant/sessions/${aiSesRow.id}`, { method: 'DELETE' }, adminToken)).status, 200);
+    }
+
+    console.log('✅ Test 58 (1289f29 全量深度复审 P0/P1/P2 修复回归 58a-58h) 验证通过');
+
+    // =========================================================================
+    // Test 59: Post-Suite-58 全量深度复审 19 项问题回归验证（59a-59g）
+    // =========================================================================
+    const eng59Res = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerCode: 'ENG-T59',
+          name: '复审测试工59',
+          jobRole: '机械',
+          expLevel: '工程师',
+          resourceType: 'FLOAT',
+          standardRate: 350,
+          joinDate: '2026-01-01',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(eng59Res.status, 201, `59 创建工程师失败: ${JSON.stringify(eng59Res.data)}`);
+    const eng59Id = eng59Res.data.id;
+
+    const pmUserRow59 = db.prepare(`SELECT id FROM users WHERE role = 'pm' ORDER BY id ASC LIMIT 1`).get() as { id: number };
+    const pmUserId59 = pmUserRow59.id;
+    const proj59Res = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          projectCode: 'PRJ-T59',
+          name: '复审测试项目59',
+          customerBusiness: 'BD1研发',
+          projectCategory: '技术研发类',
+          templateCategory: 'A类-全新研发',
+          planStartDate: '2026-10-01',
+          planD3Date: '2027-06-30',
+          baselineQuote: 600000,
+          leadEngineerId: eng59Id,
+          pmUserId: pmUserId59,
+          applyTemplate: true,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(proj59Res.status, 201, `59 创建项目失败: ${JSON.stringify(proj59Res.data)}`);
+    const proj59Id = proj59Res.data.id;
+
+    const proj59Detail = await req(`/api/projects/${proj59Id}`, {}, adminToken);
+    const proj59Stage0 = proj59Detail.data.stages[0].stage_name;
+
+    // 59a (P0-S58-1): 锁月后伪造 req.body.weekCode 不可绕过跨月「每周报工」锁月；工作日派工单不可用周六/周日填「每周报工」
+    const forgedCrossTs = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: 1,
+          reportCycleType: '每周报工',
+          workDate: '2026-12-04',
+          weekCode: '2026-W50',
+          dispatchId: p1DispW49.data.id,
+          workCategory: '项目有效工时',
+          hours: 8,
+          workContent: '59a伪造weekCode绕过锁月探针',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(forgedCrossTs.status, 400, '59a 传入伪造 weekCode 必须被 400 拦截');
+
+    const d59WdRes = await req(
+      '/api/dispatches/batch',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          weekCode: '2026-W50',
+          projectId: proj59Id,
+          items: [
+            {
+              engineerId: eng59Id,
+              stageName: proj59Stage0,
+              jobRole: '机械',
+              expLevel: '工程师',
+              dispatchHours: 24,
+              dispatchDates: ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11'],
+            },
+          ],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(d59WdRes.status, 201);
+    const d59WdId = d59WdRes.data.ids[0];
+    const weekendWeeklyAnchor = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: eng59Id,
+          reportCycleType: '每周报工',
+          workDate: '2026-12-12',
+          dispatchId: d59WdId,
+          workCategory: '项目有效工时',
+          hours: 16,
+          workContent: '59a工作日派工周末锚点每周报工',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(weekendWeeklyAnchor.status, 400, '59a 工作日派工单使用周六填每周报工必须拦截');
+
+    // 59b (P0-S58-2): 「周末双休加班」1.5x 派工单周二填每周报工必拦；PATCH /dispatches/:id 锁月及有报工禁切倍率
+    const ot59Approve = await req(
+      '/api/weekly-quotas',
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          engineerId: eng59Id,
+          weekCode: '2027-W02',
+          satOvertimeHours: 8,
+          satOvertimeReason: '59b双休加班验证',
+          satProjectId: proj59Id,
+          satOvertimeStatus: '已批准',
+          sunOvertimeHours: 8,
+          sunOvertimeReason: '59b双休加班验证',
+          sunProjectId: proj59Id,
+          sunOvertimeStatus: '已批准',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(ot59Approve.status, 200);
+    const d59WeRes = await req(
+      '/api/dispatches/batch',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          weekCode: '2027-W02',
+          projectId: proj59Id,
+          items: [
+            {
+              engineerId: eng59Id,
+              stageName: proj59Stage0,
+              jobRole: '机械',
+              expLevel: '工程师',
+              dispatchHours: 16,
+              dispatchDates: ['2027-01-16', '2027-01-17'],
+            },
+          ],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(d59WeRes.status, 201);
+    const d59WeId = d59WeRes.data.ids[0];
+    const weWrongTue = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: eng59Id,
+          reportCycleType: '每周报工',
+          workDate: '2027-01-12',
+          dispatchId: d59WeId,
+          workCategory: '项目有效工时',
+          hours: 16,
+          workContent: '59b双休派工周二每周报工',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(weWrongTue.status, 400, '59b 周末双休加班派工单用周二每周报工必须 400 拦截');
+
+    const ts59SatOk = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: eng59Id,
+          reportCycleType: '每日报工',
+          workDate: '2027-01-16',
+          dispatchId: d59WeId,
+          workCategory: '项目有效工时',
+          hours: 8,
+          isOvertime: true,
+          workContent: '59b周六加班报工',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(ts59SatOk.status, 201, `59b 周六报工失败: ${JSON.stringify(ts59SatOk.data)}`);
+    const patchSwitchType = await req(
+      `/api/dispatches/${d59WeId}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({
+          dispatchDates: ['2027-01-11', '2027-01-12'],
+          revisionReason: '尝试跨工作日与周末切换倍率',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(patchSwitchType.status, 400, '59b 已有非驳回报工时禁止跨工作日与周末修改派工类型');
+    const patchLockedCross = await req(
+      `/api/dispatches/${p1DispW49.data.id}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ dispatchHours: 10, revisionReason: '尝试修改锁月周派工' }),
+      },
+      pmToken
+    );
+    assert.equal(patchLockedCross.status, 400, '59b 涉及已锁月周次的派工修订必须被拦截');
+
+    // 59c (P0-S58-3): 自动收口已完成派工单退回重报不归零、不扩增上限、且校验历史在组期
+    const eng59cRes = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerCode: 'ENG-T59C',
+          name: '复审测试工59C',
+          jobRole: '机械',
+          expLevel: '工程师',
+          resourceType: 'FLOAT',
+          standardRate: 350,
+          joinDate: '2026-01-01',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(eng59cRes.status, 201);
+    const eng59cId = eng59cRes.data.id;
+    await req(
+      `/api/projects/${proj59Id}/members`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: eng59cId,
+          memberRole: '协助工程师',
+          assignedJobRole: '机械',
+        }),
+      },
+      adminToken
+    );
+    const todayStr59c = new Date().toISOString().slice(0, 10);
+    const d59cRes = await req(
+      '/api/dispatches/batch',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          weekCode: '2026-W52',
+          projectId: proj59Id,
+          items: [
+            {
+              engineerId: eng59cId,
+              stageName: proj59Stage0,
+              jobRole: '机械',
+              expLevel: '工程师',
+              dispatchHours: 24,
+              dispatchDates: ['2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24', '2026-12-25'],
+            },
+          ],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(d59cRes.status, 201);
+    const d59cId = d59cRes.data.ids[0];
+    const ts59cRes = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: eng59cId,
+          reportCycleType: '每日报工',
+          workDate: todayStr59c,
+          dispatchId: d59cId,
+          workCategory: '项目有效工时',
+          hours: 8,
+          workContent: '59c自动收口上线验证',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(ts59cRes.status, 201);
+    const ts59cId = ts59cRes.data.id;
+    const mem59cRow = db
+      .prepare(`SELECT id FROM project_members WHERE project_id = ? AND engineer_id = ? AND member_status = '在组'`)
+      .get(proj59Id, eng59cId) as { id: number };
+    assert.equal(
+      (
+        await req(
+          `/api/projects/${proj59Id}/members/${mem59cRow.id}`,
+          { method: 'PATCH', body: JSON.stringify({ memberStatus: '已退出', changeReason: '59c退组自动收口' }) },
+          adminToken
+        )
+      ).status,
+      200
+    );
+    const revReject59c = await req(
+      `/api/timesheets/${ts59cId}/review`,
+      { method: 'POST', body: JSON.stringify({ decision: '驳回', rejectReason: '退回微调' }) },
+      adminToken
+    );
+    assert.equal(revReject59c.status, 200);
+    const dispAfterRej59c = db.prepare(`SELECT dispatch_hours, dispatch_status FROM dispatches WHERE id = ?`).get(d59cId) as {
+      dispatch_hours: number;
+      dispatch_status: string;
+    };
+    assert.equal(dispAfterRej59c.dispatch_hours, 8, '59c 自动收口派工单退回重报后不得清零 dispatch_hours');
+    const patchOverCap59c = await req(
+      `/api/timesheets/${ts59cId}`,
+      { method: 'PATCH', body: JSON.stringify({ hours: 24 }) },
+      adminToken
+    );
+    assert.equal(patchOverCap59c.status, 400, '59c 自动收口派工单下的驳回单不得改大超过原收口上限');
+    const revApprove59c = await req(
+      `/api/timesheets/${ts59cId}/review`,
+      { method: 'POST', body: JSON.stringify({ decision: '通过' }) },
+      adminToken
+    );
+    assert.equal(revApprove59c.status, 200, `59c 历史在组期内且未超收口上限应允许恢复通过: ${JSON.stringify(revApprove59c.data)}`);
+
+    // 59d (P1-S58-1 & P2-S58-1): 历史月结持久化 billing_rate/weighted_effective_hours 防职级晋升失真 + unlock-rerun 清空 snapshot_id
+    const att59d = await req(
+      '/api/attendance-snapshots/import-csv',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          monthCode: '2026-12',
+          csvText: '工程师编号,姓名,考勤月份,应出勤工时,实际出勤工时,请假工时,导入来源\nENG-T59C,复审测试工59C,2026-12,176,176,0,59d测试',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(att59d.status, 200);
+    assert.equal(att59d.data.errors.length, 0, `59d 考勤导入失败: ${JSON.stringify(att59d.data)}`);
+    await req('/api/settlements/calculate', { method: 'POST', body: JSON.stringify({ monthCode: '2026-12' }) }, adminToken);
+    const stlRow59 = db
+      .prepare(`SELECT id, billing_rate, weighted_effective_hours FROM monthly_settlements WHERE engineer_id = ? AND month_code = '2026-12'`)
+      .get(eng59cId) as { id: number; billing_rate: number; weighted_effective_hours: number };
+    assert.ok(stlRow59.billing_rate > 0 && Math.abs(stlRow59.weighted_effective_hours - 8) < 0.01);
+    await req(
+      `/api/settlements/${stlRow59.id}/confirm`,
+      { method: 'POST', body: JSON.stringify({ grade: 'B', reviewComment: '59d归档' }) },
+      adminToken
+    );
+    const promo59d = await req(`/api/engineers/${eng59cId}`, { method: 'PUT', body: JSON.stringify({ expLevel: '资深工程师' }) }, adminToken);
+    assert.equal(promo59d.status, 200, `59d 晋升职级失败: ${JSON.stringify(promo59d.data)}`);
+    const stlGetAfterPromo = await req(`/api/settlements?monthCode=2026-12`, {}, adminToken);
+    const eng59Stl = (stlGetAfterPromo.data.settlements || []).find((x: any) => Number(x.engineer_id) === eng59cId);
+    assert.equal(eng59Stl.billing_rate, stlRow59.billing_rate, '59d 晋升职级不得改变已归档月结 billing_rate');
+    assert.equal(eng59Stl.weighted_effective_hours, stlRow59.weighted_effective_hours, '59d 晋升职级不得改变已归档月结 weighted_effective_hours');
+
+    await req('/api/attendance-snapshots/settle-month', { method: 'POST', body: JSON.stringify({ monthCode: '2026-12' }) }, adminToken);
+    const snap59d = db
+      .prepare(`SELECT id FROM attendance_snapshots WHERE engineer_id = ? AND month_code = '2026-12' AND is_latest = 1`)
+      .get(eng59cId) as { id: number };
+    await req(
+      `/api/attendance-snapshots/${snap59d.id}/unlock-rerun`,
+      { method: 'POST', body: JSON.stringify({ mode: 'unlock', correctionReason: '59d验证清空snapshot_id' }) },
+      adminToken
+    );
+    const stlUnlocked59 = db
+      .prepare(`SELECT is_confirmed, snapshot_id FROM monthly_settlements WHERE id = ?`)
+      .get(stlRow59.id) as { is_confirmed: number; snapshot_id: number | null };
+    assert.equal(stlUnlocked59.is_confirmed, 0);
+    assert.equal(stlUnlocked59.snapshot_id, null, '59d unlock-rerun 解锁后 snapshot_id 必须置空');
+
+    // 59e (P1-S58-2 & P1-S58-3): 解锁重算清零自定义阶段预算 & PATCH /projects/:id 换主责升级已有成员角色
+    const customStageRes = await req(
+      `/api/projects/${proj59Id}/stages`,
+      { method: 'POST', body: JSON.stringify({ stageName: '自定义测试阶段59', insertIndex: 1, plannedHours: 50, plannedCost: 20000 }) },
+      adminToken
+    );
+    assert.equal(customStageRes.status, 201);
+    const unlockAllocRes = await req(
+      `/api/projects/${proj59Id}/stages/allocations`,
+      { method: 'PATCH', body: JSON.stringify({ unlockAllStages: true }) },
+      adminToken
+    );
+    assert.equal(unlockAllocRes.status, 200);
+    const customStAfter = db
+      .prepare(`SELECT planned_hours FROM project_stages WHERE project_id = ? AND stage_name = '自定义测试阶段59'`)
+      .get(proj59Id) as { planned_hours: number };
+    assert.equal(customStAfter.planned_hours, 0, '59e 解锁并按比例自动重算必须将 0% 自定义阶段清零');
+
+    await req(
+      `/api/projects/${proj59Id}/members`,
+      { method: 'POST', body: JSON.stringify({ engineerId: eng59cId, memberRole: '协助工程师', assignedJobRole: '机械' }) },
+      adminToken
+    );
+    const changeLeadRes = await req(
+      `/api/projects/${proj59Id}`,
+      { method: 'PATCH', body: JSON.stringify({ leadEngineerId: eng59cId }) },
+      adminToken
+    );
+    assert.equal(changeLeadRes.status, 200);
+    const upgradedMem = db
+      .prepare(`SELECT member_role FROM project_members WHERE project_id = ? AND engineer_id = ? AND member_status = '在组'`)
+      .get(proj59Id, eng59cId) as { member_role: string };
+    assert.equal(upgradedMem.member_role, '主责工程师', '59e 变更新主责工程师时已有在组成员须升任主责工程师');
+
+    // 59f (P1-S58-5, P1-S58-6, P1-S58-7): 已停用筛选 + 非法岗位/角色 400 + apply-template 0 行 400 & force:true 不翻倍
+    const eng59fRes = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerCode: 'ENG-T59F',
+          name: '复审测试工59F',
+          jobRole: '机械',
+          expLevel: '工程师',
+          resourceType: 'FLOAT',
+          standardRate: 350,
+          joinDate: '2026-01-01',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(eng59fRes.status, 201);
+    const eng59fId = eng59fRes.data.id;
+    const deact59f = await req(`/api/engineers/${eng59fId}`, { method: 'PUT', body: JSON.stringify({ isActive: false }) }, adminToken);
+    assert.equal(deact59f.status, 200, `59f 停用工程师失败: ${JSON.stringify(deact59f.data)}`);
+    const listDeact = await req('/api/engineers?status=已停用', {}, adminToken);
+    assert.ok((listDeact.data.engineers || []).some((e: any) => Number(e.id) === eng59fId), '59f 已停用筛选必须返回停用工程师');
+    assert.equal(
+      (
+        await req(
+          `/api/projects/${proj59Id}/demands`,
+          { method: 'POST', body: JSON.stringify({ jobRole: '不存在的岗位X', expLevel: '工程师' }) },
+          adminToken
+        )
+      ).status,
+      400,
+      '59f 非法岗位新增需求必须返回 400'
+    );
+    assert.equal(
+      (
+        await req(
+          `/api/projects/${proj59Id}/apply-template`,
+          { method: 'POST', body: JSON.stringify({ templateCategory: '不存在的0行模板', force: true }) },
+          adminToken
+        )
+      ).status,
+      400,
+      '59f 0 行模板套用必须返回 400'
+    );
+    const beforeTplDemCnt = (
+      db.prepare(`SELECT COUNT(*) as c FROM project_role_demands WHERE project_id = ?`).get(proj59Id) as { c: number }
+    ).c;
+    assert.equal(
+      (
+        await req(
+          `/api/projects/${proj59Id}/apply-template`,
+          { method: 'POST', body: JSON.stringify({ templateCategory: 'A类-全新研发', force: true }) },
+          adminToken
+        )
+      ).status,
+      200
+    );
+    const afterTplDemCnt = (
+      db.prepare(`SELECT COUNT(*) as c FROM project_role_demands WHERE project_id = ?`).get(proj59Id) as { c: number }
+    ).c;
+    assert.equal(afterTplDemCnt, beforeTplDemCnt, '59f force:true 重新套用模板不得翻倍叠加需求行');
+
+    // 59g (P1-S58-9 & P2-S58-4): AI 会话 ID 整数校验 & PM 不可保存他项目主计划草稿
+    assert.equal((await req('/api/ai-assistant/sessions/abc', { method: 'DELETE' }, adminToken)).status, 400);
+    assert.equal((await req('/api/ai-assistant/sessions/1.5', { method: 'DELETE' }, adminToken)).status, 400);
+    const otherProjRow = db
+      .prepare(`SELECT id FROM projects WHERE COALESCE(pm_user_id, -1) != ? LIMIT 1`)
+      .get(pmUserId59) as { id: number } | undefined;
+    if (otherProjRow) {
+      const pmForeignScn = await req(
+        '/api/master-plan/scenarios',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            name: '59g越权草稿',
+            sourceType: '手工拖拽',
+            items: [],
+            projectStatusChanges: [{ projectId: otherProjRow.id, targetStatus: '暂停' }],
+          }),
+        },
+        pmToken
+      );
+      assert.equal(pmForeignScn.status, 403, '59g PM 不可保存含非本人项目的主计划草稿');
+    }
+
+    console.log('✅ Test 59 (Suite 58 深度复审 19 项 P0/P1/P2 修复回归 59a-59g) 验证通过');
+
+    console.log('✅ 全部 59 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
   } finally {
     server.close();
     try {

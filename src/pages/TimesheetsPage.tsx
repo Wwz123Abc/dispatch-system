@@ -40,6 +40,8 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
   const [reviewingId, setReviewingId] = useState<number | null>(null);
   const [timesheets, setTimesheets] = useState<any[]>([]);
   const [reportable, setReportable] = useState<any[]>([]);
+  const [dailyReportedByDate, setDailyReportedByDate] = useState<Record<string, number>>({});
+  const [weekTotalReportedHours, setWeekTotalReportedHours] = useState<number | null>(null);
   const [activeProjects, setActiveProjects] = useState<any[]>([]);
   const [quota, setQuota] = useState<any>(null);
   const [showOvertimeModal, setShowOvertimeModal] = useState(false);
@@ -71,6 +73,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
       checked: boolean;
       dispatchId: number;
       dispatchCode: string;
+      dateType: string;
       engineerId: number;
       engineerName: string;
       remainingHours: number;
@@ -152,6 +155,10 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
     }
     const repList = repRes.dispatches || [];
     setReportable(repList);
+    setDailyReportedByDate(repRes.dailyReportedByDate || {});
+    setWeekTotalReportedHours(
+      repRes.weekTotalReportedHours !== undefined ? Number(repRes.weekTotalReportedHours) : null
+    );
     setActiveProjects(repRes.activeProjects || []);
     setQuota(repRes.quota || null);
     setForm((prev) => {
@@ -210,10 +217,26 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
     }
   }, []);
 
+  const isDispatchCompatibleWithBatch = (
+    dateType: string,
+    cycleType: '每周报工' | '每日报工',
+    workDate: string
+  ): boolean => {
+    const dt = String(dateType || '工作日');
+    const dow = workDate ? new Date(`${workDate}T00:00:00Z`).getUTCDay() : 1;
+    if (dt === '工作日') return dow >= 1 && dow <= 5;
+    if (cycleType === '每周报工') return false;
+    if (dt === '周六加班') return dow === 6;
+    if (dt === '周日加班') return dow === 0;
+    if (dt === '周末双休加班' || dt === '双休加班') return dow === 0 || dow === 6;
+    return false;
+  };
+
   const loadBatchDispatches = async (
     pid: string,
     targetWeek = weekCode,
-    cycleType: '每周报工' | '每日报工' = batchReportCycleType
+    cycleType: '每周报工' | '每日报工' = batchReportCycleType,
+    targetWorkDate = batchWorkDate
   ) => {
     setBatchProjectId(pid);
     if (!pid) {
@@ -227,16 +250,21 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
         (d: any) => d.dispatch_status === '已派工' && d.remaining_reportable_hours > 0
       );
       setBatchRows(
-        list.map((d: any) => ({
-          checked: true,
-          dispatchId: d.id,
-          dispatchCode: d.dispatch_code,
-          engineerId: d.engineer_id,
-          engineerName: d.engineer_name,
-          remainingHours: d.remaining_reportable_hours,
-          hours: Math.max(1, Math.min(prefillCap, Math.floor(Number(d.remaining_reportable_hours || 1)))),
-          workContent: `${d.stage_name || '项目'}本周推进交付`,
-        }))
+        list.map((d: any) => {
+          const dt = String(d.date_type || '工作日');
+          const compatible = isDispatchCompatibleWithBatch(dt, cycleType, targetWorkDate);
+          return {
+            checked: compatible,
+            dispatchId: d.id,
+            dispatchCode: d.dispatch_code,
+            dateType: dt,
+            engineerId: d.engineer_id,
+            engineerName: d.engineer_name,
+            remainingHours: d.remaining_reportable_hours,
+            hours: Math.max(1, Math.min(prefillCap, Math.floor(Number(d.remaining_reportable_hours || 1)))),
+            workContent: `${d.stage_name || '项目'}本周推进交付`,
+          };
+        })
       );
     } catch (err: any) {
       setBatchRows([]);
@@ -389,7 +417,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
     user.role === 'engineer' ? Number(user.engineerId || 0) : Number(selectedEngId || 0);
   const isWeeklyCycle = form.reportCycleType === '每周报工';
   const maxSingleHours = isWeeklyCycle ? 84 : 24;
-  const dayExistingHours = timesheets
+  const localDayExisting = timesheets
     .filter(
       (t) =>
         Number(t.engineer_id) === targetEngIdNum &&
@@ -398,16 +426,23 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
         (t.report_cycle_type || '每日报工') !== '每周报工'
     )
     .reduce((acc, t) => acc + Number(t.hours || 0), 0);
-  const weekExistingHours = quota
-    ? Number(quota.reportedHours || 0) + Number(quota.nonProjectReportedHours || 0)
-    : timesheets
-        .filter(
-          (t) =>
-            Number(t.engineer_id) === targetEngIdNum &&
-            String(t.week_code || '').toUpperCase() === weekCode.toUpperCase() &&
-            t.status !== '驳回'
-        )
-        .reduce((acc, t) => acc + Number(t.hours || 0), 0);
+  const dayExistingHours = Math.max(
+    localDayExisting,
+    Number(dailyReportedByDate[form.workDate] || 0)
+  );
+  const weekExistingHours =
+    weekTotalReportedHours !== null
+      ? weekTotalReportedHours
+      : quota
+      ? Number(quota.reportedHours || 0) + Number(quota.nonProjectReportedHours || 0)
+      : timesheets
+          .filter(
+            (t) =>
+              Number(t.engineer_id) === targetEngIdNum &&
+              String(t.week_code || '').toUpperCase() === weekCode.toUpperCase() &&
+              t.status !== '驳回'
+          )
+          .reduce((acc, t) => acc + Number(t.hours || 0), 0);
   const selectedDispatch = reportable.find((d) => String(d.id) === String(form.dispatchId));
   const previewTriggers: string[] = [];
   if (!isWeeklyCycle && form.workDate) {
@@ -777,11 +812,16 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                   <option value="">请选择派工记录...</option>
                   {reportable.map((d) => (
                     <option key={d.id} value={d.id}>
-                      [{d.week_code}] {d.project_name} · 剩 {d.remaining_reportable_hours}h/{d.dispatch_hours}h
+                      [{d.week_code}] {d.project_name} ({d.date_type || '工作日'}) · 剩 {d.remaining_reportable_hours}h/{d.dispatch_hours}h
                       {d.dispatch_status && d.dispatch_status !== '已派工' ? `（${d.dispatch_status}）` : ''}
                     </option>
                   ))}
                 </select>
+                {selectedDispatch && selectedDispatch.date_type && selectedDispatch.date_type !== '工作日' && isWeeklyCycle && (
+                  <p className="text-[11px] text-amber-700 mt-1">
+                    ⚠️ 该派工单为「{selectedDispatch.date_type}」，仅支持按「每日报工」选择对应周六/周日日期填报。
+                  </p>
+                )}
               </div>
             )}
 
@@ -1542,7 +1582,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                       const nextCycle = e.target.value as '每周报工' | '每日报工';
                       setBatchReportCycleType(nextCycle);
                       if (batchProjectId) {
-                        void loadBatchDispatches(batchProjectId, weekCode, nextCycle);
+                        void loadBatchDispatches(batchProjectId, weekCode, nextCycle, batchWorkDate);
                       }
                     }}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
@@ -1562,9 +1602,9 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                       const nextWk = dateStrToWeekCode(nextDate);
                       if (nextWk && nextWk !== weekCode) {
                         setWeekCode(nextWk);
-                        if (batchProjectId) {
-                          loadBatchDispatches(batchProjectId, nextWk);
-                        }
+                      }
+                      if (batchProjectId) {
+                        void loadBatchDispatches(batchProjectId, nextWk || weekCode, batchReportCycleType, nextDate);
                       }
                     }}
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg"
@@ -1606,7 +1646,23 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                           </td>
                           <td className="px-3 py-2">
                             <div className="font-medium text-slate-900">{row.engineerName}</div>
-                            <div className="text-slate-500 font-mono">{row.dispatchCode}</div>
+                            <div className="text-slate-500 font-mono flex items-center gap-1.5 flex-wrap">
+                              <span>{row.dispatchCode}</span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-sans ${
+                                  row.dateType === '工作日'
+                                    ? 'bg-slate-100 text-slate-600'
+                                    : 'bg-amber-50 text-amber-700 border border-amber-200'
+                                }`}
+                              >
+                                {row.dateType}
+                              </span>
+                              {!isDispatchCompatibleWithBatch(row.dateType, batchReportCycleType, batchWorkDate) && (
+                                <span className="text-[10px] font-sans text-rose-600">
+                                  与当前周期/日期不匹配
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="px-3 py-2 tabular-nums">{row.remainingHours}h</td>
                           <td className="px-3 py-2">

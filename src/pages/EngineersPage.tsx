@@ -86,6 +86,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteErr, setDeleteErr] = useState('');
   const [deleteBlockers, setDeleteBlockers] = useState<{ label: string; count: number }[]>([]);
+  const [deleteCanDeactivate, setDeleteCanDeactivate] = useState(false);
 
   const [tagGroups, setTagGroups] = useState<EngineerTagGroupItem[]>([]);
   const [engineerTags, setEngineerTags] = useState<EngineerTagItem[]>([]);
@@ -447,6 +448,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
   const matchesStatusFilter = (e: any, sf: string) => {
     if (!sf) return true;
     const { attendance, occupancy } = resolveEngineerLiveStatus(e);
+    if (sf === '已停用') return attendance === '已停用';
     if (sf === '在岗') return attendance === '在岗';
     if (sf === '出差') return attendance === '出差';
     if (sf === '休假') return attendance === '休假';
@@ -532,7 +534,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
 
   const baseFiltered = engineers.filter((e) => matchesSearchAndAttrs(e) && matchesDeptFilter(e));
 
-  const statusCounts = ENGINEER_STATUSES.reduce<Record<string, number>>((acc, st) => {
+  const statusCounts = [...ENGINEER_STATUSES, '已停用'].reduce<Record<string, number>>((acc, st) => {
     acc[st] = baseFiltered.filter((e) => matchesStatusFilter(e, st)).length;
     return acc;
   }, {});
@@ -871,6 +873,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                     {s} ({statusCounts[s] ?? 0})
                   </option>
                 ))}
+                <option value="已停用">已停用 ({statusCounts['已停用'] ?? 0})</option>
               </select>
               {(tagGroups.length > 0 || engineerTags.length > 0) && (
                 <select
@@ -1169,6 +1172,28 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                           编辑
                         </button>
                       )}
+                      {(user.role === 'admin' || user.role === 'hr') && Number(e.is_active ?? 1) === 1 && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!window.confirm(`确认停用工程师「${e.name}（${e.engineer_code}）」吗？停用后将冻结登录账号，历史项目/工时/结算完整保留。`)) return;
+                            setPageErr('');
+                            try {
+                              await apiFetch(`/api/engineers/${e.id}`, {
+                                method: 'PUT',
+                                body: JSON.stringify({ isActive: false }),
+                              });
+                              setPageNotice(`已停用工程师「${e.name}（${e.engineer_code}）」及其关联账号。`);
+                              await load();
+                            } catch (err: any) {
+                              setPageErr(err?.message || '停用失败');
+                            }
+                          }}
+                          className="px-2.5 py-1.5 text-xs font-medium text-amber-700 bg-amber-50 hover:bg-amber-100 rounded-lg cursor-pointer"
+                        >
+                          停用
+                        </button>
+                      )}
                       {(user.role === 'admin' || user.role === 'hr') && Number(e.is_active ?? 1) === 0 && (
                         <button
                           type="button"
@@ -1197,6 +1222,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                             setDeleteTarget(e);
                             setDeleteErr('');
                             setDeleteBlockers([]);
+                            setDeleteCanDeactivate(false);
                           }}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg cursor-pointer"
                           title="仅管理员可用：若无历史业务数据可安全物理删除（不影响企微）"
@@ -1445,7 +1471,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                     <input
                       type="number"
                       step="0.05"
-                      min="0.1"
+                      min="0"
                       max="1"
                       value={form.coreWarningThreshold}
                       onChange={(e) =>
@@ -2006,7 +2032,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
               >
                 取消
               </button>
-              {deleteBlockers.length > 0 && Number(deleteTarget.is_active ?? 1) !== 0 && (
+              {(deleteBlockers.length > 0 || deleteCanDeactivate) && Number(deleteTarget.is_active ?? 1) !== 0 && (
                 <button
                   type="button"
                   disabled={deleteBusy}
@@ -2038,29 +2064,33 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                 disabled={deleteBusy}
                 onClick={async () => {
                   setDeleteBusy(true);
-                  setDeleteErr('');
-                  setDeleteBlockers([]);
-                  try {
-                    const res = await apiFetch<{
-                      deletedEngineerCode: string;
-                      deletedEngineerName: string;
-                      deletedUsernames?: string[];
-                    }>(`/api/engineers/${deleteTarget.id}`, { method: 'DELETE' });
-                    setDeleteTarget(null);
-                    const accHint =
-                      res.deletedUsernames && res.deletedUsernames.length > 0
-                        ? `（同步清理关联账号：${res.deletedUsernames.join('、')}）`
-                        : '';
-                    setPageNotice(
-                      `已安全物理删除工程师「${res.deletedEngineerName}（${res.deletedEngineerCode}）」${accHint}，企业微信数据不受影响。`
-                    );
-                    await load();
-                  } catch (err: any) {
-                    setDeleteErr(err?.message || '物理删除失败');
-                    if (Array.isArray(err?.data?.blockers)) {
-                      setDeleteBlockers(err.data.blockers);
-                    }
-                  } finally {
+                    setDeleteErr('');
+                    setDeleteBlockers([]);
+                    setDeleteCanDeactivate(false);
+                    try {
+                      const res = await apiFetch<{
+                        deletedEngineerCode: string;
+                        deletedEngineerName: string;
+                        deletedUsernames?: string[];
+                      }>(`/api/engineers/${deleteTarget.id}`, { method: 'DELETE' });
+                      setDeleteTarget(null);
+                      const accHint =
+                        res.deletedUsernames && res.deletedUsernames.length > 0
+                          ? `（同步清理关联账号：${res.deletedUsernames.join('、')}）`
+                          : '';
+                      setPageNotice(
+                        `已安全物理删除工程师「${res.deletedEngineerName}（${res.deletedEngineerCode}）」${accHint}，企业微信数据不受影响。`
+                      );
+                      await load();
+                    } catch (err: any) {
+                      setDeleteErr(err?.message || '物理删除失败');
+                      if (Array.isArray(err?.data?.blockers)) {
+                        setDeleteBlockers(err.data.blockers);
+                      }
+                      if (err?.data?.canDeactivate) {
+                        setDeleteCanDeactivate(true);
+                      }
+                    } finally {
                     setDeleteBusy(false);
                   }
                 }}

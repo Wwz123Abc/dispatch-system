@@ -10,6 +10,8 @@ import {
 import {
   EXP_LEVEL_ORDER,
   getCurrentWeekCode,
+  getIsoWeekDays,
+  getWeekMonthOverlapRatio,
   normalizeExpLevel,
   type ExpLevel,
 } from '../src/shared/domain.js';
@@ -855,7 +857,7 @@ export function buildAnnualDemandActualTrend(params: AnnualTrendParams) {
   // 2. 实际有效报工工时（已终审通过的项目有效工时，按派工岗位归集以与派工趋势口径一致）
   const tsRows = db
     .prepare(
-      `SELECT t.work_date, t.hours, COALESCE(d.job_role, e.job_role) as job_role, COALESCE(d.exp_level, e.exp_level) as exp_level
+      `SELECT t.work_date, t.hours, t.report_cycle_type, t.week_code, COALESCE(d.job_role, e.job_role) as job_role, COALESCE(d.exp_level, e.exp_level) as exp_level
        FROM timesheets t
        JOIN engineers e ON e.id = t.engineer_id
        LEFT JOIN dispatches d ON d.id = t.dispatch_id
@@ -867,17 +869,52 @@ export function buildAnnualDemandActualTrend(params: AnnualTrendParams) {
     .all(...(filterRole ? [filterRole] : [])) as {
     work_date: string;
     hours: number;
+    report_cycle_type: string;
+    week_code: string;
     job_role: string;
     exp_level: string;
   }[];
 
   for (const t of tsRows) {
     if (!isValidIsoDate(String(t.work_date || '').slice(0, 10))) continue;
+    const h = Number(t.hours || 0);
+    if (h <= 0) continue;
+    const isSen = matchesSenior(t.exp_level);
+    const normWc = normalizeWeekCode(String(t.week_code || ''));
+    if (String(t.report_cycle_type || '') === '每周报工' && isValidWeekCode(normWc)) {
+      let splitApplied = false;
+      if (period === 'month') {
+        for (const b of bucketSet) {
+          const ratio = getWeekMonthOverlapRatio(normWc, b);
+          if (ratio > 0) {
+            splitApplied = true;
+            accMap[b].actual += h * ratio;
+            if (isSen) accMap[b].seniorActual += h * ratio;
+          }
+        }
+      } else {
+        const wDays = getIsoWeekDays(normWc).slice(0, 5);
+        const bucketRatio: Record<string, number> = {};
+        for (const wd of wDays) {
+          const wb = dateToBucket(wd);
+          if (bucketSet.has(wb)) {
+            bucketRatio[wb] = (bucketRatio[wb] || 0) + 0.2;
+          }
+        }
+        for (const [wb, ratio] of Object.entries(bucketRatio)) {
+          if (ratio > 0) {
+            splitApplied = true;
+            accMap[wb].actual += h * ratio;
+            if (isSen) accMap[wb].seniorActual += h * ratio;
+          }
+        }
+      }
+      if (splitApplied) continue;
+    }
     const b = dateToBucket(t.work_date);
     if (!bucketSet.has(b)) continue;
-    const h = Number(t.hours || 0);
     accMap[b].actual += h;
-    if (matchesSenior(t.exp_level)) accMap[b].seniorActual += h;
+    if (isSen) accMap[b].seniorActual += h;
   }
 
   // 3. 已派工工时（与主计划已终止/归档结算口径一致）

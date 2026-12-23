@@ -3044,7 +3044,10 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                                   >
                                     载入模拟
                                   </button>
-                                  {canApplyMasterPlan && (
+                                  {(canApplyMasterPlan ||
+                                    (user.role === 'pm' &&
+                                      sc.status === '草稿' &&
+                                      sc.created_by === user.displayName)) && (
                                     <button
                                       type="button"
                                       onClick={async () => {

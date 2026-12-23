@@ -199,21 +199,24 @@ aiAssistantRouter.post('/ai-assistant/chat', requireAuth, async (req, res) => {
     });
 
     const doneStr = getLocalDateTimeStr();
-    db.prepare(
-      `INSERT INTO ai_chat_messages
-       (session_id, user_id, role_sender, content, page_tab, source_mode, tools_used_json, citations_json, created_at)
-       VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?, ?)`
-    ).run(
-      sessionId,
-      req.user!.userId,
-      result.fullText,
-      currentTab,
-      result.sourceMode,
-      JSON.stringify(result.toolsUsed),
-      JSON.stringify(result.citations),
-      doneStr
-    );
-    db.prepare(`UPDATE ai_chat_sessions SET updated_at = ? WHERE id = ?`).run(doneStr, sessionId);
+    const stillExists = db.prepare(`SELECT 1 FROM ai_chat_sessions WHERE id = ?`).get(sessionId);
+    if (stillExists) {
+      db.prepare(
+        `INSERT INTO ai_chat_messages
+         (session_id, user_id, role_sender, content, page_tab, source_mode, tools_used_json, citations_json, created_at)
+         VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?, ?)`
+      ).run(
+        sessionId,
+        req.user!.userId,
+        result.fullText,
+        currentTab,
+        result.sourceMode,
+        JSON.stringify(result.toolsUsed),
+        JSON.stringify(result.citations),
+        doneStr
+      );
+      db.prepare(`UPDATE ai_chat_sessions SET updated_at = ? WHERE id = ?`).run(doneStr, sessionId);
+    }
   } catch (err: any) {
     sendSse({ type: 'error', error: err?.message || '智能助手处理失败，请稍后重试' });
   } finally {
@@ -373,4 +376,26 @@ aiAssistantRouter.get('/ai-assistant/admin/logs', requireAuth, requireRoles('adm
       createdAt: r.created_at,
     })),
   });
+});
+
+aiAssistantRouter.delete('/ai-assistant/sessions/:id', requireAuth, (req, res) => {
+  const sessionId = Number(req.params.id);
+  if (!Number.isInteger(sessionId) || sessionId <= 0) {
+    res.status(400).json({ error: '无效会话 ID' });
+    return;
+  }
+  const session = db
+    .prepare(`SELECT id, user_id FROM ai_chat_sessions WHERE id = ?`)
+    .get(sessionId) as { id: number; user_id: number } | undefined;
+  if (!session) {
+    res.status(404).json({ error: '会话不存在' });
+    return;
+  }
+  if (session.user_id !== req.user!.userId && req.user!.role !== 'admin') {
+    res.status(403).json({ error: '仅会话本人或系统管理员可删除该对话记录' });
+    return;
+  }
+  db.prepare(`DELETE FROM ai_chat_messages WHERE session_id = ?`).run(sessionId);
+  db.prepare(`DELETE FROM ai_chat_sessions WHERE id = ?`).run(sessionId);
+  res.json({ ok: true });
 });

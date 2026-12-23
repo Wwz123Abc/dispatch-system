@@ -122,6 +122,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
   const [promoteDemands, setPromoteDemands] = useState<CreateDemandRow[]>([]);
   const [promoteStageAllocs, setPromoteStageAllocs] = useState<StageBudgetRow[]>([]);
   const [promoteStageNames, setPromoteStageNames] = useState<string[]>([]);
+  const [promoteCompletedStages, setPromoteCompletedStages] = useState<string[]>([]);
   const [promoteStageEdited, setPromoteStageEdited] = useState(false);
   const [promoteSubmitting, setPromoteSubmitting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -138,6 +139,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
     cbbMaterialAmount: 0,
     totalMaterialAmount: 0,
     pmUserId: '',
+    leadEngineerId: '',
     cycleTag: '标准',
     importanceTag: '标准',
     customerName: '',
@@ -186,7 +188,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
     user.role === 'dispatcher' ||
     (user.role === 'pm' && Number(p?.pm_user_id || 0) === Number(user.id));
   const canMutateProject = (p: any) =>
-    canEditProject(p) && !['已终止', '归档'].includes(String(p?.status || ''));
+    canEditProject(p) && !['暂停', '已终止', '归档'].includes(String(p?.status || ''));
 
   const [createForm, setCreateForm] = useState({
     projectCode: '',
@@ -405,11 +407,15 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
             : sets.find((s: any) => s.name === prev.templateCategory)?.name ||
               sets[0]?.name ||
               prev.templateCategory;
+        const activeEngList = (eRes.engineers || []).filter(
+          (e: any) => Number(e.is_active ?? 1) !== 0 && e.status !== '休假'
+        );
+        const firstLeadId = activeEngList[0]?.id || (eRes.engineers || []).find((e: any) => Number(e.is_active ?? 1) !== 0)?.id;
         return {
           ...prev,
           leadEngineerId:
-            !prev.leadEngineerId && (eRes.engineers || []).length > 0
-              ? String(eRes.engineers[0].id)
+            !prev.leadEngineerId && firstLeadId
+              ? String(firstLeadId)
               : prev.leadEngineerId,
           pmUserId: !prev.pmUserId && defaultPm ? String(defaultPm.id) : prev.pmUserId,
           customerBusiness:
@@ -462,6 +468,8 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
       setBatchChangeReason('');
       setBatchNotes('');
       setBatchResult(null);
+      setMemberForm((prev) => ({ ...prev, engineerId: '', demandId: '', estimatedHours: '', changeReason: '' }));
+      setEditMemberTarget(null);
       setShowMemberImportModal(false);
       setMemberImportCsvText('');
       setMemberImportFileName('');
@@ -481,6 +489,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
         cbbMaterialAmount: Number(p.cbb_material_amount || 0),
         totalMaterialAmount: Number(p.total_material_amount || 0),
         pmUserId: p.pm_user_id ? String(p.pm_user_id) : '',
+        leadEngineerId: p.lead_engineer_id ? String(p.lead_engineer_id) : '',
         cycleTag: p.cycle_tag || '标准',
         importanceTag: p.importance_tag || '标准',
         customerName: p.customer_name || '',
@@ -513,6 +522,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
           cbbMaterialAmount: projEditForm.cbbMaterialAmount,
           totalMaterialAmount: projEditForm.totalMaterialAmount,
           pmUserId: projEditForm.pmUserId ? Number(projEditForm.pmUserId) : undefined,
+          leadEngineerId: projEditForm.leadEngineerId ? Number(projEditForm.leadEngineerId) : undefined,
           cycleTag: projEditForm.cycleTag,
           importanceTag: projEditForm.importanceTag,
           customerName: projEditForm.customerName,
@@ -535,7 +545,9 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
 
   const resetCreateModalState = (defaultPresales = false) => {
     const firstTplName = templateSets[0]?.name || 'A类-全新研发';
-    const defaultCat: ProjectCategory = '技术研发类';
+    const derivedCat =
+      (templateSets[0]?.project_category as ProjectCategory | undefined) || '技术研发类';
+    const defaultCat: ProjectCategory = derivedCat;
     const defaultPm = pmOptions.find((u: any) => Number(u.id) === Number(user.id)) || pmOptions[0];
     setCreateForm({
       projectCode: '',
@@ -551,7 +563,12 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
       planStartDate: getLocalDateStr(),
       planD3Date: getLocalDateOffsetStr(45),
       baselineQuote: 500000,
-      leadEngineerId: engineers[0] ? String(engineers[0].id) : '',
+      leadEngineerId: (() => {
+        const activeLead =
+          engineers.find((e) => Number(e.is_active ?? 1) !== 0 && e.status !== '休假') ||
+          engineers.find((e) => Number(e.is_active ?? 1) !== 0);
+        return activeLead ? String(activeLead.id) : '';
+      })(),
       pmUserId: defaultPm ? String(defaultPm.id) : '',
       isOpenPool: false,
       cycleTag: '标准',
@@ -614,6 +631,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
     });
     setPromoteDemands(initDemands);
     setPromoteStageNames(initialStageNames);
+    setPromoteCompletedStages([]);
     setPromoteStageAllocs(
       distributeStageBudgets(
         initialStageNames,
@@ -638,6 +656,10 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
       if (Array.isArray(dRes.stages) && dRes.stages.length > 0) {
         const actualNames = dRes.stages.map((st: any) => String(st.stage_name));
         setPromoteStageNames(actualNames);
+        const completed = dRes.stages
+          .filter((st: any) => st.stage_status === '已完成')
+          .map((st: any) => String(st.stage_name));
+        setPromoteCompletedStages(completed);
       }
       setPromoteDetailStats({
         membersCount: activeCnt,
@@ -1735,7 +1757,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center justify-end gap-1.5 pt-2 border-t border-amber-100">
-                        {canEditProject(p) && (
+                        {canEditProject(p) && p.status !== '暂停' && p.status !== '已终止' && (
                           <>
                             <button
                               type="button"
@@ -2033,7 +2055,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                   )}
                 </div>
                 <div className="flex items-center gap-2 flex-wrap justify-end">
-                  {canEditProject(p) && isPresalesProj && p.status !== '已终止' && (
+                  {canEditProject(p) && isPresalesProj && p.status !== '已终止' && p.status !== '暂停' && (
                     <button
                       onClick={() => openPromoteModal(p)}
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium rounded-lg cursor-pointer"
@@ -2417,8 +2439,35 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                       value={createForm.templateCategory}
                       onChange={(e) => {
                         const tc = e.target.value;
-                        setCreateForm({ ...createForm, templateCategory: tc });
-                        setCreateDemands(buildDemandRowsForTemplate(tc, allTemplates));
+                        const matchedSet = templateSets.find((s) => s.name === tc);
+                        const nextCat = (matchedSet?.default_project_category || createForm.projectCategory) as ProjectCategory;
+                        const nextDems = buildDemandRowsForTemplate(tc, allTemplates);
+                        setCreateForm({
+                          ...createForm,
+                          templateCategory: tc,
+                          projectCategory: nextCat,
+                        });
+                        setCreateDemands(nextDems);
+                        if (matchedSet?.default_project_category) {
+                          const totH = nextDems.reduce(
+                            (s, r) => s + Math.round(Math.max(1, r.demandHeadcount) * Math.max(0, r.perPersonHours) * 10) / 10,
+                            0
+                          );
+                          const totC = nextDems.reduce((s, r) => {
+                            const subH = Math.round(Math.max(1, r.demandHeadcount) * Math.max(0, r.perPersonHours) * 10) / 10;
+                            const rate = benchmarkMap[r.expLevel] ?? getDefaultStandardRate('工程师');
+                            return s + Math.round(subH * rate);
+                          }, 0);
+                          setStageAllocEdited(false);
+                          setCreateStageAllocations(
+                            distributeStageBudgets(
+                              getStageNamesForCategory(nextCat, stageTemplates),
+                              totH,
+                              totC,
+                              'default'
+                            )
+                          );
+                        }
                       }}
                       className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
                     >
@@ -3169,16 +3218,23 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                             {promoteStageAllocs.map((st, idx) => {
                               const hr = sumH > 0 ? (Number(st.plannedHours || 0) / sumH) * 100 : 0;
                               const cr = sumC > 0 ? (Number(st.plannedCost || 0) / sumC) * 100 : 0;
+                              const isCompletedSt = promoteCompletedStages.includes(st.stageName);
                               return (
-                                <tr key={st.stageName}>
+                                <tr key={st.stageName} className={isCompletedSt ? 'bg-slate-50/80' : ''}>
                                   <td className="px-2.5 py-1.5 font-medium text-slate-800">
                                     {idx + 1}. {st.stageName}
+                                    {isCompletedSt && (
+                                      <span className="ml-1.5 text-[10px] text-slate-500 font-normal">
+                                        (已完成锁定)
+                                      </span>
+                                    )}
                                   </td>
                                   <td className="px-2 py-1">
                                     <input
                                       type="number"
                                       min={0}
                                       step="1"
+                                      disabled={isCompletedSt}
                                       value={st.plannedHours}
                                       onChange={(e) => {
                                         const val = Math.max(0, Number(e.target.value || 0));
@@ -3187,7 +3243,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                                           prev.map((r, i) => (i === idx ? { ...r, plannedHours: val } : r))
                                         );
                                       }}
-                                      className="w-full px-2 py-1 border border-slate-300 rounded tabular-nums"
+                                      className="w-full px-2 py-1 border border-slate-300 rounded tabular-nums disabled:bg-slate-100 disabled:text-slate-400"
                                     />
                                   </td>
                                   <td className="px-2.5 py-1.5 text-right tabular-nums text-slate-600">{hr.toFixed(1)}%</td>
@@ -3196,6 +3252,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                                       type="number"
                                       min={0}
                                       step="100"
+                                      disabled={isCompletedSt}
                                       value={st.plannedCost}
                                       onChange={(e) => {
                                         const val = Math.max(0, Number(e.target.value || 0));
@@ -3204,7 +3261,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                                           prev.map((r, i) => (i === idx ? { ...r, plannedCost: val } : r))
                                         );
                                       }}
-                                      className="w-full px-2 py-1 border border-slate-300 rounded tabular-nums"
+                                      className="w-full px-2 py-1 border border-slate-300 rounded tabular-nums disabled:bg-slate-100 disabled:text-slate-400"
                                     />
                                   </td>
                                   <td className="px-2.5 py-1.5 text-right tabular-nums font-medium text-indigo-700">{cr.toFixed(1)}%</td>
@@ -3280,7 +3337,8 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
               <div className="flex items-center gap-2">
                 {canEditProject(detail.project) &&
                   Number(detail.project.is_presales || 0) === 1 &&
-                  detail.project.status !== '已终止' && (
+                  detail.project.status !== '已终止' &&
+                  detail.project.status !== '暂停' && (
                     <button
                       type="button"
                       onClick={() => openPromoteModal(detail.project)}
@@ -3952,16 +4010,24 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                                 {editStageAllocs.map((a, idx) => {
                                   const hr = sumH > 0 ? Math.round((Number(a.plannedHours || 0) / sumH) * 1000) / 10 : 0;
                                   const cr = sumC > 0 ? Math.round((Number(a.plannedCost || 0) / sumC) * 1000) / 10 : 0;
+                                  const stRow = (detail.stages || []).find((st: any) => st.id === a.stageId || st.stage_name === a.stageName);
+                                  const isCompleted = stRow?.stage_status === '已完成';
                                   return (
-                                    <tr key={a.stageName}>
+                                    <tr key={a.stageName} className={isCompleted ? 'bg-slate-50/70' : ''}>
                                       <td className="px-2.5 py-1.5 font-medium text-slate-800">
                                         {idx + 1}. {a.stageName}
+                                        {isCompleted && (
+                                          <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 font-normal">
+                                            已完成锁定
+                                          </span>
+                                        )}
                                       </td>
                                       <td className="px-2 py-1">
                                         <input
                                           type="number"
                                           min={0}
                                           step="1"
+                                          disabled={isCompleted}
                                           value={a.plannedHours}
                                           onChange={(e) => {
                                             const val = Math.max(0, Number(e.target.value || 0));
@@ -3969,7 +4035,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                                               prev.map((r, i) => (i === idx ? { ...r, plannedHours: val } : r))
                                             );
                                           }}
-                                          className="w-full px-2 py-1 border border-slate-300 rounded tabular-nums"
+                                          className="w-full px-2 py-1 border border-slate-300 rounded tabular-nums disabled:bg-slate-100 disabled:text-slate-400"
                                         />
                                       </td>
                                       <td className="px-2.5 py-1.5 text-right tabular-nums text-slate-600">
@@ -3980,6 +4046,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                                           type="number"
                                           min={0}
                                           step="100"
+                                          disabled={isCompleted}
                                           value={a.plannedCost}
                                           onChange={(e) => {
                                             const val = Math.max(0, Number(e.target.value || 0));
@@ -3987,7 +4054,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                                               prev.map((r, i) => (i === idx ? { ...r, plannedCost: val } : r))
                                             );
                                           }}
-                                          className="w-full px-2 py-1 border border-slate-300 rounded tabular-nums"
+                                          className="w-full px-2 py-1 border border-slate-300 rounded tabular-nums disabled:bg-slate-100 disabled:text-slate-400"
                                         />
                                       </td>
                                       <td className="px-2.5 py-1.5 text-right tabular-nums font-medium text-indigo-700">
@@ -4003,28 +4070,52 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                             <span className="text-[11px] text-slate-600 tabular-nums">
                               预计工时合计：<strong>{sumH} h</strong> · 预计成本合计：<strong>{fmtMoney(sumC)}</strong>
                             </span>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  await apiFetch(
-                                    `/api/projects/${detail.project.id}/stages/allocations`,
-                                    {
-                                      method: 'PATCH',
-                                      body: JSON.stringify({ allocations: editStageAllocs }),
-                                    }
-                                  );
-                                  setShowEditStageAlloc(false);
-                                  await openDetail(detail.project.id);
-                                  setToast({ type: 'ok', text: '阶段预计工时与成本已保存，占比已自动重算' });
-                                } catch (err: any) {
-                                  setToast({ type: 'err', text: err?.message || '保存失败' });
-                                }
-                              }}
-                              className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-medium cursor-pointer"
-                            >
-                              保存并重算占比
-                            </button>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await apiFetch(
+                                      `/api/projects/${detail.project.id}/stages/allocations`,
+                                      {
+                                        method: 'PATCH',
+                                        body: JSON.stringify({ unlockAllStages: true }),
+                                      }
+                                    );
+                                    setShowEditStageAlloc(false);
+                                    await openDetail(detail.project.id);
+                                    setToast({ type: 'ok', text: '已解锁未完成阶段并按比例自动重算' });
+                                  } catch (err: any) {
+                                    setToast({ type: 'err', text: err?.message || '解锁重算失败' });
+                                  }
+                                }}
+                                className="px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 rounded-lg font-medium cursor-pointer"
+                              >
+                                解锁并按比例自动重算
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await apiFetch(
+                                      `/api/projects/${detail.project.id}/stages/allocations`,
+                                      {
+                                        method: 'PATCH',
+                                        body: JSON.stringify({ allocations: editStageAllocs }),
+                                      }
+                                    );
+                                    setShowEditStageAlloc(false);
+                                    await openDetail(detail.project.id);
+                                    setToast({ type: 'ok', text: '阶段预计工时与成本已保存，占比已自动重算' });
+                                  } catch (err: any) {
+                                    setToast({ type: 'err', text: err?.message || '保存失败' });
+                                  }
+                                }}
+                                className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-medium cursor-pointer"
+                              >
+                                保存并重算占比
+                              </button>
+                            </div>
                           </div>
                         </>
                       );
@@ -4082,7 +4173,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                             </span>
                           ) : (
                             canEditProject(detail.project) &&
-                            !['已终止', '归档'].includes(detail.project.status) && (
+                            !['暂停', '已验收', '已终止', '归档'].includes(detail.project.status) && (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -4416,13 +4507,15 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                     <span className="text-indigo-900">
                       参考基线：{detail.project.template_category}（仅作基线参考，支持随时增删）
                     </span>
-                    <button
-                      onClick={handleApplyTemplate}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg cursor-pointer"
-                    >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      一键套用标准模板明细
-                    </button>
+                    {allTemplates.some((t: any) => t.template_category === detail.project.template_category) && (
+                      <button
+                        onClick={handleApplyTemplate}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg cursor-pointer"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        一键套用标准模板明细
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -4608,7 +4701,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                     <label className="block font-medium text-slate-700 mb-1">项目状态</label>
                     <select
                       value={projEditForm.status}
-                      disabled={detail.project.status === '已终止'}
+                      disabled={detail.project.status === '已终止' || detail.project.status === '归档'}
                       onChange={(e) => setProjEditForm({ ...projEditForm, status: e.target.value })}
                       className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-500"
                     >
@@ -4815,6 +4908,27 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                     </div>
                   )}
                   <div>
+                    <label className="block font-medium text-slate-700 mb-1">
+                      项目主责工程师（支持移交）
+                    </label>
+                    <select
+                      value={projEditForm.leadEngineerId}
+                      onChange={(e) =>
+                        setProjEditForm({ ...projEditForm, leadEngineerId: e.target.value })
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                    >
+                      <option value="">保持原主责 ({detail.project.lead_engineer_name || '未指定'})</option>
+                      {engineers
+                        .filter((e) => Number(e.is_active ?? 1) !== 0)
+                        .map((e) => (
+                          <option key={e.id} value={e.id}>
+                            {e.name}（{e.job_role} · {e.exp_level}）
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                  <div>
                     <label className="block font-medium text-slate-700 mb-1">项目备注</label>
                     <input
                       value={projEditForm.notes}
@@ -4825,15 +4939,16 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                     />
                   </div>
                 </div>
-                <label className="inline-flex items-center gap-2 text-slate-700 cursor-pointer">
+                <label className={`inline-flex items-center gap-2 ${projEditForm.status !== '进行中' ? 'text-slate-400 cursor-not-allowed' : 'text-slate-700 cursor-pointer'}`}>
                   <input
                     type="checkbox"
-                    checked={projEditForm.isOpenPool}
+                    disabled={projEditForm.status !== '进行中'}
+                    checked={projEditForm.status === '进行中' && projEditForm.isOpenPool}
                     onChange={(e) =>
                       setProjEditForm({ ...projEditForm, isOpenPool: e.target.checked })
                     }
                   />
-                  <span>开放至“浮动工程师认领池”（允许浮动资源自主报名支援）</span>
+                  <span>开放至“浮动工程师认领池”（仅进行中项目可开放认领）</span>
                 </label>
                 <div className="flex justify-end pt-2 border-t border-slate-100">
                   <button

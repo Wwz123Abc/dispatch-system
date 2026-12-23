@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { db, initSchema } from './db.js';
+import { getBackupDir } from './backup.js';
 import { hashPassword } from './auth.js';
 import { STAGE_CHAINS } from '../src/shared/domain.js';
 
@@ -23,7 +24,7 @@ function initProduction() {
       );
       process.exit(1);
     }
-    const backupDir = path.resolve(process.cwd(), 'data', 'backups');
+    const backupDir = getBackupDir();
     fs.mkdirSync(backupDir, { recursive: true });
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
     const preBak = path.join(backupDir, `ers_pre_initprod_${stamp}.sqlite`);
@@ -32,8 +33,10 @@ function initProduction() {
     console.log(`▶ 已自动留存清库前备份：${preBak}`);
   }
 
+  const initPassword = process.env.ERS_ADMIN_PASSWORD || 'Admin@2026!';
+  db.exec('PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE;');
+  try {
   db.exec(`
-    PRAGMA foreign_keys = OFF;
     DELETE FROM ai_chat_messages;
     DELETE FROM ai_chat_sessions;
     DELETE FROM engineer_tags;
@@ -153,11 +156,19 @@ function initProduction() {
   for (const r of cRows) tplStmt.run('C类-复制类', r[0], r[1], r[2], r[3], r[4], 'C类标准包');
 
   // 3. 初始管理员账号
-  const initPassword = process.env.ERS_ADMIN_PASSWORD || 'Admin@2026!';
   db.prepare(
     `INSERT INTO users (username, password_hash, display_name, role, engineer_id, department, is_active)
      VALUES ('admin', ?, '系统管理员', 'admin', NULL, '系统管理部', 1)`
   ).run(hashPassword(initPassword));
+  db.exec('COMMIT; PRAGMA foreign_keys = ON;');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK; PRAGMA foreign_keys = ON;');
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
 
   console.log('✅ 生产环境纯净库初始化完成！');
   console.log(`   初始管理员账号：admin / ${initPassword}（登录后请立即点击左下角“改密码”）`);

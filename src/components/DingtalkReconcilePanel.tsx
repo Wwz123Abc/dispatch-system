@@ -565,6 +565,11 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
                                     >
                                       <td className="px-3 py-2 font-mono font-medium">
                                         {d.workDate}
+                                        {d.isWeeklyWeek && (
+                                          <span className="ml-1.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-sans text-[10px]">
+                                            整周核对
+                                          </span>
+                                        )}
                                       </td>
                                       <td className="px-3 py-2">
                                         <span className="font-medium text-slate-800">
@@ -590,15 +595,21 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
                                         </span>
                                       </td>
                                       <td className="px-3 py-2 tabular-nums font-semibold">
-                                        <span
-                                          className={
-                                            Math.abs(d.diffHours) <= 0.5
-                                              ? 'text-emerald-600'
-                                              : 'text-rose-600'
-                                          }
-                                        >
-                                          {d.diffHours > 0 ? `+${d.diffHours}h` : `${d.diffHours}h`}
-                                        </span>
+                                        {d.isWeeklyWeek ? (
+                                          <span className="text-slate-500 font-normal">
+                                            {d.diffHours > 0 ? `+${d.diffHours}h` : `${d.diffHours}h`} (按周核对)
+                                          </span>
+                                        ) : (
+                                          <span
+                                            className={
+                                              Math.abs(d.diffHours) <= 0.5
+                                                ? 'text-emerald-600'
+                                                : 'text-rose-600'
+                                            }
+                                          >
+                                            {d.diffHours > 0 ? `+${d.diffHours}h` : `${d.diffHours}h`}
+                                          </span>
+                                        )}
                                       </td>
                                       <td className="px-3 py-2">
                                         {d.anomalies.length > 0 ? (

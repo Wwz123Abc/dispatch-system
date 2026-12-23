@@ -477,7 +477,7 @@ authAndMasterRouter.patch(
         return;
       }
     }
-    if (nextActive === 1 && nextEngId) {
+    if (nextEngId) {
       const dupEngUser = db
         .prepare(
           `SELECT id, username FROM users WHERE engineer_id = ? AND is_active = 1 AND id != ?`
@@ -515,11 +515,15 @@ authAndMasterRouter.patch(
         }
       }
     }
+    const wecomUnboundOrChanged =
+      wecomUserid !== undefined &&
+      String(existing.wecom_userid || '').toLowerCase() !== String(nextWecomId || '').toLowerCase();
     db.exec('BEGIN');
     try {
       db.prepare(
         `UPDATE users
-         SET display_name = ?, role = ?, engineer_id = ?, department = ?, is_active = ?, wecom_userid = ?, wecom_bound_at = ?
+         SET display_name = ?, role = ?, engineer_id = ?, department = ?, is_active = ?, wecom_userid = ?, wecom_bound_at = ?,
+             wecom_dept_ids = CASE WHEN ? = 1 THEN '[]' ELSE wecom_dept_ids END
          WHERE id = ?`
       ).run(
         displayName ?? existing.display_name,
@@ -529,14 +533,20 @@ authAndMasterRouter.patch(
         nextActive,
         nextWecomId,
         nextWecomBoundAt,
+        wecomUnboundOrChanged ? 1 : 0,
         id
       );
-      if (nextEngId) {
+      if (nextEngId && !(existing.is_active === 0 && nextActive === 0)) {
         db.prepare(`UPDATE engineers SET is_active = ? WHERE id = ?`).run(nextActive, nextEngId);
-      } else if (existing.engineer_id && nextActive === 0) {
+      } else if (existing.engineer_id && existing.is_active === 1 && nextActive === 0 && !nextEngId) {
         db.prepare(`UPDATE engineers SET is_active = 0 WHERE id = ?`).run(existing.engineer_id);
       }
-      if (displayName !== undefined && String(displayName).trim() && String(displayName).trim() !== String(existing.display_name)) {
+      if (
+        !(existing.is_active === 0 && nextActive === 0) &&
+        displayName !== undefined &&
+        String(displayName).trim() &&
+        String(displayName).trim() !== String(existing.display_name)
+      ) {
         const nextDispName = String(displayName).trim();
         db.prepare(`UPDATE projects SET pm_name = ? WHERE pm_user_id = ?`).run(nextDispName, id);
         if (nextEngId) {
@@ -979,6 +989,11 @@ authAndMasterRouter.patch(
           `UPDATE projects SET template_category = ? WHERE template_category = ?`
         ).run(nextName, existing.name);
       }
+      if (nextCat !== existing.default_project_category) {
+        db.prepare(
+          `UPDATE role_templates SET project_category = ? WHERE template_category = ?`
+        ).run(nextCat, nextName);
+      }
 
       writeAuditLog({
         module: '岗位模板库',
@@ -1266,6 +1281,7 @@ function getValidProjectCategories(): string[] {
 
 function matchesEngineerStatusFilter(e: Record<string, any>, statusFilter: string): boolean {
   if (!statusFilter) return true;
+  if (statusFilter === '已停用') return Number(e.is_active ?? 1) === 0 || e.attendanceStatus === '已停用';
   if (statusFilter === '在岗') return e.attendanceStatus === '在岗';
   if (statusFilter === '出差') return e.attendanceStatus === '出差';
   if (statusFilter === '休假') return e.attendanceStatus === '休假';
@@ -1332,9 +1348,13 @@ authAndMasterRouter.get('/engineers', requireAuth, (req, res) => {
     return;
   }
   if (user.role === 'pm') {
-    const threeMonthsAgoDate = new Date();
-    threeMonthsAgoDate.setMonth(threeMonthsAgoDate.getMonth() - 3);
-    const threeMonthsAgoMonth = threeMonthsAgoDate.toISOString().slice(0, 7);
+    const nowStr = getLocalDateStr();
+    const y = Number(nowStr.slice(0, 4));
+    const m = Number(nowStr.slice(5, 7));
+    const totalMonths = y * 12 + (m - 1) - 3;
+    const tY = Math.floor(totalMonths / 12);
+    const tM = (totalMonths % 12) + 1;
+    const threeMonthsAgoMonth = `${tY}-${String(tM).padStart(2, '0')}`;
     const pmEngIds = new Set<number>(
       (
         db
@@ -1503,8 +1523,13 @@ function buildEnrichedEngineers(onlyId?: number) {
       )
       .get(e.id) as { total_profit: number; avg_utilization: number };
 
-    // 质量与投诉统计（自动回流能力档案）
-    const qualityStat = db
+    const mntComplaintCnt = (
+      db
+        .prepare(`SELECT COUNT(*) as cnt FROM maintenance_orders WHERE engineer_id = ? AND has_complaint = 1`)
+        .get(e.id) as { cnt: number }
+    ).cnt;
+    // 质量与投诉统计（自动回流能力档案，含维保客诉标记）
+    const qualityStatRaw = db
       .prepare(
         `SELECT
             COALESCE(SUM(CASE WHEN record_type = '客户投诉' THEN 1 ELSE 0 END), 0) as complaint_cnt,
@@ -1516,6 +1541,10 @@ function buildEnrichedEngineers(onlyId?: number) {
          WHERE engineer_id = ?`
       )
       .get(e.id) as Record<string, number>;
+    const qualityStat: Record<string, number> = {
+      ...qualityStatRaw,
+      complaint_cnt: Number(qualityStatRaw.complaint_cnt || 0) + Number(mntComplaintCnt || 0),
+    };
 
     // D3 达成率、平均交付周期偏差 & 平均验收得分 (F18)
     const d3Stat = db
@@ -1620,9 +1649,12 @@ authAndMasterRouter.get('/engineers/:id/dossier', requireAuth, (req, res) => {
     res.status(404).json({ error: '工程师档案不存在' });
     return;
   }
-  const threeMonthsAgoDate = new Date();
-  threeMonthsAgoDate.setMonth(threeMonthsAgoDate.getMonth() - 3);
-  const threeMonthsAgoMonth = threeMonthsAgoDate.toISOString().slice(0, 7);
+  const nowDt = new Date();
+  const curYM = nowDt.getFullYear() * 12 + nowDt.getMonth();
+  const threeMonthsAgoYM = curYM - 3;
+  const threeMonthsAgoYear = Math.floor(threeMonthsAgoYM / 12);
+  const threeMonthsAgoMon = (threeMonthsAgoYM % 12) + 1;
+  const threeMonthsAgoMonth = `${threeMonthsAgoYear}-${String(threeMonthsAgoMon).padStart(2, '0')}`;
   const isPmMember =
     user.role === 'pm'
       ? Boolean(
@@ -2129,7 +2161,12 @@ authAndMasterRouter.put(
             `UPDATE users SET is_active = 0, token_version = COALESCE(token_version, 1) + 1 WHERE engineer_id = ?`
           ).run(id);
         } else {
-          db.prepare(`UPDATE users SET is_active = 1 WHERE engineer_id = ?`).run(id);
+          const latestUser = db
+            .prepare(`SELECT id FROM users WHERE engineer_id = ? ORDER BY id DESC LIMIT 1`)
+            .get(id) as { id: number } | undefined;
+          if (latestUser) {
+            db.prepare(`UPDATE users SET is_active = 1 WHERE id = ?`).run(latestUser.id);
+          }
         }
       }
       if (nextEngName !== existing.name) {
@@ -2178,33 +2215,29 @@ authAndMasterRouter.delete(
       res.status(400).json({ error: '不可删除当前正在登录账号所关联的工程师档案' });
       return;
     }
-    const nonEngUser = linkedUsers.find((u) => u.role !== 'engineer');
-    if (nonEngUser) {
-      res.status(400).json({
-        error: `该档案关联了非工程师角色账号「${nonEngUser.username} (${nonEngUser.role})」，请先在「账号与权限管理」解除关联或停用后再操作`,
-      });
-      return;
-    }
+    const isLastAdmin = linkedUsers.some(
+      (u) =>
+        u.role === 'admin' &&
+        (db.prepare(`SELECT COUNT(*) as c FROM users WHERE role = 'admin' AND is_active = 1`).get() as { c: number }).c <= 1
+    );
+    const blockers = getEngineerDeleteBlockers(id);
     for (const u of linkedUsers) {
+      if (u.role !== 'engineer') {
+        blockers.push({ label: `关联管理账号「${u.username} (${u.role})」`, count: 1 });
+      }
       const pmProj = db
         .prepare(`SELECT COUNT(*) as cnt FROM projects WHERE pm_user_id = ?`)
         .get(u.id) as { cnt: number };
       if (Number(pmProj?.cnt || 0) > 0) {
-        res.status(400).json({
-          error: `关联账号「${u.username}」仍负责 ${pmProj.cnt} 个项目，禁止删除，请改用「停用」处理`,
-          canDeactivate: true,
-        });
-        return;
+        blockers.push({ label: `账号「${u.username}」名下负责项目`, count: Number(pmProj.cnt) });
       }
     }
-
-    const blockers = getEngineerDeleteBlockers(id);
     if (blockers.length > 0) {
       const summary = blockers.map((b) => `${b.label} ${b.count} 条`).join('、');
       res.status(400).json({
-        error: `该工程师存在历史业务数据（${summary}），为保障财务核算与审计溯源完整，禁止物理删除，请改用「停用」处理！`,
+        error: `该工程师存在历史业务或账号关联（${summary}），为保障财务核算与审计溯源完整，禁止物理删除，请改用「停用」处理！`,
         blockers,
-        canDeactivate: true,
+        canDeactivate: !isLastAdmin,
       });
       return;
     }
@@ -2562,11 +2595,12 @@ authAndMasterRouter.delete(
   (req, res) => {
     const rawDays = Number(req.query.retainDays ?? 30);
     const retainDays = Number.isFinite(rawDays) ? Math.min(365, Math.max(0, Math.floor(rawDays))) : 30;
-    const r = db
-      .prepare(
-        `DELETE FROM error_event_logs WHERE created_at < datetime('now', 'localtime', ?)`
-      )
-      .run(`-${retainDays} days`);
+    const r =
+      retainDays === 0
+        ? db.prepare(`DELETE FROM error_event_logs WHERE created_at <= datetime('now', 'localtime')`).run()
+        : db
+            .prepare(`DELETE FROM error_event_logs WHERE created_at < datetime('now', 'localtime', ?)`)
+            .run(`-${retainDays} days`);
     const deleted = Number(r.changes || 0);
     writeAuditLog({
       module: 'RBAC 与系统配置',
@@ -2796,8 +2830,7 @@ authAndMasterRouter.post(
     }
 
     if (dynamicTagCols.length === 0 && singleTagIdx < 0) {
-      const fallbackTagStart = 6 + (thresholdIdx >= 0 ? 1 : 0) + (rateIdx >= 0 ? 1 : 0);
-      singleTagIdx = fallbackTagStart;
+      // 保留 singleTagIdx = -1，避免无标签列时误将既有技能标签清空
     }
 
     db.exec('BEGIN');
@@ -2974,7 +3007,8 @@ authAndMasterRouter.post(
           const hasThresholdCell = thresholdIdx >= 0 && cols[thresholdIdx] !== undefined && cols[thresholdIdx].trim() !== '';
           const nextThreshold = hasThresholdCell ? (Number.isNaN(threshold) ? 0.3 : threshold) : Number(existing.core_warning_threshold ?? 0.3);
           const hasTagCols = dynamicTagCols.length > 0 || singleTagIdx >= 0;
-          const nextSkillTags = hasTagCols ? JSON.stringify(skillTags) : String(existing.skill_tags || '[]');
+          const nextSkillTags =
+            hasTagCols && skillTags.length > 0 ? JSON.stringify(skillTags) : String(existing.skill_tags || '[]');
           const nextHireDate = hireDateIdx >= 0 && (cols[hireDateIdx] || '').trim() ? hireDate : String(existing.hire_date || today);
           const nextContact = contactIdx >= 0 && (cols[contactIdx] || '').trim() ? contact : String(existing.contact || '');
           const nextNotes = notesIdx >= 0 && (cols[notesIdx] || '').trim() ? notes : String(existing.notes || '');
@@ -3053,8 +3087,11 @@ authAndMasterRouter.post(
         const hasUser = db
           .prepare(`SELECT id, wecom_userid FROM users WHERE engineer_id = ?`)
           .get(targetEngId) as { id: number; wecom_userid: string | null } | undefined;
+        const engActiveNow = Number(
+          (db.prepare(`SELECT is_active FROM engineers WHERE id = ?`).get(targetEngId) as { is_active?: number } | undefined)?.is_active ?? 1
+        );
 
-        if (autoCreateAccount && !hasUser) {
+        if (autoCreateAccount && !hasUser && engActiveNow === 1) {
           let uname = finalCode.toLowerCase().replace(/[^a-z0-9_-]/g, '');
           if (!uname) uname = `eng_${targetEngId}`;
           let suffix = 1;

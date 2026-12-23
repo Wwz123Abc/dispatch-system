@@ -164,6 +164,24 @@ export const ReportsPage: React.FC = () => {
 
       {tab === 'project' && (
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
+          {projectVariance.length > 0 && (() => {
+            const totDisp = projectVariance.reduce((s, v) => s + Number(v.dispatchHours || 0), 0);
+            const totRep = projectVariance.reduce((s, v) => s + Number(v.reportedHours || 0), 0);
+            const weightedRate = totDisp > 0 ? totRep / totDisp : 0;
+            return (
+              <div className="px-4 py-2.5 bg-slate-50/70 border-b border-slate-200 flex flex-wrap items-center gap-4 text-xs text-slate-600">
+                <span>
+                  合计派工：<strong className="text-indigo-700 tabular-nums">{totDisp.toFixed(1)}h</strong>
+                </span>
+                <span>
+                  合计已报：<strong className="text-emerald-700 tabular-nums">{totRep.toFixed(1)}h</strong>
+                </span>
+                <span>
+                  加权总报工完成率：<strong className="text-slate-900 tabular-nums">{fmtPct(weightedRate)}</strong>
+                </span>
+              </div>
+            );
+          })()}
           <table className="w-full min-w-[760px] text-xs text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
               <tr>
@@ -239,8 +257,10 @@ export const ReportsPage: React.FC = () => {
                     </div>
                   </td>
                   <td className="px-3 py-2.5">
-                    {s.stage_order}. {s.stage_name}{' '}
-                    <span className="text-slate-400">({s.stage_status})</span>
+                    {s.stage_order === 999 ? '孤儿' : `${s.stage_order}.`} {s.stage_name}{' '}
+                    <span className={s.stage_order === 999 ? 'text-amber-600 font-medium' : 'text-slate-400'}>
+                      ({s.stage_status})
+                    </span>
                   </td>
                   <td className="px-3 py-2.5">{s.stage_demand_hours}h</td>
                   <td className="px-3 py-2.5">{s.stage_dispatch_hours}h</td>

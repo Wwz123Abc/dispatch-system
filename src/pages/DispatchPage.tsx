@@ -294,6 +294,11 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
       });
       setShowCreate(false);
       await loadAll();
+      if (batchHeader.projectId) {
+        apiFetch(`/api/projects/${batchHeader.projectId}`)
+          .then((dRes) => setProjectStages(dRes.stages || []))
+          .catch(() => {});
+      }
       setToast({
         type: res.overDispatchedCount > 0 ? 'warn' : 'ok',
         text: `批量派工成功！共生成 ${res.count} 条派工单${
@@ -975,6 +980,13 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                       <button
                         onClick={() => {
                           setQuotaTarget(q);
+                          const selectableProjs =
+                            user.role === 'pm'
+                              ? (q.activeProjects || []).filter((p: any) =>
+                                  projects.some((mp: any) => Number(mp.id) === Number(p.id) && Number(mp.pm_user_id) === Number(user.id))
+                                )
+                              : q.activeProjects || [];
+                          const defProj = selectableProjs[0];
                           setQuotaForm({
                             dutyStartDate: q.dutyStartDate,
                             dutyEndDate: q.dutyEndDate,
@@ -984,19 +996,19 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                               : '',
                             satOvertimeHours: q.satOvertimeHours,
                             satOvertimeReason: q.satOvertimeReason || '',
-                            satOvertimeApprover: q.satOvertimeApprover || q.activeProjects?.[0]?.pm_name || user.displayName,
+                            satOvertimeApprover: q.satOvertimeApprover || defProj?.pm_name || user.displayName,
                             satProjectId: q.satProjectId
                               ? String(q.satProjectId)
-                              : q.activeProjects?.[0]?.id
-                              ? String(q.activeProjects[0].id)
+                              : defProj?.id
+                              ? String(defProj.id)
                               : '',
                             sunOvertimeHours: q.sunOvertimeHours,
                             sunOvertimeReason: q.sunOvertimeReason || '',
-                            sunOvertimeApprover: q.sunOvertimeApprover || q.activeProjects?.[0]?.pm_name || user.displayName,
+                            sunOvertimeApprover: q.sunOvertimeApprover || defProj?.pm_name || user.displayName,
                             sunProjectId: q.sunProjectId
                               ? String(q.sunProjectId)
-                              : q.activeProjects?.[0]?.id
-                              ? String(q.activeProjects[0].id)
+                              : defProj?.id
+                              ? String(defProj.id)
                               : '',
                           });
                         }}
@@ -1025,9 +1037,11 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                       p.status === '进行中' &&
                       (user.role !== 'pm' || Number(p.pm_user_id || 0) === Number(user.id))
                   );
+                  const firstCore = coreEngineers[0];
                   setBorrowForm((prev) => ({
                     ...prev,
-                    engineerId: coreEngineers[0]?.id ? String(coreEngineers[0].id) : '',
+                    engineerId: firstCore?.id ? String(firstCore.id) : '',
+                    assignedJobRole: firstCore?.job_role || prev.assignedJobRole,
                     toProjectId: activeProj?.id ? String(activeProj.id) : '',
                   }));
                   setShowBorrowModal(true);
@@ -1230,9 +1244,17 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                       const nextWk = e.target.value;
                       setBatchHeader({ ...batchHeader, weekCode: nextWk });
                       if (/^\d{4}-W\d{2}$/i.test(nextWk.trim())) {
-                        const weekDays = getIsoWeekDays(nextWk.trim()).slice(0, 5).map((d) => d.date);
+                        const cleanModalWk = nextWk.trim().toUpperCase();
+                        const weekDays = getIsoWeekDays(cleanModalWk).slice(0, 5).map((d) => d.date);
                         if (weekDays.length > 0) {
                           setBatchRows((prev) => prev.map((r) => ({ ...r, dispatchDates: weekDays })));
+                        }
+                        if (cleanModalWk !== weekCode) {
+                          apiFetch(`/api/weekly-quotas?weekCode=${encodeURIComponent(cleanModalWk)}`)
+                            .then((qRes) => {
+                              if (Array.isArray(qRes.quotas)) setQuotas(qRes.quotas);
+                            })
+                            .catch(() => {});
                         }
                       }
                     }}
@@ -1379,7 +1401,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                                 (pm) => String(pm.engineer_id) === r.engineerId
                               );
                               const rawRate = Number(m?.standard_rate || 350);
-                              const lvl = (m?.engineer_exp_level || r.expLevel || '工程师') as ExpLevel;
+                              const lvl = (r.expLevel || m?.engineer_exp_level || '工程师') as ExpLevel;
                               const util = levelUtilMap[lvl] ?? DEFAULT_LEVEL_CONFIG[lvl]?.targetUtilization ?? 0.8;
                               const stdRate = calcStandardRate(rawRate, util);
                               const dates = r.dispatchDates || [];
@@ -1987,7 +2009,14 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                     className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
                   >
                     <option value="">请选择在组项目...</option>
-                    {(quotaTarget.activeProjects || []).map((p: any) => (
+                    {(quotaTarget.activeProjects || [])
+                      .filter(
+                        (p: any) =>
+                          user.role !== 'pm' ||
+                          Number(quotaTarget.engineerId) === Number(user.engineerId || -1) ||
+                          Number(p.pm_user_id || 0) === Number(user.id)
+                      )
+                      .map((p: any) => (
                       <option key={p.id} value={p.id}>
                         {Number(p.is_presales || 0) === 1 ? '[售前] ' : ''}
                         {p.name} ({p.pm_name || 'PM'})
@@ -2029,7 +2058,14 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                     className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
                   >
                     <option value="">请选择在组项目...</option>
-                    {(quotaTarget.activeProjects || []).map((p: any) => (
+                    {(quotaTarget.activeProjects || [])
+                      .filter(
+                        (p: any) =>
+                          user.role !== 'pm' ||
+                          Number(quotaTarget.engineerId) === Number(user.engineerId || -1) ||
+                          Number(p.pm_user_id || 0) === Number(user.id)
+                      )
+                      .map((p: any) => (
                       <option key={p.id} value={p.id}>
                         {Number(p.is_presales || 0) === 1 ? '[售前] ' : ''}
                         {p.name} ({p.pm_name || 'PM'})

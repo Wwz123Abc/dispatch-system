@@ -340,20 +340,20 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
   }, [criteriaFiltered, selectedDeptKey, engDeptLookup, nodeMap, existingSet, projectBusiness]);
 
   const selectedEngineer = useMemo(
-    () => (!multiple ? (engineers || []).find((e) => String(e.id) === String(value)) || null : null),
-    [engineers, value, multiple]
+    () => (!multiple ? activeEngineers.find((e) => String(e.id) === String(value)) || null : null),
+    [activeEngineers, value, multiple]
   );
 
   const selectedEngineersList = useMemo(() => {
     if (!multiple) return [];
     const idSet = new Set((selectedIds || []).map(Number));
-    return (engineers || []).filter((e) => idSet.has(Number(e.id)));
-  }, [engineers, selectedIds, multiple]);
+    return activeEngineers.filter((e) => idSet.has(Number(e.id)));
+  }, [activeEngineers, selectedIds, multiple]);
 
   const draftEngineersList = useMemo(() => {
     if (!multiple) return [];
-    return (engineers || []).filter((e) => draftIds.has(Number(e.id)));
-  }, [engineers, draftIds, multiple]);
+    return activeEngineers.filter((e) => draftIds.has(Number(e.id)));
+  }, [activeEngineers, draftIds, multiple]);
 
   const toggleExpand = (id: number) => {
     setExpandedIds((prev) => {

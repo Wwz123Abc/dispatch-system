@@ -95,7 +95,7 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
           : '';
       setToast({
         type: 'ok',
-        text: `已完成 ${monthCode} 月度结算重算（更新 ${res.count} 名工程师，严格按个人标准单价计价${skippedNote}）`,
+        text: `已完成 ${monthCode} 月度结算重算（更新 ${res.count} 名工程师，按派工快照折算单价计价${skippedNote}）`,
       });
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '月度结算重算失败' });
@@ -312,8 +312,8 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
           </h2>
           <p className="text-sm text-slate-500 mt-0.5">
             {user.role === 'engineer'
-              ? '展示本人月度考勤可用工时、有效报工、利用率与个人月度绩效结算明细'
-              : '产出价值 = 有效报工 × 个人标准单价；人力成本 = 考勤可用工时 × 个人标准单价；自动算分评级 + 主管/HR 微调确认'}
+              ? '展示本人月度考勤可用工时、加权有效工时、利用率与个人月度绩效结算明细'
+              : '产出价值 = 加权有效工时 × 折算结算单价（等级工价 ÷ 目标利用率）；人力成本 = 考勤可用工时 × 等级工价；自动算分评级 + 主管/HR 微调确认'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -496,9 +496,9 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
               <tr>
                 <th className="px-3 py-3">工程师 / 属性</th>
                 <th className="px-3 py-3">考勤可用</th>
-                <th className="px-3 py-3">有效报工 / 内部 / 闲置</th>
+                <th className="px-3 py-3">有效(加权) / 内部 / 闲置</th>
                 <th className="px-3 py-3">利用率</th>
-                <th className="px-3 py-3">标准单价</th>
+                <th className="px-3 py-3">标准 / 计费单价</th>
                 <th className="px-3 py-3">产出价值 vs 人力成本</th>
                 <th className="px-3 py-3">当月盈亏</th>
                 <th className="px-3 py-3">节点 / D3 / 投诉 / 等级</th>
@@ -523,14 +523,28 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
                   </td>
                   <td className="px-3 py-3 tabular-nums">{s.attendance_available_hours}h</td>
                   <td className="px-3 py-3 tabular-nums">
-                    <strong className="text-indigo-700">{s.effective_project_hours}h</strong> /{' '}
-                    {s.internal_training_hours}h /{' '}
+                    <strong className="text-indigo-700">{s.effective_project_hours}h</strong>
+                    {s.weighted_effective_hours !== undefined &&
+                      Math.abs(Number(s.weighted_effective_hours) - Number(s.effective_project_hours)) > 0.01 && (
+                        <span className="text-[11px] text-amber-700 ml-0.5">
+                          (权{s.weighted_effective_hours}h)
+                        </span>
+                      )}{' '}
+                    / {s.internal_training_hours}h /{' '}
                     <span className="text-slate-500">{s.idle_hours}h</span>
                   </td>
                   <td className="px-3 py-3 font-medium tabular-nums">
                     {fmtPct(s.utilization_rate)}
                   </td>
-                  <td className="px-3 py-3 tabular-nums">{fmtMoney(s.standard_rate)}/h</td>
+                  <td className="px-3 py-3 tabular-nums">
+                    <div>{fmtMoney(s.standard_rate)}/h</div>
+                    {s.billing_rate !== undefined &&
+                      Math.abs(Number(s.billing_rate) - Number(s.standard_rate)) > 0.01 && (
+                        <div className="text-[11px] text-slate-400">
+                          计费 {fmtMoney(s.billing_rate)}/h
+                        </div>
+                      )}
+                  </td>
                   <td className="px-3 py-3 tabular-nums">
                     <div>产 {fmtMoney(s.output_value)}</div>
                     <div className="text-slate-400">本 {fmtMoney(s.labor_cost)}</div>
@@ -551,7 +565,7 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
                       {(s.stage_node_overdue_count ?? 0) > 0 && (
                         <span className="text-rose-600 font-medium">/{s.stage_node_overdue_count}逾</span>
                       )}{' '}
-                      · D3:{s.d3_on_time_count} 诉:{s.complaint_count} · 返工:{s.rework_count ?? 0} · 偏差:{s.avg_delivery_deviation_days ?? 0}天
+                      · D3:{s.d3_on_time_count} 诉:{s.complaint_count} · 返工:{s.rework_count ?? 0} · 偏差:{s.avg_delivery_deviation_days != null ? `${s.avg_delivery_deviation_days}天` : '—'}
                     </span>
                     {s.is_confirmed === 1 && (
                       <div className="text-emerald-600 text-[11px] mt-0.5">已确认归档</div>

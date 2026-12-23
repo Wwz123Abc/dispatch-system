@@ -6,7 +6,7 @@ import type { AuthPayload } from './auth.js';
 import { getEngineerWeeklyQuotaSummary, isValidWeekCode, normalizeWeekCode } from './helpers.js';
 import { buildDemandSupplyPlan } from './masterPlanDemand.js';
 import { listBackupSnapshots } from './backup.js';
-import { getCurrentMonthCode, getCurrentWeekCode, type UserRole } from '../src/shared/domain.js';
+import { getCurrentMonthCode, getCurrentWeekCode, getMonthOverlappingWeeks, type UserRole } from '../src/shared/domain.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DOCS_DIR = path.resolve(__dirname, '..', 'docs');
@@ -570,7 +570,7 @@ export function executeAiTool(
     if (role === 'engineer') {
       const engId = user.engineerId || -1;
       conds.push(
-        `(EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.engineer_id = ?) OR COALESCE(p.is_open_pool, 0) = 1)`
+        `(EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.engineer_id = ? AND pm.member_status = '在组') OR COALESCE(p.is_open_pool, 0) = 1)`
       );
       sqlParams.push(engId);
     } else if (role === 'pm') {
@@ -609,24 +609,39 @@ export function executeAiTool(
       };
     }
 
-    // 无关键字时返回紧凑列表与各状态聚合统计
+    // 无关键字时返回紧凑列表与各状态聚合统计（先全量统计再截取前 12 条明细）
     if (!kw) {
+      const allStatusRows = db
+        .prepare(`SELECT p.is_presales, p.status FROM projects p ${whereSql}`)
+        .all(...sqlParams) as { is_presales: number; status: string }[];
+      const total = allStatusRows.length;
       const statusCounts: Record<string, number> = {};
-      for (const p of projects) {
+      for (const p of allStatusRows) {
         const key = Number(p.is_presales) === 1 ? `售前(${p.status})` : p.status;
         statusCounts[key] = (statusCounts[key] || 0) + 1;
       }
       const list = projects.slice(0, 12).map((p) => {
-        const pendingCnt = (
-          db
-            .prepare(`SELECT COUNT(*) as c FROM timesheets WHERE project_id = ? AND status = '待审'`)
-            .get(p.id) as { c: number }
-        ).c;
-        const memberCnt = (
-          db
-            .prepare(`SELECT COUNT(*) as c FROM project_members WHERE project_id = ? AND member_status = '在组'`)
-            .get(p.id) as { c: number }
-        ).c;
+        const isEngNonMember =
+          role === 'engineer' &&
+          !db
+            .prepare(
+              `SELECT 1 FROM project_members WHERE project_id = ? AND engineer_id = ? AND member_status = '在组'`
+            )
+            .get(p.id, user.engineerId || -1);
+        const pendingCnt = isEngNonMember
+          ? null
+          : (
+              db
+                .prepare(`SELECT COUNT(*) as c FROM timesheets WHERE project_id = ? AND status = '待审'`)
+                .get(p.id) as { c: number }
+            ).c;
+        const memberCnt = isEngNonMember
+          ? null
+          : (
+              db
+                .prepare(`SELECT COUNT(*) as c FROM project_members WHERE project_id = ? AND member_status = '在组'`)
+                .get(p.id) as { c: number }
+            ).c;
         return {
           projectCode: p.project_code,
           name: p.name,
@@ -642,9 +657,9 @@ export function executeAiTool(
       });
       return {
         toolName,
-        summaryLabel: `已查询权限内项目列表（共 ${projects.length} 个）`,
+        summaryLabel: `已查询权限内项目列表（共 ${total} 个）`,
         citations: [],
-        data: { total: projects.length, statusCounts, projects: list },
+        data: { total, statusCounts, projects: list },
       };
     }
 
@@ -806,7 +821,7 @@ export function executeAiTool(
           `SELECT p.project_code, p.name, p.status, pm.member_role
            FROM project_members pm
            JOIN projects p ON p.id = pm.project_id
-           WHERE pm.engineer_id = ? AND pm.member_status = '在组' AND p.status NOT IN ('已终止', '归档')`
+           WHERE pm.engineer_id = ? AND pm.member_status = '在组' AND p.status NOT IN ('暂停', '已验收', '已完成', '已终止', '归档')`
         )
         .all(e.id) as Record<string, any>[];
       const borrows = db
@@ -819,12 +834,26 @@ export function executeAiTool(
         )
         .all(e.id) as Record<string, any>[];
 
+      const hasInProgressDispatch = Boolean(
+        db
+          .prepare(
+            `SELECT 1
+             FROM dispatches d
+             JOIN projects p ON p.id = d.project_id
+             WHERE d.engineer_id = ?
+               AND d.dispatch_status NOT IN ('已完成', '已撤销', '已顺延')
+               AND p.status NOT IN ('已终止', '归档')
+             LIMIT 1`
+          )
+          .get(e.id)
+      );
+
       const liveOccupancy =
         Number(e.is_active) === 0
           ? '已停用'
           : e.status === '休假'
             ? '休假'
-            : activeProjects.length > 0 || quota.dispatchedHours > 0
+            : activeProjects.length > 0 || hasInProgressDispatch
               ? '项目占用中'
               : '待派中';
 
@@ -981,6 +1010,11 @@ export function executeAiTool(
            FROM attendance_snapshots WHERE month_code = ? AND is_latest = 1`
         )
         .get(monthCode) as { total: number; locked_cnt: number };
+      const overlapWks = getMonthOverlappingWeeks(monthCode).map((w: { weekCode: string }) => w.weekCode);
+      const wkCond =
+        overlapWks.length > 0
+          ? `(substr(TRIM(t.work_date), 1, 7) = ? OR (t.report_cycle_type = '每周报工' AND t.week_code IN (${overlapWks.map(() => '?').join(',')})))`
+          : `substr(TRIM(t.work_date), 1, 7) = ?`;
       const blockingPending = db
         .prepare(
           `SELECT DISTINCT e.name as engineer_name, e.engineer_code, COUNT(t.id) as pending_cnt
@@ -988,10 +1022,10 @@ export function executeAiTool(
            JOIN engineers e ON e.id = a.engineer_id
            JOIN timesheets t ON t.engineer_id = a.engineer_id
            WHERE a.month_code = ? AND a.is_latest = 1
-             AND substr(TRIM(t.work_date), 1, 7) = ? AND t.status = '待审'
+             AND ${wkCond} AND t.status = '待审'
            GROUP BY e.id LIMIT 15`
         )
-        .all(monthCode, monthCode);
+        .all(monthCode, monthCode, ...overlapWks);
       const unconfirmedSettlement = (
         db
           .prepare(`SELECT COUNT(*) as c FROM monthly_settlements WHERE month_code = ? AND is_confirmed = 0`)

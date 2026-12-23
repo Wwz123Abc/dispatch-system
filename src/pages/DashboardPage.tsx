@@ -147,19 +147,28 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
           </div>
           <div className="bg-white p-3.5 sm:p-5 rounded-xl border border-slate-200 shadow-sm">
             <div className="text-xs font-medium text-slate-500">当月预估盈亏 ({monthCode})</div>
-            <div
-              className={`text-xl sm:text-2xl font-bold mt-1 tabular-nums ${
-                (overview.mySettlement?.monthly_profit ?? 0) >= 0
-                  ? 'text-emerald-600'
-                  : 'text-rose-600'
-              }`}
-            >
-              {fmtMoney(overview.mySettlement?.monthly_profit ?? 0)}
-            </div>
-            <div className="text-xs text-slate-500 mt-1">
-              利用率 {fmtPct(overview.mySettlement?.utilization_rate)} · 建议等级{' '}
-              {overview.mySettlement?.grade || '-'}
-            </div>
+            {overview.mySettlement ? (
+              <>
+                <div
+                  className={`text-xl sm:text-2xl font-bold mt-1 tabular-nums ${
+                    (overview.mySettlement.monthly_profit ?? 0) >= 0
+                      ? 'text-emerald-600'
+                      : 'text-rose-600'
+                  }`}
+                >
+                  {fmtMoney(overview.mySettlement.monthly_profit ?? 0)}
+                </div>
+                <div className="text-xs text-slate-500 mt-1">
+                  利用率 {fmtPct(overview.mySettlement.utilization_rate)} · 建议等级{' '}
+                  {overview.mySettlement.grade || '-'}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="text-xl sm:text-2xl font-bold mt-1 text-slate-400">暂未核算</div>
+                <div className="text-xs text-slate-400 mt-1">利用率 — · 建议等级 —</div>
+              </>
+            )}
           </div>
         </div>
 
@@ -226,10 +235,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
       Math.max(v.templateHours, v.demandHours, v.dispatchHours, v.reportedHours)
     )
   );
-  const avgCompletionPct =
-    variance.length > 0
-      ? (variance.reduce((acc, v) => acc + Number(v.reportCompletionRate || 0) * 100, 0) / variance.length).toFixed(1)
-      : '0.0';
+  const totDisp = variance.reduce((acc, v) => acc + Number(v.dispatchHours || 0), 0);
+  const totRep = variance.reduce((acc, v) => acc + Number(v.reportedHours || 0), 0);
+  const avgCompletionPct = totDisp > 0 ? ((totRep / totDisp) * 100).toFixed(1) : '0.0';
 
   return (
     <div className="space-y-6">
@@ -282,7 +290,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
             {st.engCount} 人
           </div>
           <div className="text-xs text-slate-500 mt-1">
-            Core 核心 {st.coreCount} 人 · 浮动弹性 {st.floatCount} 人
+            Core {st.coreCount} 人 · 浮动 {st.floatCount} 人 · {weekCode} 派工 {st.weekDispatchHours ?? 0}h（{st.weekDispatchEngineers ?? 0} 人）
           </div>
         </div>
 
@@ -310,7 +318,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
             </button>
           </div>
           <div className="text-xs text-slate-500 mt-1">
-            待审批报工 {st.pendingTimesheetCount} 条
+            全局待审批报工 {st.pendingTimesheetCount} 条
           </div>
         </div>
 
@@ -323,7 +331,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
             {st.overDispatchCount + st.pendingBorrowCount} 项
           </div>
           <div className="text-xs text-slate-500 mt-1">
-            超派工待协调 {st.overDispatchCount} 条 · Core借用待批 {st.pendingBorrowCount} 条
+            {weekCode} 超派工 {st.overDispatchCount} 条（全周期共 {st.totalOverDispatchCount ?? st.overDispatchCount} 单）· 全局借用待批 {st.pendingBorrowCount} 条
           </div>
         </div>
 
@@ -353,7 +361,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
           <div className="flex items-center justify-between mb-3">
             <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
               <ShieldAlert className="w-4 h-4 text-rose-500" />
-              Core 非归属业务越界预警
+              Core 非归属业务越界预警（{monthCode}）
             </h3>
             {user.role !== 'hr' && (
               <button
@@ -394,6 +402,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
             <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
               <Clock className="w-4 h-4 text-amber-500" />
               派工逾期未收口提醒
+              <span className="text-[11px] font-medium px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">
+                全局待办
+              </span>
             </h3>
             {user.role !== 'hr' && (
               <button

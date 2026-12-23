@@ -463,8 +463,18 @@ function runLocalFallbackEngine(
       if (res.data.total !== undefined && !p.archiveBlockers) {
         sections.push(`### 实时项目列表概览（权限内共 ${res.data.total} 个）`);
         for (const item of res.data.projects.slice(0, 6)) {
+          const memberPart =
+            item.activeMembersCount !== null && item.activeMembersCount !== undefined
+              ? ` · 在组 ${item.activeMembersCount} 人`
+              : '';
+          const pendingPart =
+            item.pendingTimesheetsCount !== null &&
+            item.pendingTimesheetsCount !== undefined &&
+            item.pendingTimesheetsCount > 0
+              ? ` · ⚠️ 待审 ${item.pendingTimesheetsCount} 条`
+              : '';
           sections.push(
-            `- **${item.name}**（\`${item.projectCode}\`）：${item.status} · 阶段「${item.currentStage}」· D3 \`${item.planD3Date}\` · 在组 ${item.activeMembersCount} 人${item.pendingTimesheetsCount > 0 ? ` · ⚠️ 待审 ${item.pendingTimesheetsCount} 条` : ''}`
+            `- **${item.name}**（\`${item.projectCode}\`）：${item.status} · 阶段「${item.currentStage}」· D3 \`${item.planD3Date}\`${memberPart}${pendingPart}`
           );
         }
         sections.push('');

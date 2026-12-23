@@ -70,6 +70,7 @@ function isWeekendDate(workDate: string): boolean {
 
 export interface DingtalkDailyItem {
   workDate: string;
+  isWeeklyWeek?: boolean;
   dingtalkShouldHours: number;
   dingtalkActualHours: number;
   dingtalkOvertimeHours: number;
@@ -208,6 +209,38 @@ export function buildDingtalkReconciliation(
     datesByEng.get(eid)!.add(r.work_date);
   }
 
+  const allOverlapDates = Array.from(
+    new Set(overlappingWeeks.flatMap((w) => getIsoWeekDays(w.weekCode)))
+  );
+  const fullWeekDtByEngDate = new Map<string, Record<string, any>>(dtByEngDate);
+  if (allOverlapDates.length > 0) {
+    const crossDtRows = db
+      .prepare(
+        `SELECT * FROM dingtalk_daily_records WHERE work_date IN (${allOverlapDates.map(() => '?').join(',')})`
+      )
+      .all(...allOverlapDates) as Record<string, any>[];
+    for (const r of crossDtRows) {
+      fullWeekDtByEngDate.set(`${Number(r.engineer_id)}|${r.work_date}`, r);
+    }
+  }
+  const computeWeeklyRatio = (eid: number, rowWeek: string, baseRatio: number): number => {
+    if (baseRatio <= 0 || baseRatio >= 1) return baseRatio;
+    const wkDays = getIsoWeekDays(rowWeek);
+    let wkDtAll = 0;
+    let wkDtInMonth = 0;
+    let hasOtherMonthDt = false;
+    for (const dStr of wkDays) {
+      const dRec = fullWeekDtByEngDate.get(`${eid}|${dStr}`);
+      if (dRec) {
+        const a = Number(dRec.actual_attend_hours || 0) + Number(dRec.overtime_hours || 0);
+        wkDtAll += a;
+        if (dStr.slice(0, 7) === monthCode) wkDtInMonth += a;
+        else hasOtherMonthDt = true;
+      }
+    }
+    return hasOtherMonthDt && wkDtAll > 0 ? wkDtInMonth / wkDtAll : baseRatio;
+  };
+
   const tsByEngDate = new Map<string, Record<string, any>[]>();
   const weeklyWeeksByEng = new Map<number, Set<string>>();
   const tsByEngWeek = new Map<string, Record<string, any>[]>();
@@ -297,9 +330,17 @@ export function buildDingtalkReconciliation(
       for (const t of dayTs) {
         const isWeeklyRow = String(t.report_cycle_type || '每日报工') === '每周报工';
         const rowWeek = normalizeWeekCode(t.week_code || wdWeek);
-        const ratio = isWeeklyRow
-          ? overlappingWeekRatioMap.get(rowWeek) ?? getWeekMonthOverlapRatio(rowWeek, monthCode)
-          : 1;
+        let ratio = 1;
+        if (isWeeklyRow) {
+          const baseRatio =
+            overlappingWeekRatioMap.get(rowWeek) ?? getWeekMonthOverlapRatio(rowWeek, monthCode);
+          ratio =
+            baseRatio > 0
+              ? computeWeeklyRatio(eid, rowWeek, baseRatio)
+              : String(t.work_date || '').trim().slice(0, 7) === monthCode
+              ? 1
+              : 0;
+        }
         const h = Number((Number(t.hours || 0) * ratio).toFixed(2));
         daySysTotal += h;
         if (t.work_category === '项目有效工时') {
@@ -355,14 +396,23 @@ export function buildDingtalkReconciliation(
           let wkSysOt = 0;
           for (const t of wkTsList) {
             const isWeeklyRow = String(t.report_cycle_type || '每日报工') === '每周报工';
-            const ratio = isWeeklyRow
-              ? overlappingWeekRatioMap.get(wdWeek) ?? getWeekMonthOverlapRatio(wdWeek, monthCode)
-              : String(t.work_date || '').trim().slice(0, 7) === monthCode
-              ? 1
-              : 0;
+            let ratio = String(t.work_date || '').trim().slice(0, 7) === monthCode ? 1 : 0;
+            if (isWeeklyRow) {
+              const baseRatio =
+                overlappingWeekRatioMap.get(wdWeek) ?? getWeekMonthOverlapRatio(wdWeek, monthCode);
+              if (baseRatio > 0) {
+                ratio = computeWeeklyRatio(eid, wdWeek, baseRatio);
+              }
+            }
             const h = Number(t.hours || 0) * ratio;
             wkSysTotal += h;
-            if (t.is_overtime === 1 || (!isWeeklyRow && isWeekendDate(String(t.work_date || '').trim()))) {
+            const workDateMonth = String(t.work_date || '').trim().slice(0, 7);
+            if (isWeeklyRow && t.is_overtime === 1) {
+              // 跨月每周报工若标记加班，仅在其工作日期所属月计入系统加班，避免向无加班侧月份误报加班不一致
+              if (workDateMonth === monthCode) {
+                wkSysOt += h;
+              }
+            } else if (t.is_overtime === 1 || (!isWeeklyRow && isWeekendDate(String(t.work_date || '').trim()))) {
               wkSysOt += h;
             }
           }
@@ -411,6 +461,7 @@ export function buildDingtalkReconciliation(
 
       dailyDetails.push({
         workDate: wd,
+        isWeeklyWeek: Boolean(isWeeklyWeek),
         dingtalkShouldHours: dtShould,
         dingtalkActualHours: dtActual,
         dingtalkOvertimeHours: dtOt,
@@ -1286,6 +1337,9 @@ dingtalkRouter.post(
             req.user!.displayName,
             existing.id
           );
+          db.prepare(
+            `UPDATE monthly_settlements SET snapshot_id = NULL WHERE engineer_id = ? AND month_code = ? AND is_confirmed = 0`
+          ).run(r.engineer_id, monthCode);
         } else {
           const snapCode = nextCode('ATT', 'attendance_snapshots', 'snapshot_code');
           db.prepare(

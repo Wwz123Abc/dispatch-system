@@ -398,6 +398,8 @@ export function initSchema(targetDb: DatabaseSync = db): void {
       idle_hours REAL NOT NULL DEFAULT 0,
       utilization_rate REAL NOT NULL DEFAULT 0,
       standard_rate REAL NOT NULL DEFAULT 0,
+      billing_rate REAL NOT NULL DEFAULT 0,
+      weighted_effective_hours REAL NOT NULL DEFAULT 0,
       output_value REAL NOT NULL DEFAULT 0,
       weighted_output_value REAL NOT NULL DEFAULT 0,
       labor_cost REAL NOT NULL DEFAULT 0,
@@ -1173,6 +1175,12 @@ export function initSchema(targetDb: DatabaseSync = db): void {
   }
   if (!msCols.some((c) => c.name === 'stage_node_overdue_count')) {
     targetDb.exec(`ALTER TABLE monthly_settlements ADD COLUMN stage_node_overdue_count INTEGER NOT NULL DEFAULT 0;`);
+  }
+  if (!msCols.some((c) => c.name === 'billing_rate')) {
+    targetDb.exec(`ALTER TABLE monthly_settlements ADD COLUMN billing_rate REAL NOT NULL DEFAULT 0;`);
+  }
+  if (!msCols.some((c) => c.name === 'weighted_effective_hours')) {
+    targetDb.exec(`ALTER TABLE monthly_settlements ADD COLUMN weighted_effective_hours REAL NOT NULL DEFAULT 0;`);
   }
 
   // 1.7b 平滑升级经验等级（职级）字典：初级->助理工程师、中级->工程师、高级->高级工程师、专家->资深工程师

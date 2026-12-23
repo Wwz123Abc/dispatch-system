@@ -227,6 +227,11 @@ export default function App() {
 
     const onUnauthorized = () => {
       setUser(null);
+      setAiOpenTick(0);
+      setShowPwdModal(false);
+      setPwdForm({ oldPassword: '', newPassword: '' });
+      setTargetManualId('');
+      sessionStorage.removeItem('ers_active_tab');
     };
     window.addEventListener('ers:unauthorized', onUnauthorized);
 
@@ -373,6 +378,11 @@ export default function App() {
     setMobileMenuOpen(false);
     setToken(null);
     setUser(null);
+    setAiOpenTick(0);
+    setShowPwdModal(false);
+    setPwdForm({ oldPassword: '', newPassword: '' });
+    setTargetManualId('');
+    sessionStorage.removeItem('ers_active_tab');
   };
 
   const handleChangePassword = async (e: React.FormEvent) => {
