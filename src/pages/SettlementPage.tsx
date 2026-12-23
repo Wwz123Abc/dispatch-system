@@ -420,8 +420,8 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
                   <button
                     onClick={() =>
                       downloadCsv(
-                        '/api/attendance-snapshots/template.csv',
-                        'attendance_import_template.csv'
+                        `/api/attendance-snapshots/template.csv?monthCode=${encodeURIComponent(monthCode)}`,
+                        `attendance_import_template_${monthCode}.csv`
                       ).catch((err: any) =>
                         setToast({ type: 'err', text: err?.message || '下载导入模板失败' })
                       )

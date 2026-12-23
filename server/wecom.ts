@@ -366,6 +366,10 @@ export async function listWecomDepartmentUsers(deptIds: number[]): Promise<Wecom
   return Array.from(seen.values());
 }
 
+export function clearWecomDirCache(): void {
+  dirCache = null;
+}
+
 export interface WecomDirectoryIndex {
   ready: boolean;
   departments: WecomDepartment[];
@@ -394,7 +398,7 @@ export async function getWecomDirectoryIndex(forceRefresh = false): Promise<Weco
     };
   }
 
-  const cacheKey = demoFallback ? '__demo__' : cfg.corp_id.trim();
+  const cacheKey = `${demoFallback ? '__demo__' : cfg.corp_id.trim()}|${cfg.sync_dept_ids || '[]'}`;
   if (!forceRefresh && dirCache && dirCache.key === cacheKey && Date.now() < dirCache.expiresAt) {
     return dirCache.index;
   }
@@ -635,7 +639,7 @@ export async function syncWecomOrgTreeCache(
             const updByWecom = db.prepare(
               `UPDATE users
                SET wecom_dept_ids = ?,
-                   department = CASE WHEN TRIM(COALESCE(department, '')) = '' THEN ? ELSE department END
+                   department = CASE WHEN TRIM(COALESCE(?, '')) != '' THEN ? ELSE department END
                WHERE LOWER(wecom_userid) = LOWER(?) AND is_active = 1`
             );
             const allowAutoBind = Boolean(options?.allowAutoBind);
@@ -680,7 +684,7 @@ export async function syncWecomOrgTreeCache(
               for (const wu of wxUsers) {
                 const deptJson = JSON.stringify(wu.department || []);
                 const deptPath = buildDeptPath(wu.department || [], deptMap);
-                const r = updByWecom.run(deptJson, deptPath, wu.userid);
+                const r = updByWecom.run(deptJson, deptPath, deptPath, wu.userid);
                 if (r.changes === 0 && allowAutoBind && findByEmpNo && checkWecomTaken && bindByUserId && wu.empNo) {
                   const matchedByEmp = findByEmpNo.get(wu.empNo, wu.empNo) as
                     | { id: number; username: string }
@@ -1164,7 +1168,7 @@ async function runWecomRemindersTick(): Promise<void> {
 
       for (const eu of engUsers) {
         const qSummary = getEngineerWeeklyQuotaSummary(eu.engineer_id, weekCode);
-        const minTarget = Number(qSummary?.recommendedQuota ?? 0);
+        const minTarget = Number(qSummary?.maxReportableHours ?? 0);
         if (Number(qSummary?.effectiveWeekdayHours ?? 0) <= 0 || minTarget <= 0) continue;
         if (Number(eu.week_hours || 0) >= minTarget) continue;
         if (shouldSkipReminderSend('friday_remind', bizKey, eu.user_id)) continue;

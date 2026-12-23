@@ -10,6 +10,7 @@ export interface ActionDialogField {
   defaultValue?: string;
   options?: { value: string; label: string }[];
   min?: number;
+  max?: number;
   step?: number;
 }
 
@@ -120,6 +121,7 @@ export const ActionDialog: React.FC<ActionDialogProps> = ({ config, onClose }) =
                   type={f.type}
                   required={f.required}
                   min={f.min}
+                  max={f.max}
                   step={f.step}
                   value={values[f.key] ?? ''}
                   onChange={(e) => setValues({ ...values, [f.key]: e.target.value })}

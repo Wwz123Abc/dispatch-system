@@ -1,6 +1,6 @@
 {
   "version": "v2.6.3",
-  "syncedAt": "2026-12-23 08:56:29",
+  "syncedAt": "2026-12-23 10:18:13",
   "count": 14,
   "items": [
     {
@@ -61,10 +61,10 @@
       "id": "standards",
       "mdFile": "06-系统标准口径与核心逻辑表.md",
       "docxFile": "06-系统标准口径与核心逻辑表.docx",
-      "mdSha256": "f4410c3761094fd3a0820531ee4ed54f53cff1b969160b718d49f733d57ee44a",
-      "mdBytes": 52137,
-      "docxBytes": 70291,
-      "updatedAt": "2026-12-23 08:55"
+      "mdSha256": "9d78252ec0d11eddea33caf5a10485d9d81ea25c5fe20234703886e668630cac",
+      "mdBytes": 52583,
+      "docxBytes": 70526,
+      "updatedAt": "2026-12-23 10:17"
     },
     {
       "id": "wecom",
@@ -115,19 +115,19 @@
       "id": "changelog",
       "mdFile": "CHANGELOG.md",
       "docxFile": "CHANGELOG.docx",
-      "mdSha256": "f2a770f10bc2de6901648ae076a3bf7624a69434903f7c2868e0f8b5d4b252af",
-      "mdBytes": 18359,
-      "docxBytes": 48315,
-      "updatedAt": "2026-12-23 08:55"
+      "mdSha256": "d285f8efff7d81077ea9826a7cb44fc3c3d6ff1d4346ac67e64052d2c2eea024",
+      "mdBytes": 20973,
+      "docxBytes": 49840,
+      "updatedAt": "2026-12-23 10:17"
     },
     {
       "id": "changelog-report",
       "mdFile": "更新日志-2026-12-23.md",
       "docxFile": "更新日志-2026-12-23.docx",
-      "mdSha256": "9520793b2d0e76b00505bc5a2ba3f6f2fbef9766ecb5b3605e2d95bb55a96505",
-      "mdBytes": 7901,
-      "docxBytes": 41393,
-      "updatedAt": "2026-12-23 08:55"
+      "mdSha256": "035b5f3057af3fb4387d7b846e17b1b79c16823734e67961942c8259aefed902",
+      "mdBytes": 8862,
+      "docxBytes": 41895,
+      "updatedAt": "2026-12-23 10:17"
     }
   ]
 }

@@ -56,7 +56,7 @@ const COMMON_WEAK_PASSWORDS = [
   'ers123456',
 ];
 
-function isWeakDefaultPasswordHash(passwordHash: string): boolean {
+export function isWeakDefaultPasswordHash(passwordHash: string): boolean {
   if (!passwordHash) return false;
   return COMMON_WEAK_PASSWORDS.some((pwd) => {
     try {
@@ -861,12 +861,21 @@ authAndMasterRouter.post(
 
     try {
       db.exec('BEGIN');
+      let resolvedDefaultProjCat = defaultProjectCategory;
+      if (copyFrom && !req.body?.defaultProjectCategory) {
+        const srcSet = db
+          .prepare(`SELECT default_project_category FROM template_sets WHERE name = ?`)
+          .get(copyFrom) as { default_project_category?: string } | undefined;
+        if (srcSet?.default_project_category) {
+          resolvedDefaultProjCat = srcSet.default_project_category;
+        }
+      }
       const r = db
         .prepare(
           `INSERT INTO template_sets (name, description, default_project_category, sort_order)
            VALUES (?, ?, ?, ?)`
         )
-        .run(name, description, defaultProjectCategory, Number(maxSortRow?.m || 0) + 1);
+        .run(name, description, resolvedDefaultProjCat, Number(maxSortRow?.m || 0) + 1);
 
       if (copyFrom) {
         const sourceRows = db
@@ -2890,8 +2899,11 @@ authAndMasterRouter.post(
 
         const existing = rawCode
           ? (db
-              .prepare(`SELECT id, engineer_code, status FROM engineers WHERE LOWER(engineer_code) = LOWER(?)`)
-              .get(rawCode) as { id: number; engineer_code: string; status: string } | undefined)
+              .prepare(
+                `SELECT id, engineer_code, status, core_warning_threshold, skill_tags, hire_date, contact, notes
+                 FROM engineers WHERE LOWER(engineer_code) = LOWER(?)`
+              )
+              .get(rawCode) as Record<string, any> | undefined)
           : undefined;
 
         if (existing && req.user!.role === 'pm') {
@@ -2959,6 +2971,13 @@ authAndMasterRouter.post(
           }
           const nextUpdateStatus =
             statusIdx >= 0 && validStatuses.has(cols[statusIdx]) ? cols[statusIdx] : existing.status;
+          const hasThresholdCell = thresholdIdx >= 0 && cols[thresholdIdx] !== undefined && cols[thresholdIdx].trim() !== '';
+          const nextThreshold = hasThresholdCell ? (Number.isNaN(threshold) ? 0.3 : threshold) : Number(existing.core_warning_threshold ?? 0.3);
+          const hasTagCols = dynamicTagCols.length > 0 || singleTagIdx >= 0;
+          const nextSkillTags = hasTagCols ? JSON.stringify(skillTags) : String(existing.skill_tags || '[]');
+          const nextHireDate = hireDateIdx >= 0 && (cols[hireDateIdx] || '').trim() ? hireDate : String(existing.hire_date || today);
+          const nextContact = contactIdx >= 0 && (cols[contactIdx] || '').trim() ? contact : String(existing.contact || '');
+          const nextNotes = notesIdx >= 0 && (cols[notesIdx] || '').trim() ? notes : String(existing.notes || '');
           db.prepare(
             `UPDATE engineers
              SET name = ?, job_role = ?, exp_level = ?, resource_type = ?, home_business = ?,
@@ -2971,13 +2990,13 @@ authAndMasterRouter.post(
             expLevel,
             resourceType,
             resourceType === 'CORE' ? homeBusiness : '',
-            Number.isNaN(threshold) ? 0.3 : threshold,
-            JSON.stringify(skillTags),
+            nextThreshold,
+            nextSkillTags,
             finalRate,
             nextUpdateStatus,
-            hireDate,
-            contact,
-            notes,
+            nextHireDate,
+            nextContact,
+            nextNotes,
             existing.id
           );
           db.prepare(`UPDATE users SET display_name = ? WHERE engineer_id = ?`).run(name, existing.id);

@@ -303,8 +303,8 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
                 type="button"
                 onClick={() =>
                   downloadCsv(
-                    '/api/dingtalk/template.csv',
-                    'dingtalk_attendance_template.csv'
+                    `/api/dingtalk/template.csv?monthCode=${encodeURIComponent(monthCode)}`,
+                    `dingtalk_attendance_template_${monthCode}.csv`
                   ).catch((err: any) =>
                     onToast({ type: 'err', text: err?.message || '下载钉钉模板失败' })
                   )
@@ -343,8 +343,8 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
               type="button"
               onClick={() =>
                 downloadCsv(
-                  `/api/exports/dingtalk-reconcile?monthCode=${encodeURIComponent(monthCode)}`,
-                  `dingtalk_reconcile_${monthCode}.csv`
+                  `/api/exports/dingtalk-reconcile?monthCode=${encodeURIComponent(monthCode)}${onlyAnomaly ? '&onlyAnomaly=1' : ''}`,
+                  `dingtalk_reconcile_${monthCode}${onlyAnomaly ? '_anomaly' : ''}.csv`
                 ).catch((err: any) =>
                   onToast({ type: 'err', text: err?.message || '导出核对差异失败' })
                 )

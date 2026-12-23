@@ -207,7 +207,7 @@ export const DISPATCH_TYPES = ['周计划', '临时增补'] as const;
 export const DISPATCH_DATE_TYPES = ['工作日', '周六加班', '周日加班'] as const;
 export const COORD_STATUSES = [
   '无需协调',
-  '待主管确认',
+  '待PM确认',
   '已确认放行',
   '已改派',
   '已减派',
@@ -291,7 +291,7 @@ export function formatWeekCodeRange(weekCode: string): string {
   if (!m) return '';
   const year = Number(m[1]);
   const week = Number(m[2]);
-  if (week < 1 || week > 53) return '';
+  if (week < 1 || week > getIsoWeeksInYear(year)) return '';
   const jan4 = new Date(Date.UTC(year, 0, 4));
   const dayOfWeek = jan4.getUTCDay() || 7;
   const monday = new Date(jan4);
@@ -301,6 +301,68 @@ export function formatWeekCodeRange(weekCode: string): string {
   const fmt = (d: Date) =>
     `${String(d.getUTCMonth() + 1).padStart(2, '0')}/${String(d.getUTCDate()).padStart(2, '0')}`;
   return `${fmt(monday)} ~ ${fmt(sunday)}`;
+}
+
+export function getIsoWeeksInYear(year: number): number {
+  const dec28 = new Date(Date.UTC(year, 11, 28));
+  const dayNum = dec28.getUTCDay() || 7;
+  dec28.setUTCDate(dec28.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(dec28.getUTCFullYear(), 0, 1));
+  return Math.ceil(((dec28.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+}
+
+export function getIsoWeekDays(weekCode: string): string[] {
+  const m = /^(\d{4})-W(\d{1,2})$/i.exec((weekCode || '').trim());
+  if (!m) return [];
+  const year = Number(m[1]);
+  const week = Number(m[2]);
+  if (week < 1 || week > getIsoWeeksInYear(year)) return [];
+  const jan4 = new Date(Date.UTC(year, 0, 4));
+  const dayOfWeek = jan4.getUTCDay() || 7;
+  const monday = new Date(jan4);
+  monday.setUTCDate(jan4.getUTCDate() - dayOfWeek + 1 + (week - 1) * 7);
+  const days: string[] = [];
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(monday);
+    d.setUTCDate(monday.getUTCDate() + i);
+    days.push(d.toISOString().slice(0, 10));
+  }
+  return days;
+}
+
+/**
+ * 计算 ISO 周次在指定自然月（YYYY-MM）内的工作日（周一~周五）占比：
+ * 返回 monthWeekdays / 5（0 ~ 1）。用于跨月「每周报工」按实际工作日比例拆分至各月。
+ */
+export function getWeekMonthOverlapRatio(weekCode: string, monthCode: string): number {
+  const days = getIsoWeekDays(weekCode);
+  if (days.length === 0 || !/^\d{4}-\d{2}$/.test(monthCode)) return 0;
+  let inMonth = 0;
+  for (let i = 0; i < 5; i++) {
+    if (days[i].slice(0, 7) === monthCode) inMonth++;
+  }
+  return inMonth / 5;
+}
+
+/** 获取在指定自然月内至少包含 1 个工作日（周一~周五）的所有 ISO 周次及其占比 */
+export function getMonthOverlappingWeeks(monthCode: string): Array<{ weekCode: string; ratio: number }> {
+  const m = /^(\d{4})-(0[1-9]|1[0-2])$/.exec((monthCode || '').trim());
+  if (!m) return [];
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const daysInMonth = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+  const counts = new Map<string, number>();
+  for (let day = 1; day <= daysInMonth; day++) {
+    const dt = new Date(Date.UTC(y, mo - 1, day));
+    const dow = dt.getUTCDay();
+    if (dow === 0 || dow === 6) continue;
+    const wk = dateStrToWeekCode(dt.toISOString().slice(0, 10));
+    if (wk) counts.set(wk, (counts.get(wk) || 0) + 1);
+  }
+  return Array.from(counts.entries()).map(([weekCode, cnt]) => ({
+    weekCode,
+    ratio: cnt / 5,
+  }));
 }
 
 export const DEFAULT_STAGE_RATIOS: Record<string, number> = {

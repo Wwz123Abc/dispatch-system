@@ -360,9 +360,10 @@ function enrichProjectRow(p: Record<string, any>) {
   const repAgg = db
     .prepare(
       `SELECT COALESCE(SUM(t.hours), 0) as rep_hours,
-              COALESCE(SUM(t.hours * (e.standard_rate / COALESCE(NULLIF(lb.target_utilization, 0), 1))), 0) as rep_cost
+              COALESCE(SUM(t.hours * (e.standard_rate / COALESCE(NULLIF(lb.target_utilization, 0), 1)) * COALESCE(d.overtime_multiplier, 1.0)), 0) as rep_cost
        FROM timesheets t
        JOIN engineers e ON e.id = t.engineer_id
+       LEFT JOIN dispatches d ON d.id = t.dispatch_id
        LEFT JOIN level_benchmarks lb ON lb.exp_level = e.exp_level
        WHERE t.project_id = ? AND t.work_category = '项目有效工时' AND t.status = '通过'`
     )
@@ -922,7 +923,7 @@ projectsAndDispatchRouter.get('/projects/:id', requireAuth, (req, res) => {
               COALESCE((SELECT SUM(d.dispatch_hours) FROM dispatches d WHERE d.project_id = ps.project_id AND d.stage_name = ps.stage_name AND d.dispatch_status != '已撤销'), 0) as dispatched_hours,
               COALESCE((SELECT SUM(d.dispatch_hours * (d.unit_rate / COALESCE(NULLIF(lb.target_utilization, 0), 1)) * d.overtime_multiplier) FROM dispatches d JOIN engineers e ON e.id = d.engineer_id LEFT JOIN level_benchmarks lb ON lb.exp_level = COALESCE(NULLIF(d.exp_level, ''), e.exp_level) WHERE d.project_id = ps.project_id AND d.stage_name = ps.stage_name AND d.dispatch_status != '已撤销'), 0) as dispatched_cost,
               COALESCE((SELECT SUM(t.hours) FROM timesheets t WHERE t.project_id = ps.project_id AND t.stage_name = ps.stage_name AND t.work_category = '项目有效工时' AND t.status = '通过'), 0) as reported_hours,
-              COALESCE((SELECT SUM(t.hours * (e.standard_rate / COALESCE(NULLIF(lb.target_utilization, 0), 1))) FROM timesheets t JOIN engineers e ON e.id = t.engineer_id LEFT JOIN level_benchmarks lb ON lb.exp_level = e.exp_level WHERE t.project_id = ps.project_id AND t.stage_name = ps.stage_name AND t.work_category = '项目有效工时' AND t.status = '通过'), 0) as reported_cost
+              COALESCE((SELECT SUM(t.hours * (e.standard_rate / COALESCE(NULLIF(lb.target_utilization, 0), 1)) * COALESCE(d.overtime_multiplier, 1.0)) FROM timesheets t JOIN engineers e ON e.id = t.engineer_id LEFT JOIN dispatches d ON d.id = t.dispatch_id LEFT JOIN level_benchmarks lb ON lb.exp_level = e.exp_level WHERE t.project_id = ps.project_id AND t.stage_name = ps.stage_name AND t.work_category = '项目有效工时' AND t.status = '通过'), 0) as reported_cost
        FROM project_stages ps
        WHERE ps.project_id = ?
        ORDER BY ps.stage_order ASC`
@@ -1574,6 +1575,7 @@ projectsAndDispatchRouter.patch(
       cbbMaterialAmount,
       totalMaterialAmount,
       pmUserId,
+      leadEngineerId,
       cycleTag,
       importanceTag,
       customerName,
@@ -1734,6 +1736,22 @@ projectsAndDispatchRouter.patch(
       pmChangedNote = `，PM 移交：${existing.pm_name} -> ${nextPmName}`;
     }
 
+    let nextLeadEngId = existing.lead_engineer_id;
+    if (leadEngineerId !== undefined) {
+      if (leadEngineerId === null || String(leadEngineerId).trim() === '') {
+        nextLeadEngId = null;
+      } else {
+        const targetLead = db
+          .prepare(`SELECT id, name, is_active FROM engineers WHERE id = ?`)
+          .get(Number(leadEngineerId)) as { id: number; name: string; is_active?: number } | undefined;
+        if (!targetLead || Number(targetLead.is_active ?? 1) === 0) {
+          res.status(400).json({ error: '所选项目主责工程师无效或已停用' });
+          return;
+        }
+        nextLeadEngId = targetLead.id;
+      }
+    }
+
     const isArchivingNow = nextStatus === '归档' && existing.status !== '归档';
     const isResumingFromPause = existing.status === '暂停' && nextStatus === '进行中';
     let archiveAffectedPairs: { engineerId: number; weekCode: string }[] = [];
@@ -1745,7 +1763,7 @@ projectsAndDispatchRouter.patch(
         `UPDATE projects
          SET status = ?, is_open_pool = ?, actual_accept_date = ?, accept_score = ?, plan_d3_date = ?,
              budget_hours = ?, baseline_quote = ?, cbb_material_amount = ?, total_material_amount = ?,
-             pm_user_id = ?, pm_name = ?, cycle_tag = ?, importance_tag = ?,
+             pm_user_id = ?, pm_name = ?, lead_engineer_id = ?, cycle_tag = ?, importance_tag = ?,
              customer_name = ?, department_name = ?, product_name = ?, bd_name = ?, bu_name = ?,
              notes = ?
          WHERE id = ?`
@@ -1761,6 +1779,7 @@ projectsAndDispatchRouter.patch(
         nextTotalMat,
         nextPmUserId,
         nextPmName,
+        nextLeadEngId,
         cycleTag !== undefined ? String(cycleTag) : existing.cycle_tag || '标准',
         importanceTag !== undefined ? String(importanceTag) : existing.importance_tag || '标准',
         customerName !== undefined ? String(customerName).trim() : existing.customer_name || '',
@@ -4593,6 +4612,10 @@ projectsAndDispatchRouter.patch(
       res.status(400).json({ error: '岗位需求计划结束日不能早于开始日' });
       return;
     }
+    if (fulfillStatus !== undefined && !['待到位', '部分到位', '已到位'].includes(String(fulfillStatus))) {
+      res.status(400).json({ error: `无效的到位状态：${fulfillStatus}（仅允许：待到位 / 部分到位 / 已到位）` });
+      return;
+    }
 
     db.prepare(
       `UPDATE project_role_demands
@@ -4915,18 +4938,44 @@ projectsAndDispatchRouter.post(
             .prepare(`SELECT * FROM engineers WHERE id = ?`)
             .get(claim.engineer_id) as Record<string, any>;
           const memCode = nextCode('MEM', 'project_members', 'member_code');
+          const matchedDemandId = pickAutoDemandSlotForBatch(
+            claim.project_id,
+            claim.apply_job_role,
+            eng.exp_level
+          );
           db.prepare(
             `INSERT INTO project_members
-              (member_code, project_id, engineer_id, member_role, assigned_job_role, exp_level, join_date, member_status, change_reason)
-             VALUES (?, ?, ?, '协助工程师', ?, ?, ?, '在组', '开放项目池自主认领审批通过')`
+              (member_code, project_id, engineer_id, demand_id, member_role, assigned_job_role, exp_level, join_date, member_status, change_reason)
+             VALUES (?, ?, ?, ?, '协助工程师', ?, ?, ?, '在组', '开放项目池自主认领审批通过')`
           ).run(
             memCode,
             claim.project_id,
             claim.engineer_id,
+            matchedDemandId,
             claim.apply_job_role,
             eng.exp_level,
             now.slice(0, 10)
           );
+          if (matchedDemandId) {
+            const demRow = db
+              .prepare(`SELECT id, demand_headcount FROM project_role_demands WHERE id = ?`)
+              .get(matchedDemandId) as { id: number; demand_headcount: number } | undefined;
+            if (demRow) {
+              const inCnt = (
+                db
+                  .prepare(
+                    `SELECT COUNT(*) as c FROM project_members WHERE project_id = ? AND demand_id = ? AND member_status = '在组'`
+                  )
+                  .get(claim.project_id, matchedDemandId) as { c: number }
+              ).c;
+              const nextFulfill =
+                inCnt >= demRow.demand_headcount ? '已到位' : inCnt > 0 ? '部分到位' : '待到位';
+              db.prepare(`UPDATE project_role_demands SET fulfill_status = ? WHERE id = ?`).run(
+                nextFulfill,
+                matchedDemandId
+              );
+            }
+          }
         }
       }
       db.exec('COMMIT');
@@ -5302,7 +5351,7 @@ projectsAndDispatchRouter.get('/weekly-quotas', requireAuth, (req, res) => {
     `SELECT p.id, p.name, p.project_code, p.pm_name, p.pm_user_id, p.is_presales
      FROM project_members pm
      JOIN projects p ON p.id = pm.project_id
-     WHERE pm.engineer_id = ? AND pm.member_status = '在组' AND p.status NOT IN ('已终止', '归档')
+     WHERE pm.engineer_id = ? AND pm.member_status = '在组' AND p.status NOT IN ('暂停', '已终止', '归档')
      ORDER BY p.id ASC`
   );
 
@@ -5345,9 +5394,15 @@ projectsAndDispatchRouter.put(
     res.status(400).json({ error: '缺少工程师或派工周次参数' });
     return;
   }
-  const engExists = db.prepare(`SELECT id FROM engineers WHERE id = ?`).get(targetEngId);
+  const engExists = db
+    .prepare(`SELECT id, name, is_active FROM engineers WHERE id = ?`)
+    .get(targetEngId) as { id: number; name: string; is_active?: number } | undefined;
   if (!engExists) {
     res.status(404).json({ error: '工程师档案不存在' });
+    return;
+  }
+  if (Number(engExists.is_active ?? 1) === 0) {
+    res.status(400).json({ error: `工程师「${engExists.name}」已停用，不可维护周报工额度` });
     return;
   }
   if (!isValidWeekCode(cleanWeekCode)) {
@@ -5362,7 +5417,7 @@ projectsAndDispatchRouter.put(
     res.status(400).json({ error: `无效在岗结束日期：${dutyEndDate}` });
     return;
   }
-  if (req.user!.role === 'pm') {
+  if (req.user!.role === 'pm' && Number(targetEngId) !== Number(req.user!.engineerId || -1)) {
     const pmHasEng = db
       .prepare(
         `SELECT pm.id FROM project_members pm
@@ -5443,8 +5498,8 @@ projectsAndDispatchRouter.put(
         : null
       : null;
 
-  let resolvedSatApprover = satOvertimeApprover ?? cur.sat_overtime_approver;
-  let resolvedSunApprover = sunOvertimeApprover ?? cur.sun_overtime_approver;
+  let resolvedSatApprover = nextSatH > 0 ? (satOvertimeApprover ?? cur.sat_overtime_approver) : '';
+  let resolvedSunApprover = nextSunH > 0 ? (sunOvertimeApprover ?? cur.sun_overtime_approver) : '';
 
   if (req.user!.role === 'pm') {
     if (
@@ -6572,6 +6627,10 @@ projectsAndDispatchRouter.post(
     const cumReportedAll = Number((repAggAll?.cum || 0).toFixed(2));
 
     if (coordAction === '确认放行') {
+      if (existing.dispatch_status !== '超派工待协调') {
+        res.status(400).json({ error: `仅「超派工待协调」状态的派工单可执行确认放行（当前状态：${existing.dispatch_status}）` });
+        return;
+      }
       if (req.user!.role === 'pm') {
         const crossPmConflict = db
           .prepare(
@@ -6580,6 +6639,7 @@ projectsAndDispatchRouter.post(
              JOIN projects p ON p.id = d.project_id
              WHERE d.engineer_id = ? AND UPPER(TRIM(d.week_code)) = ?
                AND d.dispatch_status NOT IN ('已撤销', '已顺延')
+               AND p.status NOT IN ('已终止', '归档')
                AND COALESCE(p.pm_user_id, 0) != ?
              LIMIT 1`
           )
@@ -6596,7 +6656,7 @@ projectsAndDispatchRouter.post(
       // F15: 标记为 '已确认放行'，后续重新保存周额度时不覆盖为待协调
       db.prepare(
         `UPDATE dispatches SET dispatch_status = '已派工', coord_status = '已确认放行', coord_note = ? WHERE id = ?`
-      ).run(coordNote || '主管确认超派工放行', id);
+      ).run(coordNote || 'PM/调度确认超派工放行', id);
     } else if (coordAction === '已减派') {
       const nextH = Number(newHours);
       if (!Number.isInteger(nextH) || nextH < 1) {

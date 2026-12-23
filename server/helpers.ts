@@ -397,7 +397,7 @@ export function syncEngineerWeekOverDispatchStatus(
     db.prepare(
       `UPDATE dispatches
        SET dispatch_status = '超派工待协调',
-           coord_status = CASE WHEN coord_status != '待主管确认' THEN '待主管确认' ELSE coord_status END
+           coord_status = CASE WHEN coord_status != '待PM确认' THEN '待PM确认' ELSE coord_status END
        WHERE engineer_id = ? AND UPPER(TRIM(week_code)) = ?
          AND dispatch_status IN ('待确认', '已派工')
          AND coord_status != '已确认放行'
@@ -407,7 +407,7 @@ export function syncEngineerWeekOverDispatchStatus(
     db.prepare(
       `UPDATE dispatches
        SET dispatch_status = '已派工',
-           coord_status = CASE WHEN coord_status = '待主管确认' THEN '无需协调' ELSE coord_status END
+           coord_status = CASE WHEN coord_status = '待PM确认' THEN '无需协调' ELSE coord_status END
        WHERE engineer_id = ? AND UPPER(TRIM(week_code)) = ?
          AND dispatch_status = '超派工待协调'
          AND project_id IN (SELECT id FROM projects WHERE status NOT IN ('已终止', '归档'))`

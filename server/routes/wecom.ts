@@ -2,9 +2,11 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { db, writeAuditLog } from '../db.js';
 import { hashPassword, requireAuth, requireRoles, signToken } from '../auth.js';
+import { isWeakDefaultPasswordHash } from './authAndMaster.js';
 import { getLevelBenchmark, nextCode } from '../helpers.js';
 import {
   buildDeptPath,
+  clearWecomDirCache,
   getWecomAccessToken,
   getWecomConfig,
   getWecomUserIdByCode,
@@ -38,6 +40,7 @@ const VALID_TABS = new Set([
   'maintenance',
   'settlement',
   'reports',
+  'manuals',
   'admin',
 ]);
 
@@ -212,6 +215,7 @@ wecomRouter.post('/wecom/auth/callback', async (req, res) => {
       resourceType: user.resource_type || null,
       jobRole: user.job_role || null,
       expLevel: user.exp_level || null,
+      isWeakDefaultPassword: isWeakDefaultPasswordHash(user.password_hash),
     },
   });
 });
@@ -344,6 +348,7 @@ wecomRouter.put('/wecom/config', requireAuth, requireRoles('admin'), (req, res) 
     nextMonthendHour,
     getLocalDateTimeStr()
   );
+  clearWecomDirCache();
 
   writeAuditLog({
     module: '企业微信集成',

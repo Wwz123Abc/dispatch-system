@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db } from './db.js';
 import type { AuthPayload } from './auth.js';
-import { getEngineerWeeklyQuotaSummary } from './helpers.js';
+import { getEngineerWeeklyQuotaSummary, isValidWeekCode, normalizeWeekCode } from './helpers.js';
 import { buildDemandSupplyPlan } from './masterPlanDemand.js';
 import { listBackupSnapshots } from './backup.js';
 import { getCurrentMonthCode, getCurrentWeekCode, type UserRole } from '../src/shared/domain.js';
@@ -422,7 +422,9 @@ export function executeAiTool(
   user: AuthPayload
 ): ToolExecutionResult {
   const role = user.role;
-  const weekCode = String(args?.weekCode || '').trim() || getCurrentWeekCode();
+  const rawWeek = String(args?.weekCode || '').trim();
+  const normWeek = rawWeek ? normalizeWeekCode(rawWeek) : '';
+  const weekCode = normWeek && isValidWeekCode(normWeek) ? normWeek : getCurrentWeekCode();
   const monthCode = getCurrentMonthCode();
 
   if (toolName === 'inspect_my_work_status') {
@@ -467,7 +469,7 @@ export function executeAiTool(
                 ), 0) as used_hours
          FROM dispatches d
          JOIN projects p ON p.id = d.project_id
-         WHERE d.engineer_id = ? AND UPPER(TRIM(d.week_code)) = ? AND d.dispatch_status != '已撤销'
+         WHERE d.engineer_id = ? AND UPPER(TRIM(d.week_code)) = ? AND d.dispatch_status != '已撤销' AND p.status NOT IN ('暂停', '已终止', '归档')
          ORDER BY d.id DESC`
       )
       .all(eng.id, quota.weekCode) as Record<string, any>[];
@@ -558,51 +560,42 @@ export function executeAiTool(
     const kw = String(args?.keyword || '').trim();
     const statusFilter = String(args?.status || '').trim();
 
-    let projects: Record<string, any>[] = [];
+    const conds: string[] = [];
+    const sqlParams: any[] = [];
     if (kw) {
       const like = `%${kw}%`;
-      projects = db
-        .prepare(
-          `SELECT id, project_code, name, customer_business, project_category, is_presales, status,
-                  current_stage, plan_start_date, plan_d3_date, pm_user_id, pm_name, is_open_pool
-           FROM projects
-           WHERE project_code LIKE ? OR name LIKE ?
-           ORDER BY id DESC LIMIT 5`
-        )
-        .all(like, like) as Record<string, any>[];
-    } else {
-      projects = db
-        .prepare(
-          `SELECT id, project_code, name, customer_business, project_category, is_presales, status,
-                  current_stage, plan_start_date, plan_d3_date, pm_user_id, pm_name, is_open_pool
-           FROM projects
-           ORDER BY id DESC LIMIT 30`
-        )
-        .all() as Record<string, any>[];
+      conds.push(`(p.project_code LIKE ? OR p.name LIKE ?)`);
+      sqlParams.push(like, like);
     }
-
-    // 严格 RBAC 过滤
     if (role === 'engineer') {
       const engId = user.engineerId || -1;
-      const memberProjIds = new Set(
-        (
-          db
-            .prepare(`SELECT project_id FROM project_members WHERE engineer_id = ?`)
-            .all(engId) as { project_id: number }[]
-        ).map((x) => x.project_id)
+      conds.push(
+        `(EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.engineer_id = ?) OR COALESCE(p.is_open_pool, 0) = 1)`
       );
-      projects = projects.filter((p) => memberProjIds.has(p.id) || Number(p.is_open_pool) === 1);
+      sqlParams.push(engId);
     } else if (role === 'pm') {
-      projects = projects.filter((p) => Number(p.pm_user_id) === user.userId);
+      conds.push(`p.pm_user_id = ?`);
+      sqlParams.push(user.userId);
     }
-
     if (statusFilter && statusFilter !== '全部') {
       if (statusFilter === '售前') {
-        projects = projects.filter((p) => Number(p.is_presales) === 1);
+        conds.push(`COALESCE(p.is_presales, 0) = 1`);
       } else {
-        projects = projects.filter((p) => p.status === statusFilter);
+        conds.push(`p.status = ?`);
+        sqlParams.push(statusFilter);
       }
     }
+    const whereSql = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
+    const limitVal = kw ? 5 : 30;
+    const projects = db
+      .prepare(
+        `SELECT p.id, p.project_code, p.name, p.customer_business, p.project_category, p.is_presales, p.status,
+                p.current_stage, p.plan_start_date, p.plan_d3_date, p.pm_user_id, p.pm_name, p.is_open_pool
+         FROM projects p
+         ${whereSql}
+         ORDER BY p.id DESC LIMIT ?`
+      )
+      .all(...sqlParams, limitVal) as Record<string, any>[];
 
     if (projects.length === 0) {
       return {
@@ -829,9 +822,11 @@ export function executeAiTool(
       const liveOccupancy =
         Number(e.is_active) === 0
           ? '已停用'
-          : activeProjects.length > 0 || quota.dispatchedHours > 0
-            ? '项目占用中'
-            : '待派中';
+          : e.status === '休假'
+            ? '休假'
+            : activeProjects.length > 0 || quota.dispatchedHours > 0
+              ? '项目占用中'
+              : '待派中';
 
       return {
         engineerCode: e.engineer_code,
@@ -960,8 +955,8 @@ export function executeAiTool(
       const pendingOt = db
         .prepare(
           `SELECT q.week_code, e.name as engineer_name,
-                  CASE WHEN q.sat_overtime_status = '待批' THEN q.sat_overtime_hours ELSE 0 END as sat_h,
-                  CASE WHEN q.sun_overtime_status = '待批' THEN q.sun_overtime_hours ELSE 0 END as sun_h
+                  CASE WHEN q.sat_overtime_status = '待批' AND sp.pm_user_id = ? THEN q.sat_overtime_hours ELSE 0 END as sat_h,
+                  CASE WHEN q.sun_overtime_status = '待批' AND sup.pm_user_id = ? THEN q.sun_overtime_hours ELSE 0 END as sun_h
            FROM weekly_quotas q
            JOIN engineers e ON e.id = q.engineer_id
            LEFT JOIN projects sp ON sp.id = q.sat_project_id
@@ -969,7 +964,7 @@ export function executeAiTool(
            WHERE (q.sat_overtime_status = '待批' AND sp.pm_user_id = ?)
               OR (q.sun_overtime_status = '待批' AND sup.pm_user_id = ?)`
         )
-        .all(user.userId, user.userId);
+        .all(user.userId, user.userId, user.userId, user.userId);
       return {
         toolName,
         summaryLabel: '已核查 PM 名下项目待审报工、认领与加班',

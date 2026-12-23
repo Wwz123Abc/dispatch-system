@@ -1,6 +1,6 @@
 {
   "version": "v2.6.3",
-  "generatedAt": "2026-12-23 00:56:24",
+  "generatedAt": "2026-12-23 02:18:08",
   "menus": [
     {
       "key": "dashboard",
@@ -165,7 +165,7 @@
   "coreRules": [
     {
       "topic": "工时填报与免审直通条件",
-      "detail": "每日/每周报工工时必须为 1~24 正整数小时，单日累计不可超过 24h。项目有效工时必须关联状态为「已派工」的派工单，所属项目不可为「归档/已终止」，且报工日期所在自然周必须与派工单周次一致。同时满足「派工余量内 + 周项目额度内 + 单日累计<=8h + 非周末非勾选加班」时免审直通为「通过」，否则进入「待审」（项目类由所属项目 PM 审批，非项目超预留额度由调度/管理员审批）。"
+      "detail": "每日报工单笔必须为 1~24 正整数小时，单日累计不可超过 24h；每周报工单笔必须为 1~84 正整数小时，且同一自然周累计填报工时不可超过 84h。项目有效工时必须关联状态为「已派工」的派工单，所属项目不可为「暂停/归档/已终止」，且报工日期所在自然周必须与派工单周次一致。同时满足「派工余量内 + 周项目额度内 + 单日累计<=8h（或每周报工未触发加班） + 非周末非勾选加班」时免审直通为「通过」，否则进入「待审」（项目类由所属项目 PM 审批，非项目超预留额度由调度/管理员审批）。"
     },
     {
       "topic": "非项目工时与预留免审额度",
@@ -775,7 +775,7 @@
       ],
       "location": "「考勤与月度结算」月结汇总表",
       "meaning": "衡量工程师当月有效产出价值与可用成本之间的盈亏差额、饱和度（实际利用率）及 HR 复核确认后的 A/B/C/D 等级。",
-      "rules": "必须先导入当月考勤快照才可重算（严禁默认 168h 兜底）；因为高级/资深目标利用率 <100% 而成本按 100% 可用工时核算，故需结合「实际利用率 vs 目标利用率」与「月度盈亏」综合定级。",
+      "rules": "必须先导入当月考勤快照才可重算（严禁默认 168h 兜底）；月结产出价值 = 加权有效工时（含已批准周末加班 1.5 倍系数）× 结算单价（等级工价 ÷ 目标利用率），可用成本 = 可用工时 × 等级工价；跨月「每周报工」按实际工作日重叠比例拆分至对应自然月；钉钉对账对含「每周报工」的周次按整周维度核对；需结合「实际利用率 vs 目标利用率」与「月度盈亏」综合定级。",
       "visibility": "工程师仅可查看本人个人结果（不展示他人单价与盈亏）；PM 限本人项目及近 3 月退组人员；HR 与管理员看全员。",
       "managementOnly": false
     },
@@ -952,7 +952,7 @@
         "月度结算「已确认归档」的月份，连同管理员也不可直接写、改、删、审该月工时（须先由管理员撤销月结确认）"
       ],
       "exactUiPaths": "「工时报工与审核」",
-      "guards": "1~24 正整数小时；单日累计<=24h；自然周与派工单周次一致；已锁定快照禁止非管理员写入。"
+      "guards": "每日报工 1~24 正整数小时且单日累计<=24h；每周报工 1~84 正整数小时且周累计<=84h；自然周与派工单周次一致；暂停/归档/已终止项目禁止新报工；已锁定快照禁止非管理员写入。"
     },
     {
       "module": "考勤与月度结算",
@@ -1451,6 +1451,22 @@
       "module": "dingtalk",
       "method": "GET",
       "path": "${eid}|${wd}",
+      "supportsBatch": false,
+      "supportsImport": false,
+      "supportsExport": false
+    },
+    {
+      "module": "dingtalk",
+      "method": "GET",
+      "path": "${eid}|${dStr}",
+      "supportsBatch": false,
+      "supportsImport": false,
+      "supportsExport": false
+    },
+    {
+      "module": "dingtalk",
+      "method": "GET",
+      "path": "${eid}|${wdWeek}",
       "supportsBatch": false,
       "supportsImport": false,
       "supportsExport": false
@@ -2344,6 +2360,7 @@
       "借入目标项目 *",
       "借出开始日 *",
       "预计归还日 *",
+      "借入后担任岗位 *",
       "主业影响风险评估 *"
     ],
     "EngineersPage": [
@@ -3235,6 +3252,11 @@
     {
       "module": "projectsAndDispatch",
       "status": 400,
+      "message": "所选项目主责工程师无效或已停用"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
       "message": "请填写中止/关闭原因（如：售前未中标、客户暂停）"
     },
     {
@@ -3695,6 +3717,11 @@
     {
       "module": "projectsAndDispatch",
       "status": 400,
+      "message": "无效的到位状态：<...>（仅允许：待到位 / 部分到位 / 已到位）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
       "message": "项目「<...>」当前状态为「<...>」，不可删除岗位需求"
     },
     {
@@ -3856,6 +3883,11 @@
       "module": "projectsAndDispatch",
       "status": 400,
       "message": "缺少工程师或派工周次参数"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "工程师「<...>」已停用，不可维护周报工额度"
     },
     {
       "module": "projectsAndDispatch",
@@ -4096,6 +4128,11 @@
       "module": "projectsAndDispatch",
       "status": 400,
       "message": "所属项目「<...>」当前处于「暂停」状态，仅允许执行撤销/减派/顺延以释放周容量，不可放行继续执行"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "仅「超派工待协调」状态的派工单可执行确认放行（当前状态：<...>）"
     },
     {
       "module": "projectsAndDispatch",
@@ -4515,7 +4552,12 @@
     {
       "module": "timesheetsAndSettlement",
       "status": 400,
-      "message": "恢复通过拦截：当日累计工时（<...>h）超出 24 小时上限"
+      "message": "恢复通过拦截：周次 <...> 累计工时（<...>h）超出 <...> 小时上限"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "恢复通过拦截：当日累计工时（<...>h）超出 <...> 小时上限"
     },
     {
       "module": "timesheetsAndSettlement",
@@ -4524,13 +4566,8 @@
     },
     {
       "module": "timesheetsAndSettlement",
-      "status": 400,
-      "message": "恢复通过拦截：恢复后周累计报工（<...>h）超出周可用额度（<...>h）"
-    },
-    {
-      "module": "timesheetsAndSettlement",
       "status": 403,
-      "message": "权限不足：仅工程师本人或系统管理员可撤回报工单"
+      "message": "权限不足：仅本人或系统管理员可撤回报工单"
     },
     {
       "module": "timesheetsAndSettlement",
@@ -4594,8 +4631,23 @@
     },
     {
       "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "无效的维保类型：<...>（仅允许：<...>）"
+    },
+    {
+      "module": "timesheetsAndSettlement",
       "status": 404,
       "message": "关联工程师不存在"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "工程师「<...>」已停用，不可新建维保工单"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "该工程师当月月度结算已确认归档，不可新增影响绩效的维保工单"
     },
     {
       "module": "timesheetsAndSettlement",
@@ -4606,6 +4658,16 @@
       "module": "timesheetsAndSettlement",
       "status": 403,
       "message": "权限不足：项目经理仅可更新本人负责项目的维保工单"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "项目当前状态为「<...>」，不可修改维保工单"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "该工程师当月月度结算已确认归档，不可修改维保工单"
     },
     {
       "module": "timesheetsAndSettlement",
@@ -4649,6 +4711,21 @@
     },
     {
       "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "无效的质量记录类型：<...>（仅允许：<...>）"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "工程师「<...>」已停用，不可登记质量/投诉记录"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "该工程师当月月度结算已确认归档，不可新增影响绩效的质量/投诉记录"
+    },
+    {
+      "module": "timesheetsAndSettlement",
       "status": 404,
       "message": "记录不存在"
     },
@@ -4656,6 +4733,16 @@
       "module": "timesheetsAndSettlement",
       "status": 403,
       "message": "权限不足：项目经理仅可更新本人负责项目的质量记录"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "项目当前状态为「<...>」，不可修改质量记录"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "该工程师当月月度结算已确认归档，不可修改质量/投诉记录"
     },
     {
       "module": "timesheetsAndSettlement",
@@ -4731,6 +4818,11 @@
       "module": "timesheetsAndSettlement",
       "status": 400,
       "message": "该工程师在 <...> 尚有 <...> 条待审报工，请先完成审批或驳回后再确认月度结算"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "考勤快照已更新或解锁重刷，请先点击「核算/重算月度结算」刷新数据后再确认归档"
     },
     {
       "module": "timesheetsAndSettlement",

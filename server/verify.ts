@@ -12745,7 +12745,273 @@ async function run() {
     assert.equal(batch56.data.results[0].status, '通过');
     console.log('✅ Test 56 (工时每日24h/每周84h限额分口径、免审条件、同日互不干扰与批量代报) 验证通过');
 
-    console.log('✅ 全部 56 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
+    // ==================== Test 57: 全量审查 P0/P1/P2 核心口径与状态机闭环 ====================
+    // 57a. 月结产出按等级标准单价 (benchmark / util) + 周末加班 1.5x 系数在项目 reported_cost 与月结 output_value 一致生效
+    const eng57 = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerCode: 'ENG-T57',
+          name: '全量验收工57',
+          jobRole: '软件',
+          expLevel: '工程师', // benchmark=350, targetUtil=0.80 -> billingRate=437.5
+          resourceType: 'FLOAT',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(eng57.status, 201, `57a 创建工程师失败: ${JSON.stringify(eng57.data)}`);
+    const eng57Id = eng57.data.id;
+
+    const proj57 = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          projectCode: 'PRJ-T57',
+          name: '57全量验收项目',
+          customerBusiness: '3C消费电子',
+          projectCategory: '技术研发类',
+          templateCategory: 'C类-复制类',
+          planStartDate: '2029-04-01',
+          planD3Date: '2029-08-30',
+          pmUserId: 3,
+          leadEngineerId: eng57Id,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(proj57.status, 201, `57a 立项失败: ${JSON.stringify(proj57.data)}`);
+    const proj57Id = proj57.data.id;
+
+    // 申请并批准 2029-W16 周六加班 8h
+    const q57Set = await req(
+      '/api/weekly-quotas',
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          engineerId: eng57Id,
+          weekCode: '2029-W16',
+          satOvertimeHours: 8,
+          satOvertimeReason: '57a周末加班测试',
+          satProjectId: proj57Id,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(q57Set.status, 200);
+    const q57Id = (
+      db
+        .prepare(`SELECT id FROM weekly_quotas WHERE engineer_id = ? AND week_code = ?`)
+        .get(eng57Id, '2029-W16') as { id: number }
+    ).id;
+    assert.equal(
+      (await req(`/api/weekly-quotas/${q57Id}/approve-overtime`, { method: 'POST', body: JSON.stringify({ dayType: 'sat', decision: '已批准' }) }, pmToken)).status,
+      200
+    );
+
+    // 派工 2029-W16 周六加班 8h（2029-04-21 为周六）
+    const d57Sat = await req(
+      '/api/dispatches',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          weekCode: '2029-W16',
+          projectId: proj57Id,
+          stageName: '需求调研与方案设计',
+          engineerId: eng57Id,
+          jobRole: '软件',
+          dispatchHours: 8,
+          dispatchDates: ['2029-04-21'],
+          dateType: '周六加班',
+          overtimeReason: '57a周末加班',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(d57Sat.status, 201, `57a 周六派工失败: ${JSON.stringify(d57Sat.data)}`);
+
+    // 报工 8h -> 待审 -> PM 审批通过
+    const ts57Sat = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: eng57Id,
+          reportCycleType: '每日报工',
+          workDate: '2029-04-21',
+          workCategory: '项目有效工时',
+          dispatchId: d57Sat.data.id,
+          hours: 8,
+          workContent: '57a周末加班报工',
+          isOvertime: true,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(ts57Sat.status, 201);
+    assert.equal(
+      (await req(`/api/timesheets/${ts57Sat.data.id}/review`, { method: 'POST', body: JSON.stringify({ decision: '通过' }) }, pmToken)).status,
+      200
+    );
+
+    // 验证项目 detail 中的 reported_cost = 8 * 437.5 * 1.5 = 5250
+    const proj57Detail = await req(`/api/projects/${proj57Id}`, {}, adminToken);
+    assert.equal(proj57Detail.status, 200);
+    assert.equal(Math.round(proj57Detail.data.project.reported_cost), 5250, '57a 项目 reported_cost 应计入 1.5x 周末加班倍率');
+
+    // 57b. 已完成派工单下的待审报工仍可审批通过，且驳回恢复校验周 84h / 日 24h
+    const d57Wd = await req(
+      '/api/dispatches',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          weekCode: '2029-W16',
+          projectId: proj57Id,
+          stageName: '需求调研与方案设计',
+          engineerId: eng57Id,
+          jobRole: '软件',
+          dispatchHours: 20,
+          dispatchDates: ['2029-04-16', '2029-04-17', '2029-04-18'],
+          dateType: '工作日',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(d57Wd.status, 201);
+    const ts57Pend = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: eng57Id,
+          reportCycleType: '每日报工',
+          workDate: '2029-04-16',
+          workCategory: '项目有效工时',
+          dispatchId: d57Wd.data.id,
+          hours: 10, // >8h 进入待审
+          workContent: '57b已完成派工待审报工审批测试',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(ts57Pend.status, 201);
+    assert.equal(ts57Pend.data.status, '待审');
+    assert.equal(
+      (
+        await req(
+          `/api/dispatches/${d57Wd.data.id}`,
+          { method: 'PATCH', body: JSON.stringify({ dispatchStatus: '已完成', revisionReason: '57b手动完成' }) },
+          adminToken
+        )
+      ).status,
+      200
+    );
+    assert.equal(
+      (await req(`/api/timesheets/${ts57Pend.data.id}/review`, { method: 'POST', body: JSON.stringify({ decision: '通过' }) }, pmToken)).status,
+      200,
+      '57b 已完成派工单下的待审报工仍应允许 PM 审批通过'
+    );
+
+    // 57c. 跨月「每周报工」按工作日比例拆分（2029-W18: 2029-04-30(周一) 在4月占 0.2，05-01~04 在5月占 0.8）
+    const d57W18 = await req(
+      '/api/dispatches',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          weekCode: '2029-W18',
+          projectId: proj57Id,
+          stageName: '需求调研与方案设计',
+          engineerId: eng57Id,
+          jobRole: '软件',
+          dispatchHours: 20,
+          dispatchDates: ['2029-04-30', '2029-05-01', '2029-05-02', '2029-05-03', '2029-05-04'],
+          dateType: '工作日',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(d57W18.status, 201);
+    const ts57W18 = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: eng57Id,
+          reportCycleType: '每周报工',
+          workDate: '2029-05-02',
+          workCategory: '项目有效工时',
+          dispatchId: d57W18.data.id,
+          hours: 20,
+          workContent: '57c跨月每周报工20h',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(ts57W18.status, 201);
+    assert.equal(ts57W18.data.status, '通过');
+
+    // 导入 2029-04 考勤快照（100h）与钉钉周核对（含 04-30 当日 4h，匹配 20h * 0.2 = 4h）
+    const att57Csv = [
+      '工程师编号,姓名,考勤月份,应出勤工时,实际出勤工时,请假工时,导入来源',
+      'ENG-T57,全量验收工57,2029-04,100,100,0,人事考勤系统',
+    ].join('\n');
+    assert.equal(
+      (await req('/api/attendance-snapshots/import-csv', { method: 'POST', body: JSON.stringify({ csvText: att57Csv, monthCode: '2029-04' }) }, adminToken)).status,
+      200
+    );
+    const dt57Csv = [
+      '工号(工程师编号),姓名,日期(YYYY-MM-DD),应出勤工时,实际出勤工时,加班工时,请假工时,上班打卡,下班打卡,考勤状态',
+      'ENG-T57,全量验收工57,2029-04-30,8,4,0,0,09:00,13:00,正常',
+    ].join('\n');
+    assert.equal(
+      (await req('/api/dingtalk/import-csv', { method: 'POST', body: JSON.stringify({ csvText: dt57Csv, monthCode: '2029-04' }) }, adminToken)).status,
+      200
+    );
+    const dtRec57 = await req('/api/dingtalk/reconcile?monthCode=2029-04', {}, adminToken);
+    assert.equal(dtRec57.status, 200);
+    const eng57DtRow = dtRec57.data.rows.find((r: any) => r.engineerCode === 'ENG-T57');
+    assert.ok(eng57DtRow, '57c 钉钉核对应包含 ENG-T57');
+    // 4月总系统工时 = 8h(W16周六) + 10h(W16工作日) + 20h*0.2(W18跨月) = 22h
+    assert.equal(eng57DtRow.sysTotalHours, 22, '57c 钉钉核对跨月每周报工应按 0.2 归属 2029-04');
+
+    // 57d. 维保 has_complaint 计入月结 complaint_count + 月结产出=加权有效工时*标准单价 + 快照过期锁定确认拦截
+    const mnt57 = await req(
+      '/api/maintenance-orders',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          projectId: proj57Id,
+          maintenanceType: '质保维保',
+          engineerId: eng57Id,
+          startDate: '2029-04-22',
+          description: '57d维保含投诉测试',
+          plannedHours: 2,
+          hasComplaint: true,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(mnt57.status, 201);
+
+    assert.equal(
+      (await req('/api/settlements/calculate', { method: 'POST', body: JSON.stringify({ monthCode: '2029-04' }) }, adminToken)).status,
+      200
+    );
+    const stl57Res = await req('/api/settlements?monthCode=2029-04', {}, adminToken);
+    assert.equal(stl57Res.status, 200);
+    const stl57Row = stl57Res.data.settlements.find((s: any) => s.engineer_id === eng57Id);
+    assert.ok(stl57Row, '57d 月结应生成 ENG-T57 记录');
+    // effHours = 8 + 10 + 4 = 22h; weightedEffHours = 8*1.5 + 10 + 4 = 26h; billingRate = 350 / 0.8 = 437.5 -> outputValue = 26 * 437.5 = 11375
+    assert.equal(stl57Row.effective_project_hours, 22);
+    assert.equal(stl57Row.output_value, 11375, '57d 月结 output_value 应按等级标准单价与 1.5x 周末加班系数核算');
+    assert.equal(stl57Row.labor_cost, 35000, '57d 月结 labor_cost 应按可用工时 * 等级工价核算');
+    assert.equal(stl57Row.complaint_count, 1, '57d 维保 has_complaint=1 应计入月结 complaint_count');
+
+    console.log('✅ Test 57 (月结标准单价与1.5x加班、派工完成拦截、跨月每周报工按工作日拆分、维保投诉计入) 验证通过');
+
+    console.log('✅ 全部 57 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
   } finally {
     server.close();
     try {

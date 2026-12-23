@@ -317,9 +317,16 @@ function buildSystemPrompt(user: AuthPayload, currentTab: string): string {
 }
 
 function extractKeywordForEntity(message: string, kind: 'project' | 'engineer'): string {
-  // 提取引号内关键字，如「xxx」或"xxx"
+  // 提取引号内关键字，如「xxx」或"xxx"（忽略常见 UI 菜单/状态/操作词）
+  const UI_QUOTED_STOPWORDS = new Set([
+    '已派工', '待确认', '超派工待协调', '已撤销', '已完成', '待审', '通过', '驳回',
+    '进行中', '暂停', '已验收', '归档', '已终止', '待派中', '项目占用中', '在岗', '出差', '休假',
+    '工时报工与审核', '周派工与借用审批', '项目与项目组', '工程师档案', '考勤与月度结算',
+    '帮助与手册', '工作台总览', '四段差异与异常', '系统设置与主数据', 'Core 借用申请',
+    '每日报工', '每周报工', '项目有效工时', '内部支持', '培训', '待派闲置',
+  ]);
   const quoted = message.match(/[「"“]([^「」"”]{2,30})[」"”]/);
-  if (quoted?.[1]) return quoted[1].trim();
+  if (quoted?.[1] && !UI_QUOTED_STOPWORDS.has(quoted[1].trim())) return quoted[1].trim();
   if (kind === 'project') {
     const code = message.match(/\b(PRJ-\d+|PRE-\d+)\b/i);
     if (code?.[1]) return code[1];

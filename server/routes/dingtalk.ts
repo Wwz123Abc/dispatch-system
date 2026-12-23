@@ -1,8 +1,15 @@
 import { Router } from 'express';
 import { db, writeAuditLog } from '../db.js';
 import { requireAuth, requireRoles } from '../auth.js';
-import { escapeCsvCell, nextCode, isValidIsoDate } from '../helpers.js';
-import { getCurrentMonthCode, getLocalDateStr, getLocalDateTimeStr } from '../../src/shared/domain.js';
+import { escapeCsvCell, nextCode, isValidIsoDate, normalizeWeekCode, dateToWeekCode } from '../helpers.js';
+import {
+  getCurrentMonthCode,
+  getLocalDateStr,
+  getLocalDateTimeStr,
+  getMonthOverlappingWeeks,
+  getWeekMonthOverlapRatio,
+  getIsoWeekDays,
+} from '../../src/shared/domain.js';
 
 export const dingtalkRouter = Router();
 
@@ -113,8 +120,19 @@ export interface DingtalkEngineerReconcile {
 export function buildDingtalkReconciliation(
   monthCode: string,
   engineerIdFilter?: number | null,
-  pmUserIdFilter?: number | null
+  pmUserIdFilter?: number | null,
+  pmOwnEngineerId?: number | null
 ) {
+  const overlappingWeeks = getMonthOverlappingWeeks(monthCode);
+  const overlappingWeekRatioMap = new Map(overlappingWeeks.map((w) => [w.weekCode, w.ratio]));
+  const overlappingWeekCodes = overlappingWeeks.map((w) => w.weekCode);
+  const weeklySqlClause =
+    overlappingWeekCodes.length > 0
+      ? `(COALESCE(t.report_cycle_type, '每日报工') = '每周报工' AND UPPER(TRIM(t.week_code)) IN (${overlappingWeekCodes
+          .map(() => '?')
+          .join(',')}))`
+      : '0';
+
   const engineers = (
     engineerIdFilter
       ? db
@@ -124,7 +142,7 @@ export function buildDingtalkReconciliation(
       ? db
           .prepare(
             `SELECT DISTINCT e.* FROM engineers e
-             WHERE EXISTS (
+             WHERE ${pmOwnEngineerId ? 'e.id = ? OR ' : ''}EXISTS (
                SELECT 1 FROM project_members pm JOIN projects p ON p.id = pm.project_id
                WHERE pm.engineer_id = e.id
                  AND p.pm_user_id = ?
@@ -140,15 +158,23 @@ export function buildDingtalkReconciliation(
              )
              ORDER BY e.id ASC`
           )
-          .all(pmUserIdFilter, monthCode, monthCode)
+          .all(...(pmOwnEngineerId ? [pmOwnEngineerId] : []), pmUserIdFilter, monthCode, monthCode)
       : db
           .prepare(
             `SELECT e.* FROM engineers e
              WHERE COALESCE(e.is_active, 1) = 1
                 OR EXISTS (SELECT 1 FROM dingtalk_daily_records dr WHERE dr.engineer_id = e.id AND dr.month_code = ?)
+                OR EXISTS (
+                  SELECT 1 FROM timesheets t
+                  WHERE t.engineer_id = e.id AND t.status != '驳回'
+                    AND (
+                      (COALESCE(t.report_cycle_type, '每日报工') != '每周报工' AND substr(TRIM(t.work_date), 1, 7) = ?)
+                      OR ${weeklySqlClause}
+                    )
+                )
              ORDER BY e.id ASC`
           )
-          .all(monthCode)
+          .all(monthCode, monthCode, ...overlappingWeekCodes)
   ) as Record<string, any>[];
 
   const dtRows = db
@@ -159,9 +185,15 @@ export function buildDingtalkReconciliation(
 
   const tsRows = db
     .prepare(
-      `SELECT * FROM timesheets WHERE substr(TRIM(work_date), 1, 7) = ? AND status != '驳回' ORDER BY TRIM(work_date) ASC`
+      `SELECT t.* FROM timesheets t
+       WHERE t.status != '驳回'
+         AND (
+           (COALESCE(t.report_cycle_type, '每日报工') != '每周报工' AND substr(TRIM(t.work_date), 1, 7) = ?)
+           OR ${weeklySqlClause}
+         )
+       ORDER BY TRIM(t.work_date) ASC`
     )
-    .all(monthCode) as Record<string, any>[];
+    .all(monthCode, ...overlappingWeekCodes) as Record<string, any>[];
 
   const recRows = db
     .prepare(`SELECT * FROM dingtalk_reconciliations WHERE month_code = ?`)
@@ -177,14 +209,34 @@ export function buildDingtalkReconciliation(
   }
 
   const tsByEngDate = new Map<string, Record<string, any>[]>();
+  const weeklyWeeksByEng = new Map<number, Set<string>>();
+  const tsByEngWeek = new Map<string, Record<string, any>[]>();
   for (const t of tsRows) {
     const eid = Number(t.engineer_id);
     const cleanWd = String(t.work_date || '').trim();
-    const key = `${eid}|${cleanWd}`;
-    if (!tsByEngDate.has(key)) tsByEngDate.set(key, []);
-    tsByEngDate.get(key)!.push(t);
-    if (!datesByEng.has(eid)) datesByEng.set(eid, new Set());
-    datesByEng.get(eid)!.add(cleanWd);
+    const isWeekly = String(t.report_cycle_type || '每日报工') === '每周报工';
+    const wk = normalizeWeekCode(t.week_code || dateToWeekCode(cleanWd));
+    if (isWeekly && wk) {
+      if (!weeklyWeeksByEng.has(eid)) weeklyWeeksByEng.set(eid, new Set());
+      weeklyWeeksByEng.get(eid)!.add(wk);
+    }
+    const wkKey = `${eid}|${wk}`;
+    if (!tsByEngWeek.has(wkKey)) tsByEngWeek.set(wkKey, []);
+    tsByEngWeek.get(wkKey)!.push(t);
+
+    // 跨月每周报工若其填报日期落在邻月，则在目标月内归位到该周落在目标月的第一个工作日展示明细
+    let displayWd = cleanWd;
+    if (isWeekly && cleanWd.slice(0, 7) !== monthCode && wk) {
+      const monthDay = getIsoWeekDays(wk).find((d) => d.slice(0, 7) === monthCode);
+      if (monthDay) displayWd = monthDay;
+    }
+    if (displayWd.slice(0, 7) === monthCode) {
+      const key = `${eid}|${displayWd}`;
+      if (!tsByEngDate.has(key)) tsByEngDate.set(key, []);
+      tsByEngDate.get(key)!.push(t);
+      if (!datesByEng.has(eid)) datesByEng.set(eid, new Set());
+      datesByEng.get(eid)!.add(displayWd);
+    }
   }
 
   const recByEng = new Map<number, Record<string, any>>();
@@ -212,9 +264,14 @@ export function buildDingtalkReconciliation(
     const anomalyTypeSet = new Set<string>();
     const dailyDetails: DingtalkDailyItem[] = [];
 
+    const engWeeklyWeeks = weeklyWeeksByEng.get(eid) || new Set<string>();
+    const checkedWeeklyAnomWeeks = new Set<string>();
+
     for (const wd of dateSet) {
       const dt = dtByEngDate.get(`${eid}|${wd}`);
       const dayTs = tsByEngDate.get(`${eid}|${wd}`) || [];
+      const wdWeek = dateToWeekCode(wd);
+      const isWeeklyWeek = Boolean(wdWeek && engWeeklyWeeks.has(wdWeek));
 
       const dtShould = dt ? Number(dt.should_attend_hours || 0) : 0;
       const dtActual = dt ? Number(dt.actual_attend_hours || 0) : 0;
@@ -238,7 +295,12 @@ export function buildDingtalkReconciliation(
       const weekend = isWeekendDate(wd);
 
       for (const t of dayTs) {
-        const h = Number(t.hours || 0);
+        const isWeeklyRow = String(t.report_cycle_type || '每日报工') === '每周报工';
+        const rowWeek = normalizeWeekCode(t.week_code || wdWeek);
+        const ratio = isWeeklyRow
+          ? overlappingWeekRatioMap.get(rowWeek) ?? getWeekMonthOverlapRatio(rowWeek, monthCode)
+          : 1;
+        const h = Number((Number(t.hours || 0) * ratio).toFixed(2));
         daySysTotal += h;
         if (t.work_category === '项目有效工时') {
           daySysProj += h;
@@ -248,7 +310,7 @@ export function buildDingtalkReconciliation(
         if (t.status === '待审') {
           daySysPend += h;
         }
-        if (t.is_overtime === 1 || weekend) {
+        if (t.is_overtime === 1 || (!isWeeklyRow && weekend)) {
           daySysOt += h;
         }
       }
@@ -268,7 +330,59 @@ export function buildDingtalkReconciliation(
       const dayDiff = Number((daySysTotal - dtTotal).toFixed(2));
       const dayAnomalies: string[] = [];
 
-      if (dt) {
+      if (isWeeklyWeek && wdWeek) {
+        // 含「每周报工」的周次按整周维度核对，避免 Mon-Fri 日度误报漏报与周末加班误判
+        if (!checkedWeeklyAnomWeeks.has(wdWeek)) {
+          checkedWeeklyAnomWeeks.add(wdWeek);
+          const wkDaysInMonth = getIsoWeekDays(wdWeek).filter((d) => d.slice(0, 7) === monthCode);
+          let wkDtTotal = 0;
+          let wkDtActual = 0;
+          let wkDtLeave = 0;
+          let wkDtOt = 0;
+          for (const dStr of wkDaysInMonth) {
+            const dRec = dtByEngDate.get(`${eid}|${dStr}`);
+            if (dRec) {
+              const a = Number(dRec.actual_attend_hours || 0);
+              const o = Number(dRec.overtime_hours || 0);
+              wkDtActual += a;
+              wkDtOt += o;
+              wkDtLeave += Number(dRec.leave_hours || 0);
+              wkDtTotal += a + o;
+            }
+          }
+          const wkTsList = tsByEngWeek.get(`${eid}|${wdWeek}`) || [];
+          let wkSysTotal = 0;
+          let wkSysOt = 0;
+          for (const t of wkTsList) {
+            const isWeeklyRow = String(t.report_cycle_type || '每日报工') === '每周报工';
+            const ratio = isWeeklyRow
+              ? overlappingWeekRatioMap.get(wdWeek) ?? getWeekMonthOverlapRatio(wdWeek, monthCode)
+              : String(t.work_date || '').trim().slice(0, 7) === monthCode
+              ? 1
+              : 0;
+            const h = Number(t.hours || 0) * ratio;
+            wkSysTotal += h;
+            if (t.is_overtime === 1 || (!isWeeklyRow && isWeekendDate(String(t.work_date || '').trim()))) {
+              wkSysOt += h;
+            }
+          }
+          wkDtTotal = Number(wkDtTotal.toFixed(2));
+          wkSysTotal = Number(wkSysTotal.toFixed(2));
+          if (wkDtLeave > 0 && wkDtActual <= 0 && wkSysTotal > 0) {
+            dayAnomalies.push('请假冲突');
+          }
+          if (wkDtTotal > 0 && wkSysTotal <= 0) {
+            dayAnomalies.push('漏报');
+          } else if (wkSysTotal > wkDtTotal + 0.5) {
+            dayAnomalies.push('超报');
+          } else if (wkDtTotal > 0 && wkSysTotal < wkDtTotal - 0.5) {
+            dayAnomalies.push('漏报');
+          }
+          if ((wkSysOt > 0 && wkDtOt <= 0) || (wkDtOt > 0.5 && wkSysOt <= 0)) {
+            dayAnomalies.push('加班不一致');
+          }
+        }
+      } else if (dt) {
         // 1. 请假冲突：钉钉全天请假但系统当日有报工
         if (dtLeave > 0 && dtActual <= 0 && daySysTotal > 0) {
           dayAnomalies.push('请假冲突');
@@ -760,17 +874,22 @@ dingtalkRouter.get(
   '/dingtalk/template.csv',
   requireAuth,
   requireRoles('admin', 'hr'),
-  (_req, res) => {
+  (req, res) => {
+    const reqMonth = req.query.monthCode ? String(req.query.monthCode).trim() : '';
+    if (reqMonth && !isValidMonthCode(reqMonth)) {
+      res.status(400).json({ error: `无效月份格式：${reqMonth}（应为 YYYY-MM）` });
+      return;
+    }
     const engineers = db
       .prepare(`SELECT engineer_code, name FROM engineers WHERE COALESCE(is_active, 1) = 1 ORDER BY id ASC`)
       .all() as { engineer_code: string; name: string }[];
     const lines = [
       '工号(工程师编号),姓名,日期(YYYY-MM-DD),应出勤工时,实际出勤工时,加班工时,请假工时,上班打卡,下班打卡,考勤状态',
     ];
-    const today = getLocalDateStr();
+    const sampleDate = reqMonth && reqMonth !== getCurrentMonthCode() ? `${reqMonth}-01` : getLocalDateStr();
     for (const eng of engineers) {
       lines.push(
-        [eng.engineer_code, eng.name, today, 8, 8, 0, 0, '09:00', '18:00', '正常']
+        [eng.engineer_code, eng.name, sampleDate, 8, 8, 0, 0, '09:00', '18:00', '正常']
           .map(escapeCsvCell)
           .join(',')
       );
@@ -811,11 +930,16 @@ dingtalkRouter.post(
     }
 
     const headers = parseCsvRow(lines[0]).map((h) => h.replace(/\*/g, '').trim());
-    const findCol = (aliases: string[], fallbackIdx: number, exclude: number[] = []): number => {
+    const usedCols: number[] = [];
+    const findCol = (aliases: string[], fallbackIdx: number): number => {
       for (const a of aliases) {
-        const idx = headers.findIndex((h, i) => !exclude.includes(i) && h.includes(a));
-        if (idx >= 0) return idx;
+        const idx = headers.findIndex((h, i) => !usedCols.includes(i) && h.includes(a));
+        if (idx >= 0) {
+          usedCols.push(idx);
+          return idx;
+        }
       }
+      if (!usedCols.includes(fallbackIdx)) usedCols.push(fallbackIdx);
       return fallbackIdx;
     };
 
@@ -823,7 +947,7 @@ dingtalkRouter.post(
     const colName = findCol(['姓名', '员工姓名'], 1);
     const colDate = findCol(['日期', '考勤日期', '工作日'], 2);
     const colShould = findCol(['应出勤', '标准工时'], 3);
-    const colActual = findCol(['实际出勤', '工作时长', '出勤工时', '出勤时长'], 4, [colShould]);
+    const colActual = findCol(['实际出勤', '工作时长', '出勤工时', '出勤时长'], 4);
     const colOt = findCol(['加班工时', '加班时长', '加班'], 5);
     const colLeave = findCol(['请假工时', '请假时长', '请假'], 6);
     const colIn = findCol(['上班打卡', '上班时间', '签到'], 7);
@@ -847,13 +971,13 @@ dingtalkRouter.post(
     const seenKeys = new Set<string>();
     const settledMonths = new Set(
       (
-        db.prepare(`SELECT DISTINCT month_code FROM attendance_snapshots WHERE is_settled = 1`).all() as {
+        db.prepare(`SELECT DISTINCT month_code FROM attendance_snapshots WHERE is_settled = 1 AND is_latest = 1`).all() as {
           month_code: string;
         }[]
       ).map((r) => r.month_code)
     );
     const checkSettledEngStmt = db.prepare(
-      `SELECT 1 FROM attendance_snapshots WHERE engineer_id = ? AND month_code = ? AND is_settled = 1 LIMIT 1`
+      `SELECT 1 FROM attendance_snapshots WHERE engineer_id = ? AND month_code = ? AND is_latest = 1 AND is_settled = 1 LIMIT 1`
     );
     const checkConfirmedSettlementStmt = db.prepare(
       `SELECT 1 FROM monthly_settlements WHERE engineer_id = ? AND month_code = ? AND is_confirmed = 1 LIMIT 1`
@@ -1012,7 +1136,8 @@ dingtalkRouter.get(
 
   const engFilter = user.role === 'engineer' ? user.engineerId || -1 : null;
   const pmFilter = user.role === 'pm' ? user.userId : null;
-  const result = buildDingtalkReconciliation(monthCode, engFilter, pmFilter);
+  const pmOwnEngId = user.role === 'pm' ? user.engineerId || null : null;
+  const result = buildDingtalkReconciliation(monthCode, engFilter, pmFilter, pmOwnEngId);
   const filteredRows = onlyAnomaly
     ? result.rows.filter((r) => r.anomalyTypes.length > 0)
     : result.rows;
@@ -1117,6 +1242,11 @@ dingtalkRouter.post(
           .all(monthCode) as { engineer_id: number }[]
       ).map((x) => Number(x.engineer_id))
     );
+    const monthHasSettled = Boolean(
+      db
+        .prepare(`SELECT 1 FROM attendance_snapshots WHERE month_code = ? AND is_latest = 1 AND is_settled = 1 LIMIT 1`)
+        .get(monthCode)
+    );
 
     let synced = 0;
     let skippedSettled = 0;
@@ -1136,7 +1266,7 @@ dingtalkRouter.post(
           )
           .get(r.engineer_id, monthCode) as Record<string, any> | undefined;
 
-        if ((existing && existing.is_settled) || confirmedSet.has(r.engineer_id)) {
+        if ((existing && existing.is_settled) || (!existing && monthHasSettled) || confirmedSet.has(r.engineer_id)) {
           skippedSettled++;
           continue;
         }
@@ -1211,8 +1341,13 @@ dingtalkRouter.get(
       res.status(400).json({ error: `无效月份格式：${monthCode}（应为 YYYY-MM）` });
       return;
     }
+    const onlyAnomaly = req.query.onlyAnomaly === '1';
     const pmFilter = req.user!.role === 'pm' ? req.user!.userId : null;
-    const result = buildDingtalkReconciliation(monthCode, null, pmFilter);
+    const pmOwnEngId = req.user!.role === 'pm' ? req.user!.engineerId || null : null;
+    const result = buildDingtalkReconciliation(monthCode, null, pmFilter, pmOwnEngId);
+    const exportRows = onlyAnomaly
+      ? result.rows.filter((r) => r.anomalyTypes.length > 0)
+      : result.rows;
 
     const headers = [
       '月份',
@@ -1236,7 +1371,7 @@ dingtalkRouter.get(
     ];
 
     const lines = [headers.map(csvCell).join(',')];
-    for (const r of result.rows) {
+    for (const r of exportRows) {
       lines.push(
         [
           r.monthCode,

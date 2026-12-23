@@ -15,7 +15,9 @@ import {
   EXP_LEVELS,
   DEFAULT_LEVEL_CONFIG,
   calcStandardRate,
+  dateStrToWeekCode,
   getCurrentWeekCode,
+  getIsoWeekDays as getSharedIsoWeekDays,
   formatWeekCodeRange,
   getLocalDateStr,
   getLocalDateOffsetStr,
@@ -26,24 +28,16 @@ import { EngineerTreePicker } from '../components/EngineerTreePicker';
 import type { WecomDeptItem } from '../components/WecomDeptTreePicker';
 
 function getIsoWeekDays(wc: string): { date: string; label: string; isWeekend: boolean }[] {
-  const m = /^(\d{4})-W(\d{1,2})$/i.exec(wc.trim());
-  const base = m
-    ? new Date(Date.UTC(Number(m[1]), 0, 1 + (Number(m[2]) - 1) * 7))
-    : new Date();
-  const dow = base.getUTCDay() || 7;
-  const monday = new Date(base);
-  if (dow <= 4) monday.setUTCDate(base.getUTCDate() - dow + 1);
-  else monday.setUTCDate(base.getUTCDate() + 8 - dow);
+  const normWc = /^\d{4}-W\d{1,2}$/i.test(wc.trim())
+    ? wc.trim()
+    : dateStrToWeekCode(wc.trim()) || getCurrentWeekCode();
+  const days = getSharedIsoWeekDays(normWc);
   const labels = ['一', '二', '三', '四', '五', '六', '日'];
-  return labels.map((lbl, idx) => {
-    const d = new Date(monday);
-    d.setUTCDate(monday.getUTCDate() + idx);
-    return {
-      date: d.toISOString().slice(0, 10),
-      label: lbl,
-      isWeekend: idx >= 5,
-    };
-  });
+  return days.map((date, idx) => ({
+    date,
+    label: labels[idx] || '',
+    isWeekend: idx >= 5,
+  }));
 }
 
 interface DispatchPageProps {
@@ -1650,6 +1644,11 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                                   type="button"
                                   onClick={() => {
                                     if (!row.customDateInput) return;
+                                    const dtWeek = dateStrToWeekCode(row.customDateInput);
+                                    if (dtWeek && dtWeek !== batchHeader.weekCode.trim().toUpperCase()) {
+                                      setToast({ type: 'err', text: `日期 ${row.customDateInput} 属于 ${dtWeek}，与当前派工周次 ${batchHeader.weekCode} 不一致` });
+                                      return;
+                                    }
                                     const next = Array.from(
                                       new Set([...row.dispatchDates, row.customDateInput])
                                     ).sort();
@@ -1969,7 +1968,8 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                   <input
                     type="number"
                     min="0"
-                    max="8"
+                    max="16"
+                    step="0.5"
                     value={quotaForm.satOvertimeHours}
                     onChange={(e) =>
                       setQuotaForm({ ...quotaForm, satOvertimeHours: Number(e.target.value) })
@@ -2010,7 +2010,8 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                   <input
                     type="number"
                     min="0"
-                    max="8"
+                    max="16"
+                    step="0.5"
                     value={quotaForm.sunOvertimeHours}
                     onChange={(e) =>
                       setQuotaForm({ ...quotaForm, sunOvertimeHours: Number(e.target.value) })
@@ -2083,7 +2084,14 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                   departments={orgTree.departments}
                   engineerDeptMap={orgTree.engineerDeptMap}
                   value={borrowForm.engineerId}
-                  onChange={(nextId) => setBorrowForm({ ...borrowForm, engineerId: nextId })}
+                  onChange={(nextId) => {
+                    const matched = coreEngineers.find((e: any) => String(e.id) === String(nextId));
+                    setBorrowForm({
+                      ...borrowForm,
+                      engineerId: nextId,
+                      assignedJobRole: matched?.job_role || borrowForm.assignedJobRole,
+                    });
+                  }}
                   placeholder="按企微部门树或姓名/工号选择 Core 工程师..."
                   projectBusiness={
                     projects.find((p) => String(p.id) === String(borrowForm.toProjectId))
@@ -2140,6 +2148,21 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg"
                   />
                 </div>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">借入后担任岗位 *</label>
+                <select
+                  required
+                  value={borrowForm.assignedJobRole}
+                  onChange={(e) => setBorrowForm({ ...borrowForm, assignedJobRole: e.target.value })}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                >
+                  {JOB_ROLES.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
               </div>
               <div>
                 <label className="block font-medium text-slate-700 mb-1">主业影响风险评估 *</label>

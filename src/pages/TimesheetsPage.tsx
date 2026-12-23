@@ -17,27 +17,13 @@ import {
   dateStrToWeekCode,
   getCurrentMonthCode,
   getCurrentWeekCode,
+  getIsoWeekDays as getSharedIsoWeekDays,
   formatWeekCodeRange,
   getLocalDateStr,
 } from '../shared/domain';
 
 function getIsoWeekDays(wc: string): { date: string }[] {
-  const m = /^(\d{4})-W(\d{1,2})$/i.exec((wc || '').trim());
-  if (!m) return [];
-  const year = Number(m[1]);
-  const week = Number(m[2]);
-  if (week < 1 || week > 53) return [];
-  const jan4 = new Date(Date.UTC(year, 0, 4));
-  const dayOfWeek = jan4.getUTCDay() || 7;
-  const monday = new Date(jan4);
-  monday.setUTCDate(jan4.getUTCDate() - dayOfWeek + 1 + (week - 1) * 7);
-  const out: { date: string }[] = [];
-  for (let i = 0; i < 7; i++) {
-    const d = new Date(monday);
-    d.setUTCDate(monday.getUTCDate() + i);
-    out.push({ date: d.toISOString().slice(0, 10) });
-  }
-  return out;
+  return getSharedIsoWeekDays(wc).map((date) => ({ date }));
 }
 import { ActionDialog, type ActionDialogConfig } from '../components/ActionDialog';
 
@@ -320,6 +306,9 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
       setForm((prev) =>
         days.some((d) => d.date === prev.workDate) ? prev : { ...prev, workDate: days[0].date }
       );
+      if (ledgerMonth && !days.some((d) => d.date.slice(0, 7) === ledgerMonth)) {
+        setLedgerMonth(days[0].date.slice(0, 7));
+      }
     }
     if (showBatchModal && batchProjectId) {
       void loadBatchDispatches(batchProjectId);
@@ -521,6 +510,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
           type: 'number',
           required: true,
           min: 1,
+          max: rowMaxHours,
           step: 1,
           defaultValue: String(ts.hours),
         },
@@ -931,6 +921,10 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                     key={d.id}
                     type="button"
                     onClick={() => {
+                      if (isDispatcherProxyOther) {
+                        setToast({ type: 'err', text: '资源调度岗不可代报项目有效工时，仅可代报内部支持/培训/待派闲置' });
+                        return;
+                      }
                       setForm((prev) => ({
                         ...prev,
                         workCategory: '项目有效工时',
@@ -1006,6 +1000,10 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                     <tr
                       key={d.id}
                       onClick={() => {
+                        if (isDispatcherProxyOther) {
+                          setToast({ type: 'err', text: '资源调度岗不可代报项目有效工时，仅可代报内部支持/培训/待派闲置' });
+                          return;
+                        }
                         setForm((prev) => ({
                           ...prev,
                           workCategory: '项目有效工时',
@@ -1189,7 +1187,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
             const canWithdrawRow =
               (t.status === '待审' || t.status === '驳回') &&
               (user.role === 'admin' ||
-                (user.role === 'engineer' &&
+                (Boolean(user.engineerId) &&
                   Number(t.engineer_id) === Number(user.engineerId)));
             const hasActions =
               (canReview &&
@@ -1347,7 +1345,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                 const canWithdrawRow =
                   (t.status === '待审' || t.status === '驳回') &&
                   (user.role === 'admin' ||
-                    (user.role === 'engineer' &&
+                    (Boolean(user.engineerId) &&
                       Number(t.engineer_id) === Number(user.engineerId)));
                 return (
                 <tr key={t.id} className={t.status === '待审' ? 'bg-amber-50/30' : ''}>
@@ -1694,7 +1692,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                   <input
                     type="number"
                     min="0"
-                    max="8"
+                    max="16"
                     step="0.5"
                     value={overtimeForm.satOvertimeHours}
                     onChange={(e) =>
@@ -1737,7 +1735,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                   <input
                     type="number"
                     min="0"
-                    max="8"
+                    max="16"
                     step="0.5"
                     value={overtimeForm.sunOvertimeHours}
                     onChange={(e) =>

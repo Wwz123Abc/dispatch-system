@@ -11,15 +11,21 @@ import {
   dateToWeekCode,
   escapeCsvCell,
   getEngineerWeeklyQuotaSummary,
+  getLevelBenchmark,
   syncEngineerWeekOverDispatchStatus,
   computeEngineerStageNodeMetrics,
 } from '../helpers.js';
 import {
   WORK_CATEGORIES,
+  MAINTENANCE_TYPES,
+  QUALITY_RECORD_TYPES,
+  calcStandardRate,
   getCurrentMonthCode,
   getCurrentWeekCode,
   getLocalDateStr,
   getLocalDateTimeStr,
+  getMonthOverlappingWeeks,
+  getWeekMonthOverlapRatio,
 } from '../../src/shared/domain.js';
 import { buildMasterResourcePlan } from '../masterPlan.js';
 import { buildDemandSupplyPlan } from '../masterPlanDemand.js';
@@ -196,7 +202,7 @@ timesheetsAndSettlementRouter.get('/timesheets', requireAuth, (req, res) => {
   }
   const rawLimit = req.query.limit !== undefined ? Number(req.query.limit) : 0;
   const rawOffset = req.query.offset !== undefined ? Number(req.query.offset) : 0;
-  const limitVal = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(1000, Math.floor(rawLimit)) : 0;
+  const limitVal = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(2000, Math.floor(rawLimit)) : 0;
   const offsetVal = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0;
 
   const conds: string[] = [];
@@ -327,6 +333,17 @@ function validateAndInsertTimesheet(params: {
   }
   if (Number(targetEng.is_active ?? 1) === 0) {
     throw new Error(`工程师「${targetEng.name}」档案已停用，不可提交工时报工`);
+  }
+  if (params.maintenanceOrderId) {
+    const mntRow = db
+      .prepare(`SELECT id, engineer_id FROM maintenance_orders WHERE id = ?`)
+      .get(Number(params.maintenanceOrderId)) as { id: number; engineer_id: number } | undefined;
+    if (!mntRow) {
+      throw new Error('关联维保工单不存在');
+    }
+    if (Number(mntRow.engineer_id) !== Number(params.engineerId)) {
+      throw new Error('关联维保工单不属于该报工工程师');
+    }
   }
 
   let effectiveWeekCode = dateToWeekCode(cleanWorkDate);
@@ -583,7 +600,7 @@ timesheetsAndSettlementRouter.post(
       });
       return;
     }
-    if (user.role === 'pm') {
+    if (user.role === 'pm' && Number(targetEngId) !== Number(user.engineerId || -1)) {
       if (effectiveDispatchId) {
         const dProj = db
           .prepare(
@@ -594,7 +611,7 @@ timesheetsAndSettlementRouter.post(
           res.status(403).json({ error: '权限不足：项目经理仅可为本人负责项目的派工单代报工时' });
           return;
         }
-      } else if (Number(targetEngId) !== Number(user.engineerId || -1)) {
+      } else {
         res.status(403).json({ error: '权限不足：项目经理不可为他人代报非项目工时' });
         return;
       }
@@ -1070,56 +1087,77 @@ timesheetsAndSettlementRouter.post(
           });
           return;
         }
+        const isAutoSettledCompleted =
+          existing.status === '待审' &&
+          disp.dispatch_status === '已完成' &&
+          Number(disp.is_auto_settled || 0) === 1;
         if (
           existing.status === '待审' &&
-          ['已撤销', '待确认', '超派工待协调', '已完成'].includes(disp.dispatch_status)
+          ['已撤销', '待确认', '超派工待协调'].includes(disp.dispatch_status)
         ) {
           res.status(400).json({
             error: `审批拦截：关联派工单当前状态为「${disp.dispatch_status}」，不可直接审批通过`,
           });
           return;
         }
-        const inTeamCheck = db
-          .prepare(
-            `SELECT id FROM project_members WHERE project_id = ? AND engineer_id = ? AND member_status = '在组'`
-          )
-          .get(disp.project_id, existing.engineer_id);
-        if (!inTeamCheck) {
-          res.status(400).json({ error: '审批拦截：该工程师当前不在所属项目组中，不可审批通过' });
-          return;
-        }
-        const engRow = db.prepare(`SELECT * FROM engineers WHERE id = ?`).get(existing.engineer_id) as Record<string, any> | undefined;
-        const projRow = db.prepare(`SELECT * FROM projects WHERE id = ?`).get(disp.project_id) as Record<string, any> | undefined;
-        if (
-          engRow?.resource_type === 'CORE' &&
-          (engRow.home_business || '').trim() !== (projRow?.customer_business || '').trim()
-        ) {
-          const brwOk = db
-            .prepare(`SELECT id FROM borrow_requests WHERE engineer_id = ? AND to_project_id = ? AND status = '通过' LIMIT 1`)
-            .get(existing.engineer_id, disp.project_id);
-          if (!brwOk) {
-            res.status(400).json({ error: '审批拦截：跨业务 Core 借用已归还或未通过，不可审批通过' });
+        if (!isAutoSettledCompleted) {
+          const inTeamCheck = db
+            .prepare(
+              `SELECT id FROM project_members WHERE project_id = ? AND engineer_id = ? AND member_status = '在组'`
+            )
+            .get(disp.project_id, existing.engineer_id);
+          if (!inTeamCheck) {
+            res.status(400).json({ error: '审批拦截：该工程师当前不在所属项目组中，不可审批通过' });
             return;
+          }
+          const engRow = db.prepare(`SELECT * FROM engineers WHERE id = ?`).get(existing.engineer_id) as Record<string, any> | undefined;
+          const projRow = db.prepare(`SELECT * FROM projects WHERE id = ?`).get(disp.project_id) as Record<string, any> | undefined;
+          if (
+            engRow?.resource_type === 'CORE' &&
+            (engRow.home_business || '').trim() !== (projRow?.customer_business || '').trim()
+          ) {
+            const brwOk = db
+              .prepare(`SELECT id FROM borrow_requests WHERE engineer_id = ? AND to_project_id = ? AND status = '通过' LIMIT 1`)
+              .get(existing.engineer_id, disp.project_id);
+            if (!brwOk) {
+              res.status(400).json({ error: '审批拦截：跨业务 Core 借用已归还或未通过，不可审批通过' });
+              return;
+            }
           }
         }
       }
       if (existing.status === '驳回') {
-        const dayOtherAgg = db
+        const weekOtherAgg = db
           .prepare(
-            `SELECT COALESCE(SUM(hours), 0) as day_sum FROM timesheets
-             WHERE engineer_id = ? AND TRIM(work_date) = ? AND status != '驳回' AND id != ?`
+            `SELECT COALESCE(SUM(hours), 0) as week_sum FROM timesheets
+             WHERE engineer_id = ? AND UPPER(TRIM(week_code)) = ? AND status != '驳回' AND id != ?`
           )
-          .get(existing.engineer_id, cleanWorkDate, id) as { day_sum: number };
-        const restoredDayTotal = Number(((dayOtherAgg?.day_sum || 0) + Number(existing.hours)).toFixed(2));
-        if (restoredDayTotal > 24 + 1e-6) {
-          res.status(400).json({ error: `恢复通过拦截：当日累计工时（${restoredDayTotal}h）超出 24 小时上限` });
+          .get(existing.engineer_id, expectedWeek, id) as { week_sum: number };
+        const restoredWeekTotal = Number(((weekOtherAgg?.week_sum || 0) + Number(existing.hours)).toFixed(2));
+        if (restoredWeekTotal > MAX_WEEKLY_HOURS + 1e-6) {
+          res.status(400).json({
+            error: `恢复通过拦截：周次 ${expectedWeek} 累计工时（${restoredWeekTotal}h）超出 ${MAX_WEEKLY_HOURS} 小时上限`,
+          });
           return;
+        }
+        if (String(existing.report_cycle_type || '每日报工') !== '每周报工') {
+          const dayOtherAgg = db
+            .prepare(
+              `SELECT COALESCE(SUM(hours), 0) as day_sum FROM timesheets
+               WHERE engineer_id = ? AND TRIM(work_date) = ? AND status != '驳回'
+                 AND COALESCE(report_cycle_type, '每日报工') != '每周报工' AND id != ?`
+            )
+            .get(existing.engineer_id, cleanWorkDate, id) as { day_sum: number };
+          const restoredDayTotal = Number(((dayOtherAgg?.day_sum || 0) + Number(existing.hours)).toFixed(2));
+          if (restoredDayTotal > MAX_DAILY_HOURS + 1e-6) {
+            res.status(400).json({ error: `恢复通过拦截：当日累计工时（${restoredDayTotal}h）超出 ${MAX_DAILY_HOURS} 小时上限` });
+            return;
+          }
         }
         if (existing.work_category === '项目有效工时' && existing.dispatch_id) {
           const disp = db
             .prepare(`SELECT * FROM dispatches WHERE id = ?`)
             .get(existing.dispatch_id) as Record<string, any>;
-          const normDispWeek = normalizeWeekCode(disp.week_code);
           const cumAgg = db
             .prepare(
               `SELECT COALESCE(SUM(hours), 0) as cum FROM timesheets WHERE dispatch_id = ? AND work_category = '项目有效工时' AND status != '驳回' AND id != ?`
@@ -1129,13 +1167,6 @@ timesheetsAndSettlementRouter.post(
           if (Number(existing.hours) > remainDisp + 1e-6) {
             res.status(400).json({
               error: `恢复通过拦截：该派工单剩余可报工时仅 ${Math.max(0, remainDisp)}h，不足 ${existing.hours}h`,
-            });
-            return;
-          }
-          const quota = getEngineerWeeklyQuotaSummary(existing.engineer_id, normDispWeek);
-          if (quota.reportedHours + Number(existing.hours) > quota.recommendedQuota + 1e-6) {
-            res.status(400).json({
-              error: `恢复通过拦截：恢复后周累计报工（${Number((quota.reportedHours + Number(existing.hours)).toFixed(2))}h）超出周可用额度（${quota.recommendedQuota}h）`,
             });
             return;
           }
@@ -1197,10 +1228,9 @@ timesheetsAndSettlementRouter.delete('/timesheets/:id', requireAuth, (req, res) 
     return;
   }
   const user = req.user!;
-  const isOwnerEngineer =
-    user.role === 'engineer' && Number(existing.engineer_id) === Number(user.engineerId);
-  if (user.role !== 'admin' && !isOwnerEngineer) {
-    res.status(403).json({ error: '权限不足：仅工程师本人或系统管理员可撤回报工单' });
+  const isOwner = Boolean(user.engineerId) && Number(existing.engineer_id) === Number(user.engineerId);
+  if (user.role !== 'admin' && !isOwner) {
+    res.status(403).json({ error: '权限不足：仅本人或系统管理员可撤回报工单' });
     return;
   }
   if (!['待审', '驳回'].includes(existing.status)) {
@@ -1327,9 +1357,21 @@ timesheetsAndSettlementRouter.post(
       res.status(403).json({ error: '权限不足：项目经理仅可为本人负责项目创建维保工单' });
       return;
     }
-    const eng = db.prepare(`SELECT id FROM engineers WHERE id = ?`).get(Number(engineerId));
+    if (!MAINTENANCE_TYPES.includes(String(maintenanceType) as any)) {
+      res.status(400).json({ error: `无效的维保类型：${maintenanceType}（仅允许：${MAINTENANCE_TYPES.join(' / ')}）` });
+      return;
+    }
+    const eng = db.prepare(`SELECT id, name, is_active FROM engineers WHERE id = ?`).get(Number(engineerId)) as { id: number; name: string; is_active?: number } | undefined;
     if (!eng) {
       res.status(404).json({ error: '关联工程师不存在' });
+      return;
+    }
+    if (Number(eng.is_active ?? 1) === 0) {
+      res.status(400).json({ error: `工程师「${eng.name}」已停用，不可新建维保工单` });
+      return;
+    }
+    if (hasConfirmedMonthlySettlement(Number(engineerId), String(startDate))) {
+      res.status(400).json({ error: '该工程师当月月度结算已确认归档，不可新增影响绩效的维保工单' });
       return;
     }
     const code = nextCode('MNT', 'maintenance_orders', 'order_code');
@@ -1377,14 +1419,22 @@ timesheetsAndSettlementRouter.patch(
       res.status(404).json({ error: '维保工单不存在' });
       return;
     }
+    const proj = db
+      .prepare(`SELECT pm_user_id, status FROM projects WHERE id = ?`)
+      .get(existing.project_id) as { pm_user_id: number | null; status: string } | undefined;
     if (req.user!.role === 'pm') {
-      const proj = db
-        .prepare(`SELECT pm_user_id FROM projects WHERE id = ?`)
-        .get(existing.project_id) as { pm_user_id: number | null } | undefined;
       if (!proj || Number(proj.pm_user_id) !== req.user!.userId) {
         res.status(403).json({ error: '权限不足：项目经理仅可更新本人负责项目的维保工单' });
         return;
       }
+    }
+    if (proj && ['已终止', '归档'].includes(proj.status)) {
+      res.status(400).json({ error: `项目当前状态为「${proj.status}」，不可修改维保工单` });
+      return;
+    }
+    if (hasConfirmedMonthlySettlement(Number(existing.engineer_id), String(existing.start_date))) {
+      res.status(400).json({ error: '该工程师当月月度结算已确认归档，不可修改维保工单' });
+      return;
     }
     if (status !== undefined && !['待处理', '完成', '闭环'].includes(String(status))) {
       res.status(400).json({ error: `无效的维保工单状态：${status}` });
@@ -1517,9 +1567,21 @@ timesheetsAndSettlementRouter.post(
       res.status(403).json({ error: '权限不足：项目经理仅可为本人负责项目登记质量/投诉记录' });
       return;
     }
-    const eng = db.prepare(`SELECT id FROM engineers WHERE id = ?`).get(Number(engineerId));
+    if (!QUALITY_RECORD_TYPES.includes(String(recordType) as any)) {
+      res.status(400).json({ error: `无效的质量记录类型：${recordType}（仅允许：${QUALITY_RECORD_TYPES.join(' / ')}）` });
+      return;
+    }
+    const eng = db.prepare(`SELECT id, name, is_active FROM engineers WHERE id = ?`).get(Number(engineerId)) as { id: number; name: string; is_active?: number } | undefined;
     if (!eng) {
       res.status(404).json({ error: '关联工程师不存在' });
+      return;
+    }
+    if (Number(eng.is_active ?? 1) === 0) {
+      res.status(400).json({ error: `工程师「${eng.name}」已停用，不可登记质量/投诉记录` });
+      return;
+    }
+    if (hasConfirmedMonthlySettlement(Number(engineerId), String(occurDate))) {
+      res.status(400).json({ error: '该工程师当月月度结算已确认归档，不可新增影响绩效的质量/投诉记录' });
       return;
     }
     const code = nextCode('QLT', 'quality_records', 'record_code');
@@ -1570,14 +1632,22 @@ timesheetsAndSettlementRouter.patch(
       res.status(404).json({ error: '记录不存在' });
       return;
     }
+    const proj = db
+      .prepare(`SELECT pm_user_id, status FROM projects WHERE id = ?`)
+      .get(existing.project_id) as { pm_user_id: number | null; status: string } | undefined;
     if (req.user!.role === 'pm') {
-      const proj = db
-        .prepare(`SELECT pm_user_id FROM projects WHERE id = ?`)
-        .get(existing.project_id) as { pm_user_id: number | null } | undefined;
       if (!proj || Number(proj.pm_user_id) !== req.user!.userId) {
         res.status(403).json({ error: '权限不足：项目经理仅可更新本人负责项目的质量记录' });
         return;
       }
+    }
+    if (proj && ['已终止', '归档'].includes(proj.status)) {
+      res.status(400).json({ error: `项目当前状态为「${proj.status}」，不可修改质量记录` });
+      return;
+    }
+    if (hasConfirmedMonthlySettlement(Number(existing.engineer_id), String(existing.occur_date))) {
+      res.status(400).json({ error: '该工程师当月月度结算已确认归档，不可修改质量/投诉记录' });
+      return;
     }
     if (penaltyPoints !== undefined && (!Number.isFinite(Number(penaltyPoints)) || Number(penaltyPoints) < 0)) {
       res.status(400).json({ error: '质量扣分必须为非负数字' });
@@ -1644,8 +1714,13 @@ timesheetsAndSettlementRouter.get(
     conds.push(`a.engineer_id = ?`);
     params.push(user.engineerId || -1);
   } else if (user.role === 'pm') {
-    conds.push(buildPmMemberMonthScopeSql('a.engineer_id', 'a.month_code'));
-    params.push(user.userId);
+    if (user.engineerId) {
+      conds.push(`(${buildPmMemberMonthScopeSql('a.engineer_id', 'a.month_code')} OR a.engineer_id = ?)`);
+      params.push(user.userId, user.engineerId);
+    } else {
+      conds.push(buildPmMemberMonthScopeSql('a.engineer_id', 'a.month_code'));
+      params.push(user.userId);
+    }
   }
   const whereSql = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
   const rows = db
@@ -1663,13 +1738,18 @@ timesheetsAndSettlementRouter.get(
 timesheetsAndSettlementRouter.get(
   '/attendance-snapshots/template.csv',
   requireAuth,
-  requireRoles('admin', 'hr', 'dispatcher'),
-  (_req, res) => {
+  requireRoles('admin', 'hr'),
+  (req, res) => {
+    const reqMonth = req.query.monthCode ? String(req.query.monthCode).trim() : '';
+    if (reqMonth && !isValidMonthCode(reqMonth)) {
+      res.status(400).json({ error: `无效月份格式：${reqMonth}（应为 YYYY-MM）` });
+      return;
+    }
     const engineers = db
       .prepare(`SELECT engineer_code, name FROM engineers WHERE COALESCE(is_active, 1) = 1 ORDER BY id ASC`)
       .all() as { engineer_code: string; name: string }[];
     const lines = ['工程师编号,姓名,考勤月份,应出勤工时,实际出勤工时,请假工时,导入来源'];
-    const curMonth = getCurrentMonthCode();
+    const curMonth = reqMonth || getCurrentMonthCode();
     for (const eng of engineers) {
       lines.push(
         [eng.engineer_code, eng.name, curMonth, 176, 176, 0, '人事考勤系统']
@@ -1719,7 +1799,7 @@ timesheetsAndSettlementRouter.post(
     const seenKeys = new Set<string>();
     const settledMonths = new Set(
       (
-        db.prepare(`SELECT DISTINCT month_code FROM attendance_snapshots WHERE is_settled = 1`).all() as {
+        db.prepare(`SELECT DISTINCT month_code FROM attendance_snapshots WHERE is_settled = 1 AND is_latest = 1`).all() as {
           month_code: string;
         }[]
       ).map((r) => r.month_code)
@@ -2125,8 +2205,13 @@ timesheetsAndSettlementRouter.get(
     conds.push(`s.engineer_id = ?`);
     params.push(user.engineerId || -1);
   } else if (user.role === 'pm') {
-    conds.push(buildPmMemberMonthScopeSql('s.engineer_id', 's.month_code'));
-    params.push(user.userId);
+    if (user.engineerId) {
+      conds.push(`(${buildPmMemberMonthScopeSql('s.engineer_id', 's.month_code')} OR s.engineer_id = ?)`);
+      params.push(user.userId, user.engineerId);
+    } else {
+      conds.push(buildPmMemberMonthScopeSql('s.engineer_id', 's.month_code'));
+      params.push(user.userId);
+    }
   }
   const rows = db
     .prepare(
@@ -2157,6 +2242,17 @@ export function calculateMonthlySettlements(monthCode: string, operatorName: str
     .prepare(`SELECT * FROM engineers ORDER BY id ASC`)
     .all() as Record<string, any>[];
   const stageNodeMap = computeEngineerStageNodeMetrics(monthCode);
+  const overlappingWeeks = getMonthOverlappingWeeks(monthCode);
+  const overlappingWeekRatioMap = new Map<string, number>(
+    overlappingWeeks.map((w) => [w.weekCode, w.ratio])
+  );
+  const overlappingWeekCodes = overlappingWeeks.map((w) => w.weekCode);
+  const weeklyClause =
+    overlappingWeekCodes.length > 0
+      ? `(COALESCE(t.report_cycle_type, '每日报工') = '每周报工' AND UPPER(TRIM(t.week_code)) IN (${overlappingWeekCodes
+          .map(() => '?')
+          .join(',')}))`
+      : '0';
 
   let count = 0;
   db.exec('BEGIN');
@@ -2174,23 +2270,60 @@ export function calculateMonthlySettlements(monthCode: string, operatorName: str
       }
       const availHours = Number(snap.available_cost_hours);
 
-      const tsAgg = db
+      const tsRows = db
         .prepare(
-          `SELECT
-              COALESCE(SUM(CASE WHEN work_category = '项目有效工时' THEN hours ELSE 0 END), 0) as eff_hours,
-              COALESCE(SUM(CASE WHEN work_category IN ('内部支持', '培训') THEN hours ELSE 0 END), 0) as int_hours,
-              COUNT(DISTINCT CASE WHEN work_category = '项目有效工时' THEN project_id END) as proj_cnt
-           FROM timesheets
-           WHERE engineer_id = ? AND substr(TRIM(work_date), 1, 7) = ? AND status = '通过'`
+          `SELECT t.hours, t.work_category, t.project_id, t.report_cycle_type, t.week_code, t.work_date,
+                  d.date_type, d.overtime_multiplier, p.customer_business
+           FROM timesheets t
+           LEFT JOIN dispatches d ON d.id = t.dispatch_id
+           LEFT JOIN projects p ON p.id = t.project_id
+           WHERE t.engineer_id = ? AND t.status = '通过'
+             AND (
+               (COALESCE(t.report_cycle_type, '每日报工') != '每周报工' AND substr(TRIM(t.work_date), 1, 7) = ?)
+               OR ${weeklyClause}
+             )`
         )
-        .get(eng.id, monthCode) as {
-        eff_hours: number;
-        int_hours: number;
-        proj_cnt: number;
-      };
+        .all(eng.id, monthCode, ...overlappingWeekCodes) as Array<{
+        hours: number;
+        work_category: string;
+        project_id: number | null;
+        report_cycle_type: string | null;
+        week_code: string;
+        work_date: string;
+        date_type: string | null;
+        overtime_multiplier: number | null;
+        customer_business: string | null;
+      }>;
 
-      const effHours = Number((tsAgg.eff_hours || 0).toFixed(2));
-      const intHours = Number((tsAgg.int_hours || 0).toFixed(2));
+      let effRaw = 0;
+      let weightedEffRaw = 0;
+      let intRaw = 0;
+      let homeEffRaw = 0;
+      const projIds = new Set<number>();
+      for (const row of tsRows) {
+        const isWeekly = String(row.report_cycle_type || '每日报工') === '每周报工';
+        const ratio = isWeekly
+          ? overlappingWeekRatioMap.get(normalizeWeekCode(row.week_code)) ??
+            getWeekMonthOverlapRatio(normalizeWeekCode(row.week_code), monthCode)
+          : 1;
+        if (ratio <= 0) continue;
+        const h = Number(row.hours || 0) * ratio;
+        if (row.work_category === '项目有效工时') {
+          const otMult = Number(row.overtime_multiplier || 1);
+          effRaw += h;
+          weightedEffRaw += h * otMult;
+          if (row.project_id) projIds.add(Number(row.project_id));
+          if ((row.customer_business || '') === (eng.home_business || '')) {
+            homeEffRaw += h;
+          }
+        } else if (row.work_category === '内部支持' || row.work_category === '培训') {
+          intRaw += h;
+        }
+      }
+
+      const effHours = Number(effRaw.toFixed(2));
+      const weightedEffHours = Number(weightedEffRaw.toFixed(4));
+      const intHours = Number(intRaw.toFixed(2));
       const idleHours = Number(Math.max(0, availHours - (effHours + intHours)).toFixed(2));
       const utilization = availHours > 0 ? Number((effHours / availHours).toFixed(4)) : 0;
 
@@ -2205,7 +2338,8 @@ export function calculateMonthlySettlements(monthCode: string, operatorName: str
         existing && Number(existing.is_confirmed) === 1
           ? Number(existing.standard_rate)
           : Number(eng.standard_rate);
-      const outputValue = Number((effHours * rate).toFixed(2));
+      const billingRate = calcStandardRate(rate, getLevelBenchmark(eng.exp_level).targetUtilization);
+      const outputValue = Number((weightedEffHours * billingRate).toFixed(2));
       const laborCost = Number((availHours * rate).toFixed(2));
       const monthlyProfit = Number((outputValue - laborCost).toFixed(2));
 
@@ -2217,22 +2351,24 @@ export function calculateMonthlySettlements(monthCode: string, operatorName: str
                       THEN julianday(TRIM(p.actual_accept_date)) - julianday(TRIM(p.plan_d3_date)) ELSE NULL END) as avg_dev
            FROM project_members pm
            JOIN projects p ON p.id = pm.project_id
-           WHERE pm.engineer_id = ? AND COALESCE(p.is_presales, 0) = 0 AND TRIM(p.actual_accept_date) != ''
+           WHERE pm.engineer_id = ? AND COALESCE(p.is_presales, 0) = 0 AND p.status != '已终止' AND TRIM(p.actual_accept_date) != ''
              AND substr(TRIM(p.actual_accept_date), 1, 7) = ?
+             AND (TRIM(COALESCE(pm.join_date, '')) = '' OR substr(TRIM(pm.join_date), 1, 7) <= ?)
              AND (pm.member_status = '在组' OR (TRIM(COALESCE(pm.exit_date, '')) != '' AND substr(TRIM(pm.exit_date), 1, 7) >= ?))`
         )
-        .get(eng.id, monthCode, monthCode) as { d3_cnt: number; avg_dev: number | null };
+        .get(eng.id, monthCode, monthCode, monthCode) as { d3_cnt: number; avg_dev: number | null };
 
       const d3OnTimeAgg = db
         .prepare(
           `SELECT COUNT(DISTINCT p.id) as d3_cnt
            FROM project_members pm
            JOIN projects p ON p.id = pm.project_id
-           WHERE pm.engineer_id = ? AND COALESCE(p.is_presales, 0) = 0 AND TRIM(p.actual_accept_date) != ''
+           WHERE pm.engineer_id = ? AND COALESCE(p.is_presales, 0) = 0 AND p.status != '已终止' AND TRIM(p.actual_accept_date) != ''
              AND substr(TRIM(p.actual_accept_date), 1, 7) = ? AND TRIM(p.actual_accept_date) <= TRIM(p.plan_d3_date)
+             AND (TRIM(COALESCE(pm.join_date, '')) = '' OR substr(TRIM(pm.join_date), 1, 7) <= ?)
              AND (pm.member_status = '在组' OR (TRIM(COALESCE(pm.exit_date, '')) != '' AND substr(TRIM(pm.exit_date), 1, 7) >= ?))`
         )
-        .get(eng.id, monthCode, monthCode) as { d3_cnt: number };
+        .get(eng.id, monthCode, monthCode, monthCode) as { d3_cnt: number };
 
       // F18: 当月返修频次（故障返修维保单 + 返修异常质量记录）
       const reworkMntCnt = (
@@ -2253,8 +2389,15 @@ export function calculateMonthlySettlements(monthCode: string, operatorName: str
       const avgDevDays =
         d3Agg.avg_dev !== null ? Number(Number(d3Agg.avg_dev).toFixed(1)) : null;
 
-      // 质量与投诉统计（当月）
-      const qualAgg = db
+      // 质量与投诉统计（当月，含售后维保投诉标记）
+      const mntComplaintCnt = (
+        db
+          .prepare(
+            `SELECT COUNT(*) as cnt FROM maintenance_orders WHERE engineer_id = ? AND has_complaint = 1 AND substr(TRIM(start_date), 1, 7) = ?`
+          )
+          .get(eng.id, monthCode) as { cnt: number }
+      ).cnt;
+      const qualAggRaw = db
         .prepare(
           `SELECT
               COALESCE(SUM(CASE WHEN record_type = '客户投诉' THEN 1 ELSE 0 END), 0) as complaint_cnt,
@@ -2268,20 +2411,16 @@ export function calculateMonthlySettlements(monthCode: string, operatorName: str
         total_issue_cnt: number;
         penalty_sum: number;
       };
+      const qualAgg = {
+        complaint_cnt: Number(qualAggRaw.complaint_cnt || 0) + Number(mntComplaintCnt || 0),
+        total_issue_cnt: Number(qualAggRaw.total_issue_cnt || 0),
+        penalty_sum: Number(qualAggRaw.penalty_sum || 0),
+      };
 
       // Core 主业履约率
       let coreHomeRatio: number | null = null;
       if (eng.resource_type === 'CORE' && effHours > 0) {
-        const homeAgg = db
-          .prepare(
-            `SELECT COALESCE(SUM(t.hours), 0) as home_h
-             FROM timesheets t
-             JOIN projects p ON p.id = t.project_id
-             WHERE t.engineer_id = ? AND substr(TRIM(t.work_date), 1, 7) = ? AND t.work_category = '项目有效工时'
-               AND t.status = '通过' AND p.customer_business = ?`
-          )
-          .get(eng.id, monthCode, eng.home_business || '') as { home_h: number };
-        coreHomeRatio = Number((Number(homeAgg.home_h || 0) / effHours).toFixed(4));
+        coreHomeRatio = Number((homeEffRaw / effHours).toFixed(4));
       }
 
       const stNode = stageNodeMap.get(Number(eng.id));
@@ -2330,7 +2469,7 @@ export function calculateMonthlySettlements(monthCode: string, operatorName: str
           outputValue,
           laborCost,
           monthlyProfit,
-          tsAgg.proj_cnt || 0,
+          projIds.size,
           d3OnTimeAgg.d3_cnt || 0,
           stageNodeOnTime,
           stageNodeOverdue,
@@ -2368,7 +2507,7 @@ export function calculateMonthlySettlements(monthCode: string, operatorName: str
           outputValue,
           laborCost,
           monthlyProfit,
-          tsAgg.proj_cnt || 0,
+          projIds.size,
           d3OnTimeAgg.d3_cnt || 0,
           stageNodeOnTime,
           stageNodeOverdue,
@@ -2481,6 +2620,15 @@ timesheetsAndSettlementRouter.patch(
     if (Number(pendingTsAgg?.c || 0) > 0) {
       res.status(400).json({
         error: `该工程师在 ${existing.month_code} 尚有 ${pendingTsAgg.c} 条待审报工，请先完成审批或驳回后再确认月度结算`,
+      });
+      return;
+    }
+    const latestSnap = db
+      .prepare(`SELECT id FROM attendance_snapshots WHERE engineer_id = ? AND month_code = ? AND is_latest = 1`)
+      .get(existing.engineer_id, existing.month_code) as { id: number } | undefined;
+    if (!latestSnap || Number(latestSnap.id) !== Number(existing.snapshot_id)) {
+      res.status(400).json({
+        error: '考勤快照已更新或解锁重刷，请先点击「核算/重算月度结算」刷新数据后再确认归档',
       });
       return;
     }
@@ -2673,7 +2821,9 @@ timesheetsAndSettlementRouter.get('/dashboard/overview', requireAuth, (req, res)
             `SELECT COALESCE(SUM(s.output_value), 0) as total_output,
                     COALESCE(SUM(s.labor_cost), 0) as total_cost,
                     COALESCE(SUM(s.monthly_profit), 0) as total_profit,
-                    COALESCE(AVG(s.utilization_rate), 0) as avg_util
+                    CASE WHEN COALESCE(SUM(s.attendance_available_hours), 0) > 0
+                         THEN SUM(s.effective_project_hours) / SUM(s.attendance_available_hours)
+                         ELSE 0 END as avg_util
              FROM monthly_settlements s
              WHERE s.month_code = ? AND ${buildPmMemberMonthScopeSql('s.engineer_id', 's.month_code')}`
           )
@@ -2683,7 +2833,9 @@ timesheetsAndSettlementRouter.get('/dashboard/overview', requireAuth, (req, res)
             `SELECT COALESCE(SUM(output_value), 0) as total_output,
                     COALESCE(SUM(labor_cost), 0) as total_cost,
                     COALESCE(SUM(monthly_profit), 0) as total_profit,
-                    COALESCE(AVG(utilization_rate), 0) as avg_util
+                    CASE WHEN COALESCE(SUM(attendance_available_hours), 0) > 0
+                         THEN SUM(effective_project_hours) / SUM(attendance_available_hours)
+                         ELSE 0 END as avg_util
              FROM monthly_settlements WHERE month_code = ?`
           )
           .get(monthCode) as Record<string, number>);
@@ -2928,7 +3080,7 @@ function buildAnomaliesData(weekCode: string, monthCode: string, user: AuthPaylo
                     e.name as engineer_name, e.resource_type
              FROM monthly_settlements s
              JOIN engineers e ON e.id = s.engineer_id
-             WHERE s.month_code = ? AND s.idle_hours >= 40
+             WHERE s.month_code = ? AND s.idle_hours >= 40 AND COALESCE(e.is_active, 1) = 1
                AND ${buildPmMemberMonthScopeSql('s.engineer_id', 's.month_code')}
              ORDER BY s.idle_hours DESC`
           )
@@ -2939,7 +3091,7 @@ function buildAnomaliesData(weekCode: string, monthCode: string, user: AuthPaylo
                     e.name as engineer_name, e.resource_type
              FROM monthly_settlements s
              JOIN engineers e ON e.id = s.engineer_id
-             WHERE s.month_code = ? AND s.idle_hours >= 40
+             WHERE s.month_code = ? AND s.idle_hours >= 40 AND COALESCE(e.is_active, 1) = 1
              ORDER BY s.idle_hours DESC`
           )
           .all(monthCode)
@@ -2965,7 +3117,7 @@ function buildAnomaliesData(weekCode: string, monthCode: string, user: AuthPaylo
             `SELECT a.engineer_id, a.month_code, a.available_cost_hours, e.name as engineer_name, e.engineer_code
              FROM attendance_snapshots a
              JOIN engineers e ON e.id = a.engineer_id
-             WHERE a.month_code = ? AND a.is_latest = 1
+             WHERE a.month_code = ? AND a.is_latest = 1 AND COALESCE(e.is_active, 1) = 1
                AND ${buildPmMemberMonthScopeSql('a.engineer_id', 'a.month_code')}`
           )
           .all(monthCode, user.userId)
@@ -2974,24 +3126,49 @@ function buildAnomaliesData(weekCode: string, monthCode: string, user: AuthPaylo
             `SELECT a.engineer_id, a.month_code, a.available_cost_hours, e.name as engineer_name, e.engineer_code
              FROM attendance_snapshots a
              JOIN engineers e ON e.id = a.engineer_id
-             WHERE a.month_code = ? AND a.is_latest = 1`
+             WHERE a.month_code = ? AND a.is_latest = 1 AND COALESCE(e.is_active, 1) = 1`
           )
           .all(monthCode)
   ) as Record<string, any>[];
 
   const overReportedEngineers: Record<string, any>[] = [];
   const underReportedEngineers: Record<string, any>[] = [];
+  const anomWeeks = getMonthOverlappingWeeks(monthCode);
+  const anomWeekRatioMap = new Map(anomWeeks.map((w) => [w.weekCode, w.ratio]));
+  const anomWeekCodes = anomWeeks.map((w) => w.weekCode);
+  const anomWeeklyClause =
+    anomWeekCodes.length > 0
+      ? `(COALESCE(report_cycle_type, '每日报工') = '每周报工' AND UPPER(TRIM(week_code)) IN (${anomWeekCodes
+          .map(() => '?')
+          .join(',')}))`
+      : '0';
 
   for (const a of attRows) {
-    const tsAgg = db
+    const tsRows = db
       .prepare(
-        `SELECT COALESCE(SUM(hours), 0) as total_reported
+        `SELECT hours, report_cycle_type, week_code
          FROM timesheets
-         WHERE engineer_id = ? AND substr(TRIM(work_date), 1, 7) = ? AND status = '通过'
-           AND work_category IN ('项目有效工时', '内部支持', '培训', '待派闲置')`
+         WHERE engineer_id = ? AND status = '通过'
+           AND work_category IN ('项目有效工时', '内部支持', '培训', '待派闲置')
+           AND (
+             (COALESCE(report_cycle_type, '每日报工') != '每周报工' AND substr(TRIM(work_date), 1, 7) = ?)
+             OR ${anomWeeklyClause}
+           )`
       )
-      .get(a.engineer_id, monthCode) as { total_reported: number };
-    const totalRep = Number((tsAgg?.total_reported || 0).toFixed(2));
+      .all(a.engineer_id, monthCode, ...anomWeekCodes) as Array<{
+      hours: number;
+      report_cycle_type: string | null;
+      week_code: string;
+    }>;
+    const totalRepRaw = tsRows.reduce((sum, r) => {
+      const ratio =
+        String(r.report_cycle_type || '每日报工') === '每周报工'
+          ? anomWeekRatioMap.get(normalizeWeekCode(r.week_code)) ??
+            getWeekMonthOverlapRatio(normalizeWeekCode(r.week_code), monthCode)
+          : 1;
+      return sum + Number(r.hours || 0) * ratio;
+    }, 0);
+    const totalRep = Number(totalRepRaw.toFixed(2));
     const avail = Number(a.available_cost_hours || 0);
     const diff = Number((totalRep - avail).toFixed(2));
 
@@ -3661,7 +3838,7 @@ timesheetsAndSettlementRouter.get(
         .prepare(
           `SELECT m.* FROM master_plan_adjustments m
            LEFT JOIN projects p ON p.id = m.project_id
-           ${adjWhere} ORDER BY m.id DESC LIMIT 500`
+           ${adjWhere} ORDER BY m.id DESC`
         )
         .all(...adjArgs) as Record<string, any>[];
       rows = list.map((r) => [
