@@ -892,7 +892,8 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                         </span>
                         {q.satOvertimeStatus === '待批' &&
                           (user.role === 'admin' ||
-                            (user.role === 'pm' && q.satProjectPmUserId === user.id)) && (
+                            (user.role === 'dispatcher' && q.satIsPmSelf) ||
+                            (user.role === 'pm' && q.satProjectPmUserId === user.id && !q.satIsPmSelf)) && (
                             <>
                               <button
                                 onClick={() => handleApproveOvertime(q.quotaId, 'sat', '已批准')}
@@ -908,6 +909,13 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                               </button>
                             </>
                           )}
+                        {q.satOvertimeStatus === '待批' &&
+                          user.role === 'pm' &&
+                          q.satIsPmSelf && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[10px]">
+                              转调度/管理员审批
+                            </span>
+                          )}
                       </div>
                     )}
                     {q.sunOvertimeHours > 0 && (
@@ -918,7 +926,8 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                         </span>
                         {q.sunOvertimeStatus === '待批' &&
                           (user.role === 'admin' ||
-                            (user.role === 'pm' && q.sunProjectPmUserId === user.id)) && (
+                            (user.role === 'dispatcher' && q.sunIsPmSelf) ||
+                            (user.role === 'pm' && q.sunProjectPmUserId === user.id && !q.sunIsPmSelf)) && (
                             <>
                               <button
                                 onClick={() => handleApproveOvertime(q.quotaId, 'sun', '已批准')}
@@ -933,6 +942,13 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                                 驳回
                               </button>
                             </>
+                          )}
+                        {q.sunOvertimeStatus === '待批' &&
+                          user.role === 'pm' &&
+                          q.sunIsPmSelf && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[10px]">
+                              转调度/管理员审批
+                            </span>
                           )}
                       </div>
                     )}

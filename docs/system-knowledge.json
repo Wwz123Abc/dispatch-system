@@ -1,6 +1,6 @@
 {
   "version": "v2.6.3",
-  "generatedAt": "2026-12-23 06:20:09",
+  "generatedAt": "2026-12-23 07:25:55",
   "menus": [
     {
       "key": "dashboard",
@@ -636,6 +636,22 @@
       "managementOnly": false
     },
     {
+      "category": "资源档案与账号",
+      "field": "新建 PM 兼工程师（一步法 / 标准两步法 / 企微导入）与立项联动",
+      "aliases": [
+        "PM兼工程师",
+        "PM 兼工程师",
+        "升为 PM",
+        "标准两步法",
+        "同步将负责PM加入项目组成员"
+      ],
+      "location": "「资源档案 → 新增工程师」「系统管理 → 账号与 RBAC」「企业微信集成」「项目立项弹窗」",
+      "meaning": "使项目经理同时拥有工程师档案与职级单价，可直接在项目中被派工、报工并参与成本与月结核算，且全程仅保留 1 个工号账号。",
+      "rules": "① 管理员可在新增工程师时直接勾选「一步创建为 PM 兼工程师」；② 标准两步法：先建工程师档案生成工号账号，再由管理员在账号列表点击「升为 PM」；③ 企微同步导入选择 PM 角色时可勾选「兼工程师建档」；④ 立项时可勾选「同步将负责 PM 加入项目组成员」（跨业务 CORE 仍受 F01 借用红线拦截）。",
+      "visibility": "管理员可执行一步建 PM 与升为 PM；HR/调度可先建档；立项联动对 PM/调度/管理员可见。",
+      "managementOnly": true
+    },
+    {
       "category": "工时报工与审核",
       "field": "四类工时口径（项目有效/内部支持/培训/待派闲置）",
       "aliases": [
@@ -678,8 +694,8 @@
       ],
       "location": "「工时报工与审核」提交校验与待审台账操作列",
       "meaning": "正常合规工时提交即自动「通过」；触发多报或加班的单据进入「待审」，按归属路由至对应角色单级审批。",
-      "rules": "同时满足「派工余量内 + 周项目额度内 + 单日累计≤8h（仅每日报工） + 非周末加班 + 非勾选加班」时免审直通；项目类待审仅由所属项目 PM（或管理员）审批，非项目超额仅由调度岗/管理员审批。",
-      "visibility": "全员可提交并查看本人状态；PM（限本人项目）/调度（限非项目）/管理员可执行审批。",
+      "rules": "同时满足「派工余量内 + 周项目额度内 + 单日累计≤8h（仅每日报工） + 非周末加班 + 非勾选加班」时免审直通（PM 本人合规报工亦免审直通）；普通工程师项目待审由所属 PM（或管理员）审批，PM 本人项目待审与非项目超额均强制转由资源调度岗或管理员审批（禁止 PM 自批）。",
+      "visibility": "全员可提交并查看本人状态；PM（限本人项目他人单）/调度（非项目及 PM 本人单）/管理员可执行审批。",
       "managementOnly": false
     },
     {
@@ -2719,6 +2735,16 @@
     {
       "module": "authAndMaster",
       "status": 400,
+      "message": "无效初始账号角色，仅支持 engineer 或 pm"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 403,
+      "message": "仅系统管理员可在建档时直接授予项目经理(PM)角色，其他角色建档后请由管理员在「系统管理 → 账号与 RBAC」一键升级"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
       "message": "工程师工号为必填项"
     },
     {
@@ -2780,6 +2806,11 @@
       "module": "authAndMaster",
       "status": 400,
       "message": "登录密码长度不能少于 6 位"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "登录用户名「<...>」已存在（当前角色：<...>，尚未绑定工程师档案）；若需将其设为「PM 兼工程师」，请勿重复建号，可在「系统管理 → 账号与 RBAC」直接编辑该账号关联工程师档案"
     },
     {
       "module": "authAndMaster",
@@ -3170,6 +3201,16 @@
       "module": "projectsAndDispatch",
       "status": 400,
       "message": "资源调度岗立项时必须明确指定负责项目经理（PM）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "负责 PM 关联的工程师档案已停用，无法自动加入项目组，请取消勾选“同步将负责 PM 加入项目组”"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "拦截：负责 PM「<...>」为 Core 核心资源（归属：<...>），跨业务加入项目须立项后先完成「Core 借用审批单」；请取消勾选“同步将负责 PM 加入项目组”后先完成立项"
     },
     {
       "module": "projectsAndDispatch",
@@ -4064,6 +4105,11 @@
     {
       "module": "projectsAndDispatch",
       "status": 403,
+      "message": "权限不足：PM 不可自行审批本人的周末加班申请，请由资源调度岗或系统管理员审批"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 403,
       "message": "权限不足：该加班申请未关联具体项目，请由系统管理员处理"
     },
     {
@@ -4075,6 +4121,11 @@
       "module": "projectsAndDispatch",
       "status": 400,
       "message": "所属项目「<...>」当前状态为「<...>」，不可审批加班"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 403,
+      "message": "权限不足：普通工程师的周末加班由所属项目经理（PM）或系统管理员审批；资源调度岗仅审批 PM 本人的周末加班申请"
     },
     {
       "module": "projectsAndDispatch",
@@ -4479,7 +4530,12 @@
     {
       "module": "timesheetsAndSettlement",
       "status": 403,
-      "message": "权限不足：项目工时仅可由所属项目经理（PM）或系统管理员更正"
+      "message": "权限不足：普通工程师项目工时仅可由所属项目经理（PM）或系统管理员更正"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 403,
+      "message": "权限不足：PM 不可自行修改本人的待审/驳回报工，请由资源调度岗或系统管理员处理（或撤回后重提）"
     },
     {
       "module": "timesheetsAndSettlement",
@@ -4529,7 +4585,12 @@
     {
       "module": "timesheetsAndSettlement",
       "status": 403,
-      "message": "权限不足：项目工时审批已简化为所属项目经理（PM）一审或系统管理员兜底"
+      "message": "权限不足：普通工程师项目工时审批仅限所属项目经理（PM）或系统管理员，调度岗仅审批非项目工时及 PM 本人待审单"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 403,
+      "message": "权限不足：PM 不可自行审批或退回本人的报工，请由资源调度岗或系统管理员审批"
     },
     {
       "module": "timesheetsAndSettlement",

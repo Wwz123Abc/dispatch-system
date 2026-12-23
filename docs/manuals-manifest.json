@@ -1,6 +1,6 @@
 {
   "version": "v2.6.3",
-  "syncedAt": "2026-12-23 14:20:14",
+  "syncedAt": "2026-12-23 15:25:59",
   "count": 14,
   "items": [
     {
@@ -25,55 +25,55 @@
       "id": "pm",
       "mdFile": "02-PM操作手册.md",
       "docxFile": "02-PM操作手册.docx",
-      "mdSha256": "c1f1f7731f78b8249df4ee8be6160ea3ba434b5ab019248430f88563ba33fd1f",
-      "mdBytes": 20540,
-      "docxBytes": 49206,
-      "updatedAt": "2026-12-23 08:55"
+      "mdSha256": "6f94ca2c7948e831366fe547af6a86c654666f5f9348f5befe23f505188eb972",
+      "mdBytes": 21015,
+      "docxBytes": 49457,
+      "updatedAt": "2026-12-23 15:20"
     },
     {
       "id": "dispatcher",
       "mdFile": "03-资源调度岗操作手册.md",
       "docxFile": "03-资源调度岗操作手册.docx",
-      "mdSha256": "a79beded7ad9925efa429e2de6038ac2d4964453f2e2e63866d6fc70cd587db8",
-      "mdBytes": 12628,
-      "docxBytes": 44876,
-      "updatedAt": "2026-12-23 11:42"
+      "mdSha256": "c8f5db025ea96dca098e12398fe38e395fd4698920f5337a0cc824d6896b4b89",
+      "mdBytes": 12816,
+      "docxBytes": 44989,
+      "updatedAt": "2026-12-23 15:08"
     },
     {
       "id": "hr",
       "mdFile": "04-HR操作手册.md",
       "docxFile": "04-HR操作手册.docx",
-      "mdSha256": "f4beca0f92f9f1b22baed9ff576f8ee89ff252e01182455511f8fe277acf0373",
-      "mdBytes": 11796,
-      "docxBytes": 44312,
-      "updatedAt": "2026-12-23 11:42"
+      "mdSha256": "bd2cc616938907e078b157ed935d8ecd50715fee32d436503a0069f5d0ed5c8b",
+      "mdBytes": 12006,
+      "docxBytes": 44442,
+      "updatedAt": "2026-12-23 15:20"
     },
     {
       "id": "admin",
       "mdFile": "05-系统管理员操作手册.md",
       "docxFile": "05-系统管理员操作手册.docx",
-      "mdSha256": "9019799cc60168ff4bee7691e9f952557383dd57812002b69b29fd6835739431",
-      "mdBytes": 17614,
-      "docxBytes": 48004,
-      "updatedAt": "2026-12-23 11:42"
+      "mdSha256": "a3d43914cea501611077d4895efd4ff23c76896ea8032e40013d55f8ce0b373b",
+      "mdBytes": 18205,
+      "docxBytes": 48289,
+      "updatedAt": "2026-12-23 15:20"
     },
     {
       "id": "standards",
       "mdFile": "06-系统标准口径与核心逻辑表.md",
       "docxFile": "06-系统标准口径与核心逻辑表.docx",
-      "mdSha256": "7ceef3f2f5965cc520a054435cccc96cd5c943f8b5826b71f6ce4a1a32c36ac9",
-      "mdBytes": 53689,
-      "docxBytes": 71171,
-      "updatedAt": "2026-12-23 13:57"
+      "mdSha256": "c4ca92c94c5acccfae6270463723c3d288b1abff44960beaa6fa843d44413c07",
+      "mdBytes": 54564,
+      "docxBytes": 71637,
+      "updatedAt": "2026-12-23 15:20"
     },
     {
       "id": "wecom",
       "mdFile": "09-企业微信集成与使用说明.md",
       "docxFile": "09-企业微信集成与使用说明.docx",
-      "mdSha256": "82296c89858eac71291f6bd64206c33b589a48ee60e90f53ad0270c035d6ee87",
-      "mdBytes": 12161,
-      "docxBytes": 44571,
-      "updatedAt": "2026-12-23 13:57"
+      "mdSha256": "1816c9abf68894c1fd40076a22bb3ff92cbf2038cae2001d7fcbb3c0b94e0ab1",
+      "mdBytes": 12603,
+      "docxBytes": 44863,
+      "updatedAt": "2026-12-23 15:20"
     },
     {
       "id": "master-plan",
@@ -106,28 +106,28 @@
       "id": "tech",
       "mdFile": "11-项目技术说明手册.md",
       "docxFile": "11-项目技术说明手册.docx",
-      "mdSha256": "ec9b39388da0de42182a4ccb55dccb5e107930b5734fc782efa022a6bd3d03f5",
+      "mdSha256": "d375de0d85e774053048a101b2a4f0ab6615c0b3f77cf5e9cee5b96a52dfd13d",
       "mdBytes": 31535,
-      "docxBytes": 59855,
-      "updatedAt": "2026-12-23 13:57"
+      "docxBytes": 59854,
+      "updatedAt": "2026-12-23 15:21"
     },
     {
       "id": "changelog",
       "mdFile": "CHANGELOG.md",
       "docxFile": "CHANGELOG.docx",
-      "mdSha256": "3bd96340e3fee1713dba4a946a9ebe33beb468418621729600985f067825fec1",
-      "mdBytes": 23939,
-      "docxBytes": 51735,
-      "updatedAt": "2026-12-23 13:57"
+      "mdSha256": "685dcf495da33bb61b8bc97a704679799c2e1ea766c893e62da47271cf926e11",
+      "mdBytes": 25868,
+      "docxBytes": 52800,
+      "updatedAt": "2026-12-23 15:20"
     },
     {
       "id": "changelog-report",
       "mdFile": "更新日志-2026-12-23.md",
       "docxFile": "更新日志-2026-12-23.docx",
-      "mdSha256": "685ab154be80a11a6c32c22816f487273d074b69b216a8cc2f4e32e28ae7fc79",
-      "mdBytes": 9943,
-      "docxBytes": 42436,
-      "updatedAt": "2026-12-23 13:57"
+      "mdSha256": "f9b047167dd497b080ceeb3e039071cfc86ead793c59480754c7f90d746b0c99",
+      "mdBytes": 10992,
+      "docxBytes": 42972,
+      "updatedAt": "2026-12-23 15:25"
     }
   ]
 }

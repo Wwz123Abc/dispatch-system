@@ -959,6 +959,7 @@ function getBoundUsersByEngineerId(engineerId: number): WecomRecipient[] {
 
 export function notifyTimesheetPendingReview(params: {
   timesheetId: number;
+  engineerId?: number;
   engineerName: string;
   projectId: number | null;
   projectName?: string;
@@ -966,12 +967,26 @@ export function notifyTimesheetPendingReview(params: {
   hours: number;
   reason: string;
 }): void {
+  let isPmSelf = false;
   const targets =
     params.projectId && params.projectId > 0
       ? (() => {
           const p = db
-            .prepare(`SELECT pm_user_id FROM projects WHERE id = ?`)
-            .get(params.projectId) as { pm_user_id: number | null } | undefined;
+            .prepare(
+              `SELECT p.pm_user_id, u.engineer_id as pm_engineer_id
+               FROM projects p
+               LEFT JOIN users u ON u.id = p.pm_user_id
+               WHERE p.id = ?`
+            )
+            .get(params.projectId) as { pm_user_id: number | null; pm_engineer_id: number | null } | undefined;
+          if (
+            params.engineerId &&
+            p?.pm_engineer_id &&
+            Number(p.pm_engineer_id) === Number(params.engineerId)
+          ) {
+            isPmSelf = true;
+            return getBoundUsersByRoles(['dispatcher', 'admin']);
+          }
           return p?.pm_user_id
             ? getBoundUsersByIds([Number(p.pm_user_id)])
             : getBoundUsersByRoles(['admin']);
@@ -980,14 +995,80 @@ export function notifyTimesheetPendingReview(params: {
 
   if (targets.length === 0) return;
   const projLabel = params.projectName || (params.projectId ? `项目 #${params.projectId}` : '非项目工时');
+  const titlePrefix = isPmSelf ? 'PM本人待审报工（转调度/管理员）' : '工时待审批';
   void sendWecomTextCard({
     toUsers: targets,
-    title: `工时待审批：${params.engineerName}（${params.hours}h）`,
+    title: `${titlePrefix}：${params.engineerName}（${params.hours}h）`,
     description: `项目：${projLabel}\n日期：${params.workDate}\n触发原因：${params.reason}`,
     tab: 'timesheets',
     eventType: 'timesheet_pending',
     bizKey: `ts_${params.timesheetId}`,
     btntxt: '立即审批',
+  }).catch((err) => console.error('[WeCom Notify Error]', err));
+}
+
+export function notifyOvertimePendingReview(params: {
+  quotaId: number;
+  engineerId: number;
+  engineerName: string;
+  weekCode: string;
+  dayType: 'sat' | 'sun';
+  hours: number;
+  projectId: number;
+  projectName?: string;
+  reason: string;
+}): void {
+  const dayLabel = params.dayType === 'sat' ? '周六' : '周日';
+  const p = db
+    .prepare(
+      `SELECT p.pm_user_id, p.name as project_name, u.engineer_id as pm_engineer_id
+       FROM projects p
+       LEFT JOIN users u ON u.id = p.pm_user_id
+       WHERE p.id = ?`
+    )
+    .get(params.projectId) as
+    | { pm_user_id: number | null; project_name: string; pm_engineer_id: number | null }
+    | undefined;
+  const isPmSelf = Boolean(p?.pm_engineer_id && Number(p.pm_engineer_id) === Number(params.engineerId));
+  const targets = isPmSelf
+    ? getBoundUsersByRoles(['dispatcher', 'admin'])
+    : p?.pm_user_id
+      ? getBoundUsersByIds([Number(p.pm_user_id)])
+      : getBoundUsersByRoles(['admin']);
+  if (targets.length === 0) return;
+
+  const projLabel = params.projectName || p?.project_name || `项目 #${params.projectId}`;
+  const titlePrefix = isPmSelf ? 'PM周末加班待审批（转调度/管理员）' : '周末加班待审批';
+  void sendWecomTextCard({
+    toUsers: targets,
+    title: `${titlePrefix}：${params.engineerName}（${dayLabel} ${params.hours}h）`,
+    description: `周次：${params.weekCode}\n项目：${projLabel}\n加班事由：${params.reason || '无'}`,
+    tab: 'dispatch',
+    eventType: 'overtime_pending',
+    bizKey: `ot_${params.quotaId}_${params.dayType}_${params.weekCode}_${params.hours}`,
+    btntxt: '立即审批',
+  }).catch((err) => console.error('[WeCom Notify Error]', err));
+}
+
+export function notifyOvertimeReviewed(params: {
+  quotaId: number;
+  engineerId: number;
+  weekCode: string;
+  dayType: 'sat' | 'sun';
+  decision: string;
+  reviewerName: string;
+}): void {
+  const targets = getBoundUsersByEngineerId(params.engineerId);
+  if (targets.length === 0) return;
+  const dayLabel = params.dayType === 'sat' ? '周六' : '周日';
+  void sendWecomTextCard({
+    toUsers: targets,
+    title: `周末加班审批${params.decision}（${params.weekCode} · ${dayLabel}）`,
+    description: `审批人：${params.reviewerName}\n结果：${params.decision}`,
+    tab: 'dispatch',
+    eventType: 'overtime_reviewed',
+    bizKey: `ot_rev_${params.quotaId}_${params.dayType}_${params.decision}`,
+    btntxt: '查看周额度',
   }).catch((err) => console.error('[WeCom Notify Error]', err));
 }
 

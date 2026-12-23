@@ -290,10 +290,15 @@ authAndMasterRouter.get(
   (_req, res) => {
     const rows = db
       .prepare(
-        `SELECT id, username, display_name, role, department
-         FROM users
-         WHERE is_active = 1 AND role IN ('pm', 'admin')
-         ORDER BY CASE WHEN role = 'pm' THEN 0 ELSE 1 END, id ASC`
+        `SELECT u.id, u.username, u.display_name, u.role, u.department,
+                u.engineer_id, e.engineer_code, e.name as engineer_name,
+                e.job_role as engineer_job_role, e.exp_level as engineer_exp_level,
+                e.resource_type as engineer_resource_type, e.home_business as engineer_home_business,
+                e.is_active as engineer_is_active
+         FROM users u
+         LEFT JOIN engineers e ON e.id = u.engineer_id
+         WHERE u.is_active = 1 AND u.role IN ('pm', 'admin')
+         ORDER BY CASE WHEN u.role = 'pm' THEN 0 ELSE 1 END, u.id ASC`
       )
       .all();
     res.json({ pms: rows });
@@ -1375,6 +1380,9 @@ authAndMasterRouter.get('/engineers', requireAuth, (req, res) => {
           .all(user.userId, threeMonthsAgoMonth) as { engineer_id: number }[]
       ).map((r) => Number(r.engineer_id))
     );
+    if (user.engineerId) {
+      pmEngIds.add(Number(user.engineerId));
+    }
     res.json({
       engineers: list.map((e: any) => {
         if (pmEngIds.has(Number(e.id))) {
@@ -1394,11 +1402,14 @@ function buildEnrichedEngineers(onlyId?: number) {
   const stageNodeMap = computeEngineerStageNodeMetrics();
   const linkedUsers = db
     .prepare(
-      `SELECT engineer_id, wecom_userid, department, wecom_dept_ids
+      `SELECT id as user_id, username, role, engineer_id, wecom_userid, department, wecom_dept_ids
        FROM users
        WHERE engineer_id IS NOT NULL AND is_active = 1`
     )
     .all() as {
+    user_id: number;
+    username: string;
+    role: string;
     engineer_id: number;
     wecom_userid: string | null;
     department: string | null;
@@ -1406,7 +1417,7 @@ function buildEnrichedEngineers(onlyId?: number) {
   }[];
   const userMetaByEngId = new Map<
     number,
-    { wecom_userid: string; department: string; wecom_dept_ids: number[] }
+    { user_id: number; username: string; role: string; wecom_userid: string; department: string; wecom_dept_ids: number[] }
   >();
   for (const lu of linkedUsers) {
     let deptIds: number[] = [];
@@ -1421,6 +1432,9 @@ function buildEnrichedEngineers(onlyId?: number) {
       }
     }
     userMetaByEngId.set(Number(lu.engineer_id), {
+      user_id: Number(lu.user_id),
+      username: String(lu.username || '').trim(),
+      role: String(lu.role || '').trim(),
       wecom_userid: String(lu.wecom_userid || '').trim(),
       department: String(lu.department || '').trim(),
       wecom_dept_ids: deptIds,
@@ -1593,6 +1607,9 @@ function buildEnrichedEngineers(onlyId?: number) {
     return {
       ...e,
       skill_tags: safeParseJsonArray(e.skill_tags),
+      account_user_id: userMeta?.user_id ?? null,
+      account_username: userMeta?.username || '',
+      account_role: userMeta?.role || '',
       wecom_userid: userMeta?.wecom_userid || '',
       department: userMeta?.department || '',
       wecom_dept_ids: userMeta?.wecom_dept_ids || [],
@@ -1655,9 +1672,12 @@ authAndMasterRouter.get('/engineers/:id/dossier', requireAuth, (req, res) => {
   const threeMonthsAgoYear = Math.floor(threeMonthsAgoYM / 12);
   const threeMonthsAgoMon = (threeMonthsAgoYM % 12) + 1;
   const threeMonthsAgoMonth = `${threeMonthsAgoYear}-${String(threeMonthsAgoMon).padStart(2, '0')}`;
+  const isPmSelf =
+    user.role === 'pm' && Boolean(user.engineerId) && Number(user.engineerId) === id;
   const isPmMember =
     user.role === 'pm'
-      ? Boolean(
+      ? isPmSelf ||
+        Boolean(
           db
             .prepare(
               `SELECT 1 FROM project_members pm JOIN projects p ON p.id = pm.project_id
@@ -1684,7 +1704,7 @@ authAndMasterRouter.get('/engineers/:id/dossier', requireAuth, (req, res) => {
       ? (({ recentThreeMonthProfit: _p, avgUtilization: _u, dcnTotalCost: _d, ...rest }) => rest)(list[0])
       : list[0];
   const projects = (
-    user.role === 'pm'
+    user.role === 'pm' && !isPmSelf
       ? db
           .prepare(
             `SELECT pm.*, p.project_code, p.name as project_name, p.customer_business, p.project_category,
@@ -1807,9 +1827,22 @@ authAndMasterRouter.post(
       contact,
       notes,
       createAccount,
+      accountRole,
       accountUsername,
       accountPassword,
     } = req.body || {};
+
+    const resolvedAccountRole = accountRole ? String(accountRole).trim() : 'engineer';
+    if (!['engineer', 'pm'].includes(resolvedAccountRole)) {
+      res.status(400).json({ error: '无效初始账号角色，仅支持 engineer 或 pm' });
+      return;
+    }
+    if (Boolean(createAccount) && resolvedAccountRole === 'pm' && req.user!.role !== 'admin') {
+      res.status(403).json({
+        error: '仅系统管理员可在建档时直接授予项目经理(PM)角色，其他角色建档后请由管理员在「系统管理 → 账号与 RBAC」一键升级',
+      });
+      return;
+    }
 
     const cleanCode = String(engineerCode || '').trim();
     if (!cleanCode) {
@@ -1902,9 +1935,17 @@ authAndMasterRouter.post(
         return;
       }
       const dupUser = db
-        .prepare(`SELECT id FROM users WHERE LOWER(username) = LOWER(?)`)
-        .get(loginUsername);
+        .prepare(`SELECT id, username, role, engineer_id, is_active FROM users WHERE LOWER(username) = LOWER(?)`)
+        .get(loginUsername) as
+        | { id: number; username: string; role: string; engineer_id: number | null; is_active: number }
+        | undefined;
       if (dupUser) {
+        if (!dupUser.engineer_id) {
+          res.status(400).json({
+            error: `登录用户名「${loginUsername}」已存在（当前角色：${dupUser.role}，尚未绑定工程师档案）；若需将其设为「PM 兼工程师」，请勿重复建号，可在「系统管理 → 账号与 RBAC」直接编辑该账号关联工程师档案`,
+          });
+          return;
+        }
         res.status(400).json({ error: `登录用户名「${loginUsername}」已存在，请更换用户名` });
         return;
       }
@@ -1956,11 +1997,12 @@ authAndMasterRouter.post(
         const deptIdsJsonVal = wecomMatch ? JSON.stringify(wecomMatch.deptIds || []) : '[]';
         db.prepare(
           `INSERT INTO users (username, password_hash, display_name, role, engineer_id, department, is_active, wecom_userid, wecom_bound_at, wecom_dept_ids)
-           VALUES (?, ?, ?, 'engineer', ?, ?, 1, ?, ?, ?)`
+           VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
         ).run(
           loginUsername,
           hashPassword(loginPassword),
           String(name).trim(),
+          resolvedAccountRole,
           newEngId,
           deptPathVal,
           boundWecomUserid || null,
@@ -1974,7 +2016,7 @@ authAndMasterRouter.post(
         module: '工程师档案',
         action: '新增工程师',
         targetCode: code,
-        detail: `新增工程师 ${name}（${resourceType} / ${jobRole}-${expLevel}，单价 ¥${rate}/h）${shouldCreateAccount ? `，并同步创建工程师账号 ${loginUsername}` : ''}${boundWecomUserid ? `（已自动关联企微 ${boundWecomUserid}）` : ''}`,
+        detail: `新增工程师 ${name}（${resourceType} / ${jobRole}-${expLevel}，单价 ¥${rate}/h）${shouldCreateAccount ? `，并同步创建${resolvedAccountRole === 'pm' ? ' PM 兼工程师' : '工程师'}账号 ${loginUsername}` : ''}${boundWecomUserid ? `（已自动关联企微 ${boundWecomUserid}）` : ''}`,
         operatorName: req.user!.displayName,
         operatorRole: req.user!.role,
       });
@@ -1983,6 +2025,7 @@ authAndMasterRouter.post(
         id: newEngId,
         engineerCode: code,
         accountCreated: shouldCreateAccount,
+        accountRole: shouldCreateAccount ? resolvedAccountRole : null,
         accountUsername: shouldCreateAccount ? loginUsername : null,
         wecomMatched: Boolean(boundWecomUserid),
         wecomUserid: boundWecomUserid || null,

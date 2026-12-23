@@ -77,6 +77,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
     hireDate: getLocalDateStr(),
     contact: '',
     notes: '',
+    accountRole: 'engineer' as 'engineer' | 'pm',
   });
 
   const [submitting, setSubmitting] = useState(false);
@@ -362,6 +363,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
       hireDate: getLocalDateStr(),
       contact: '',
       notes: '',
+      accountRole: 'engineer',
     });
     setShowModal(true);
   };
@@ -386,6 +388,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
       hireDate: eng.hire_date,
       contact: eng.contact || '',
       notes: eng.notes || '',
+      accountRole: eng.account_role === 'pm' ? 'pm' : 'engineer',
     });
     setShowModal(true);
   };
@@ -406,10 +409,14 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
           body: JSON.stringify(form),
         });
       } else {
-        const { status: _omitStatus, ...createPayload } = form;
+        const { status: _omitStatus, accountRole: rawAccountRole, ...createPayload } = form;
         await apiFetch('/api/engineers', {
           method: 'POST',
-          body: JSON.stringify({ ...createPayload, createAccount: true }),
+          body: JSON.stringify({
+            ...createPayload,
+            createAccount: true,
+            accountRole: user.role === 'admin' ? rawAccountRole : 'engineer',
+          }),
         });
       }
       setShowModal(false);
@@ -1037,6 +1044,16 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                           已停用
                         </span>
                       )}
+                      {e.account_role === 'pm' && (
+                        <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-300">
+                          PM 兼工程师
+                        </span>
+                      )}
+                      {e.account_role === 'admin' && (
+                        <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-300">
+                          管理员兼工
+                        </span>
+                      )}
                       <span
                         className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
                           e.resource_type === 'CORE'
@@ -1660,9 +1677,48 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                   />
                 </div>
                 {!editing && (
-                  <div className="px-3 py-2.5 rounded-lg bg-indigo-50/70 border border-indigo-200 text-xs text-indigo-900">
-                    新录入人员默认状态为<strong>「在岗 · 待派中」</strong>，保存后将<strong>自动开通工程师登录账号</strong>：登录账号 = <strong>工号</strong>，默认初始密码{' '}
-                    <code className="font-mono font-semibold">123456</code>，并自动按工号/姓名关联企业微信与组织部门树。
+                  <div className="space-y-2">
+                    {user.role === 'admin' && (
+                      <label className="flex items-start gap-2.5 p-2.5 rounded-lg border border-amber-200 bg-amber-50/70 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={form.accountRole === 'pm'}
+                          onChange={(e) =>
+                            setForm((prev) => ({
+                              ...prev,
+                              accountRole: e.target.checked ? 'pm' : 'engineer',
+                            }))
+                          }
+                          className="mt-0.5 rounded border-amber-400 text-amber-600 cursor-pointer"
+                        />
+                        <div className="text-xs">
+                          <div className="font-semibold text-amber-900">
+                            一步创建为「PM 兼工程师」（直接授予项目经理权限）
+                          </div>
+                          <div className="text-[11px] text-amber-800 mt-0.5">
+                            勾选后将仅创建 <strong>1 个以工号为登录名的 PM 账号</strong>，同时保留工程师档案与职级单价，可直接立项、管理、派工与本人报工，彻底避免双号。
+                            {form.accountRole === 'pm' && form.jobRole === '机械' && (
+                              <span className="block text-amber-900 font-medium mt-0.5">
+                                提示：若以项目管理为主，建议将上方「主岗位」选为「项目工程师」。
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </label>
+                    )}
+                    <div className="px-3 py-2.5 rounded-lg bg-indigo-50/70 border border-indigo-200 text-xs text-indigo-900">
+                      新录入人员默认状态为<strong>「在岗 · 待派中」</strong>，保存后将
+                      <strong>
+                        自动开通{form.accountRole === 'pm' && user.role === 'admin' ? ' PM 兼工程师' : '工程师'}登录账号
+                      </strong>
+                      ：登录账号 = <strong>工号</strong>，默认初始密码{' '}
+                      <code className="font-mono font-semibold">123456</code>，并自动按工号/姓名关联企业微信与组织部门树。
+                      {user.role !== 'admin' && (
+                        <span className="block mt-1 text-[11px] text-indigo-700">
+                          如需设为「PM 兼工程师」，建档后请由系统管理员在「系统管理 → 账号与 RBAC」点击该账号的「升为 PM」一键完成，不会产生重复账号。
+                        </span>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>

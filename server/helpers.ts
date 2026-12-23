@@ -162,6 +162,7 @@ export interface QuotaSummary {
   satProjectId: number | null;
   satProjectName: string;
   satProjectPmUserId: number | null;
+  satIsPmSelf: boolean;
   sunOvertimeHours: number;
   sunOvertimeStatus: string;
   sunOvertimeReason: string;
@@ -169,6 +170,7 @@ export interface QuotaSummary {
   sunProjectId: number | null;
   sunProjectName: string;
   sunProjectPmUserId: number | null;
+  sunIsPmSelf: boolean;
   approvedOvertimeHours: number;
   effectiveWeekdayHours: number;
   effectiveOvertimeHours: number;
@@ -225,12 +227,14 @@ export function getEngineerWeeklyQuotaSummary(
   const row = db
     .prepare(
       `SELECT q.*, e.name as engineer_name, e.exp_level,
-              sp.name as sat_project_name, sp.pm_user_id as sat_project_pm_user_id,
-              sup.name as sun_project_name, sup.pm_user_id as sun_project_pm_user_id
+              sp.name as sat_project_name, sp.pm_user_id as sat_project_pm_user_id, sp_pm.engineer_id as sat_pm_eng_id,
+              sup.name as sun_project_name, sup.pm_user_id as sun_project_pm_user_id, sup_pm.engineer_id as sun_pm_eng_id
        FROM weekly_quotas q
        JOIN engineers e ON e.id = q.engineer_id
        LEFT JOIN projects sp ON sp.id = q.sat_project_id
+       LEFT JOIN users sp_pm ON sp_pm.id = sp.pm_user_id
        LEFT JOIN projects sup ON sup.id = q.sun_project_id
+       LEFT JOIN users sup_pm ON sup_pm.id = sup.pm_user_id
        WHERE q.id = ?`
     )
     .get(quotaId) as Record<string, any>;
@@ -353,6 +357,7 @@ export function getEngineerWeeklyQuotaSummary(
     satProjectId: row.sat_project_id ? Number(row.sat_project_id) : null,
     satProjectName: row.sat_project_name || '',
     satProjectPmUserId: row.sat_project_pm_user_id ? Number(row.sat_project_pm_user_id) : null,
+    satIsPmSelf: Boolean(row.sat_pm_eng_id && Number(row.sat_pm_eng_id) === Number(engineerId)),
     sunOvertimeHours: Number(row.sun_overtime_hours || 0),
     sunOvertimeStatus: row.sun_overtime_status,
     sunOvertimeReason: row.sun_overtime_reason || '',
@@ -360,6 +365,7 @@ export function getEngineerWeeklyQuotaSummary(
     sunProjectId: row.sun_project_id ? Number(row.sun_project_id) : null,
     sunProjectName: row.sun_project_name || '',
     sunProjectPmUserId: row.sun_project_pm_user_id ? Number(row.sun_project_pm_user_id) : null,
+    sunIsPmSelf: Boolean(row.sun_pm_eng_id && Number(row.sun_pm_eng_id) === Number(engineerId)),
     approvedOvertimeHours,
     effectiveWeekdayHours,
     effectiveOvertimeHours,

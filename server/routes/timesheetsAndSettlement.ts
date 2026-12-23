@@ -365,10 +365,12 @@ timesheetsAndSettlementRouter.get('/timesheets', requireAuth, (req, res) => {
       `SELECT t.*,
               e.name as engineer_name, e.engineer_code, ${rateCol}
               p.name as project_name, p.project_code, p.pm_user_id, p.is_presales,
+              CASE WHEN p.id IS NOT NULL AND pmu.engineer_id IS NOT NULL AND pmu.engineer_id = t.engineer_id THEN 1 ELSE 0 END as is_pm_self_timesheet,
               d.dispatch_code, d.dispatch_hours, d.due_date, d.dispatch_status
        FROM timesheets t
        JOIN engineers e ON e.id = t.engineer_id
        LEFT JOIN projects p ON p.id = t.project_id
+       LEFT JOIN users pmu ON pmu.id = p.pm_user_id
        LEFT JOIN dispatches d ON d.id = t.dispatch_id
        ${whereSql}
        ORDER BY t.id DESC
@@ -403,6 +405,17 @@ timesheetsAndSettlementRouter.get('/timesheets', requireAuth, (req, res) => {
 
 const MAX_DAILY_HOURS = 24;
 const MAX_WEEKLY_HOURS = 84;
+
+function isProjectPmSelfApplicant(projectId: number | null | undefined, engineerId: number): boolean {
+  if (!projectId || !engineerId) return false;
+  return Boolean(
+    db
+      .prepare(
+        `SELECT 1 FROM projects p JOIN users u ON u.id = p.pm_user_id WHERE p.id = ? AND u.engineer_id = ? LIMIT 1`
+      )
+      .get(Number(projectId), Number(engineerId))
+  );
+}
 
 function validateAndInsertTimesheet(params: {
   engineerId: number;
@@ -833,6 +846,7 @@ timesheetsAndSettlementRouter.post(
           }
           notifyTimesheetPendingReview({
             timesheetId: created.id,
+            engineerId: targetEngId,
             engineerName: engRow?.name || user.displayName,
             projectId: projId,
             projectName: projName,
@@ -912,6 +926,8 @@ timesheetsAndSettlementRouter.post(
             buildCrossMonthWeeklyLockMsg('批量代报', batchSettledM, effCycle, effWeekForLock, effWorkDate)
           );
         }
+        const isPmSelfBatch =
+          req.user!.role === 'pm' && Number(item.engineerId) === Number(req.user!.engineerId || -1);
         const created = validateAndInsertTimesheet({
           engineerId: Number(item.engineerId),
           reportCycleType: item.reportCycleType || '每周报工',
@@ -925,7 +941,7 @@ timesheetsAndSettlementRouter.post(
           notes: item.notes || '',
           submittedByName: req.user!.displayName,
           isProxySubmit: true,
-          forceDirectApprove: effCategory === '项目有效工时',
+          forceDirectApprove: effCategory === '项目有效工时' && !isPmSelfBatch,
         });
         results.push({
           timesheetCode: created.timesheetCode,
@@ -958,11 +974,20 @@ timesheetsAndSettlementRouter.post(
           const engRow = db
             .prepare(`SELECT name FROM engineers WHERE id = ?`)
             .get(pn.engineerId) as { name: string } | undefined;
+          const tsProjRow = db
+            .prepare(
+              `SELECT t.project_id, p.name as project_name
+               FROM timesheets t
+               LEFT JOIN projects p ON p.id = t.project_id
+               WHERE t.id = ?`
+            )
+            .get(pn.timesheetId) as { project_id: number | null; project_name: string | null } | undefined;
           notifyTimesheetPendingReview({
             timesheetId: pn.timesheetId,
+            engineerId: pn.engineerId,
             engineerName: engRow?.name || `工程师 #${pn.engineerId}`,
-            projectId: null,
-            projectName: '',
+            projectId: tsProjRow?.project_id ?? null,
+            projectName: tsProjRow?.project_name || '',
             workDate: pn.workDate,
             hours: pn.hours,
             reason: pn.reason,
@@ -1006,12 +1031,19 @@ timesheetsAndSettlementRouter.patch(
       });
       return;
     }
-    if (req.user!.role === 'dispatcher' && existing.project_id) {
-      res.status(403).json({ error: '权限不足：项目工时仅可由所属项目经理（PM）或系统管理员更正' });
+    const isPmSelfPatch = isProjectPmSelfApplicant(existing.project_id, Number(existing.engineer_id));
+    if (req.user!.role === 'dispatcher' && existing.project_id && !isPmSelfPatch) {
+      res.status(403).json({ error: '权限不足：普通工程师项目工时仅可由所属项目经理（PM）或系统管理员更正' });
       return;
     }
-    // F03: 项目负责人仅可修改自己负责项目的报工，非项目工时仅管理员/调度可改
+    // F03: 项目负责人不可自行修改本人待审/驳回报工，且仅可修改自己负责项目的他人报工
     if (req.user!.role === 'pm') {
+      if (Number(existing.engineer_id) === Number(req.user!.engineerId || -1)) {
+        res.status(403).json({
+          error: '权限不足：PM 不可自行修改本人的待审/驳回报工，请由资源调度岗或系统管理员处理（或撤回后重提）',
+        });
+        return;
+      }
       if (!existing.project_id) {
         res.status(403).json({ error: '权限不足：非项目工时仅可由系统管理员或资源调度岗更正' });
         return;
@@ -1170,14 +1202,21 @@ timesheetsAndSettlementRouter.post(
       return;
     }
     if (existing.project_id) {
-      // 项目类报工：仅所属项目 PM 或管理员可审批，取消调度岗审批权限
-      if (user.role === 'dispatcher') {
+      const isPmSelfReview = isProjectPmSelfApplicant(existing.project_id, Number(existing.engineer_id));
+      // 项目类报工：普通工程师限所属 PM 或管理员审批；PM 本人异常/加班待审报工强制转由调度岗或管理员审批
+      if (user.role === 'dispatcher' && !isPmSelfReview) {
         res.status(403).json({
-          error: '权限不足：项目工时审批已简化为所属项目经理（PM）一审或系统管理员兜底',
+          error: '权限不足：普通工程师项目工时审批仅限所属项目经理（PM）或系统管理员，调度岗仅审批非项目工时及 PM 本人待审单',
         });
         return;
       }
       if (user.role === 'pm') {
+        if (Number(existing.engineer_id) === Number(user.engineerId || -1)) {
+          res.status(403).json({
+            error: '权限不足：PM 不可自行审批或退回本人的报工，请由资源调度岗或系统管理员审批',
+          });
+          return;
+        }
         const proj = db
           .prepare(`SELECT pm_user_id FROM projects WHERE id = ?`)
           .get(existing.project_id) as { pm_user_id: number } | undefined;

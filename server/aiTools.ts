@@ -962,16 +962,17 @@ export function executeAiTool(
     }
 
     if (role === 'pm') {
+      const selfEngId = user.engineerId || -1;
       const pendingTs = db
         .prepare(
           `SELECT t.timesheet_code, e.name as engineer_name, p.name as project_name, t.work_date, t.hours, t.approval_trigger_reason
            FROM timesheets t
            JOIN projects p ON p.id = t.project_id
            JOIN engineers e ON e.id = t.engineer_id
-           WHERE p.pm_user_id = ? AND t.status = '待审' AND t.work_category = '项目有效工时'
+           WHERE p.pm_user_id = ? AND t.engineer_id != ? AND t.status = '待审' AND t.work_category = '项目有效工时'
            ORDER BY t.id DESC LIMIT 15`
         )
-        .all(user.userId);
+        .all(user.userId, selfEngId);
       const pendingClaims = db
         .prepare(
           `SELECT pc.id as claim_id, e.name as engineer_name, p.name as project_name, pc.available_hours_per_week as weekly_hours
@@ -990,10 +991,11 @@ export function executeAiTool(
            JOIN engineers e ON e.id = q.engineer_id
            LEFT JOIN projects sp ON sp.id = q.sat_project_id
            LEFT JOIN projects sup ON sup.id = q.sun_project_id
-           WHERE (q.sat_overtime_status = '待批' AND sp.pm_user_id = ?)
-              OR (q.sun_overtime_status = '待批' AND sup.pm_user_id = ?)`
+           WHERE q.engineer_id != ?
+             AND ((q.sat_overtime_status = '待批' AND sp.pm_user_id = ?)
+               OR (q.sun_overtime_status = '待批' AND sup.pm_user_id = ?))`
         )
-        .all(user.userId, user.userId, user.userId, user.userId);
+        .all(user.userId, user.userId, selfEngId, user.userId, user.userId);
       return {
         toolName,
         summaryLabel: '已核查 PM 名下项目待审报工、认领与加班',
@@ -1073,15 +1075,43 @@ export function executeAiTool(
          ORDER BY t.id DESC LIMIT 10`
       )
       .all();
+    const pendingPmSelfTimesheets = db
+      .prepare(
+        `SELECT t.timesheet_code, e.name as engineer_name, p.name as project_name, t.work_date, t.hours, t.approval_trigger_reason
+         FROM timesheets t
+         JOIN projects p ON p.id = t.project_id
+         JOIN users pmu ON pmu.id = p.pm_user_id
+         JOIN engineers e ON e.id = t.engineer_id
+         WHERE t.status = '待审' AND pmu.engineer_id = t.engineer_id
+         ORDER BY t.id DESC LIMIT 10`
+      )
+      .all();
+    const pendingPmSelfOvertime = db
+      .prepare(
+        `SELECT q.week_code, e.name as engineer_name,
+                CASE WHEN q.sat_overtime_status = '待批' AND spm.engineer_id = q.engineer_id THEN q.sat_overtime_hours ELSE 0 END as sat_h,
+                CASE WHEN q.sun_overtime_status = '待批' AND supm.engineer_id = q.engineer_id THEN q.sun_overtime_hours ELSE 0 END as sun_h
+         FROM weekly_quotas q
+         JOIN engineers e ON e.id = q.engineer_id
+         LEFT JOIN projects sp ON sp.id = q.sat_project_id
+         LEFT JOIN users spm ON spm.id = sp.pm_user_id
+         LEFT JOIN projects sup ON sup.id = q.sun_project_id
+         LEFT JOIN users supm ON supm.id = sup.pm_user_id
+         WHERE (q.sat_overtime_status = '待批' AND spm.engineer_id = q.engineer_id)
+            OR (q.sun_overtime_status = '待批' AND supm.engineer_id = q.engineer_id)`
+      )
+      .all();
 
     return {
       toolName,
-      summaryLabel: '已核查全局待批 Core 借用、超派工协调与非项目待审',
+      summaryLabel: '已核查全局待批 Core 借用、超派工协调、非项目及 PM 本人待审',
       citations: [{ id: role === 'admin' ? 'admin' : 'dispatcher', title: role === 'admin' ? '05-系统管理员操作手册' : '03-资源调度岗操作手册' }],
       data: {
         pendingBorrows,
         overDispatches,
         pendingNonProjectTimesheets: pendingNonProjTs,
+        pendingPmSelfTimesheets,
+        pendingPmSelfOvertime,
       },
     };
   }

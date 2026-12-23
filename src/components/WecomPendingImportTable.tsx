@@ -38,6 +38,7 @@ interface WecomPendingImportTableProps {
 interface RowDraft {
   checked: boolean;
   role: UserRole;
+  createEngineer: boolean;
   jobRole: string;
   expLevel: string;
   resourceType: 'FLOAT' | 'CORE';
@@ -59,6 +60,7 @@ export const WecomPendingImportTable: React.FC<WecomPendingImportTableProps> = (
 
   // 批量预设栏状态
   const [bulkRole, setBulkRole] = useState<UserRole>('engineer');
+  const [bulkCreateEngineer, setBulkCreateEngineer] = useState<boolean>(true);
   const [bulkJobRole, setBulkJobRole] = useState<string>(JOB_ROLES[0] || '机械');
   const [bulkExpLevel, setBulkExpLevel] = useState<string>('工程师');
   const [bulkResourceType, setBulkResourceType] = useState<'FLOAT' | 'CORE'>('FLOAT');
@@ -90,6 +92,7 @@ export const WecomPendingImportTable: React.FC<WecomPendingImportTableProps> = (
         next[m.userid] = prev[m.userid] || {
           checked: false,
           role: 'engineer',
+          createEngineer: true,
           jobRole: JOB_ROLES[0] || '机械',
           expLevel: '工程师',
           resourceType: 'FLOAT',
@@ -172,15 +175,17 @@ export const WecomPendingImportTable: React.FC<WecomPendingImportTableProps> = (
   const handleBulkApply = () => {
     if (checkedUserIds.length === 0) return;
     setErrorMsg('');
+    const needEng = bulkRole === 'engineer' || (bulkRole === 'pm' && bulkCreateEngineer);
     setRows((prev) => {
       const next = { ...prev };
       for (const uid of checkedUserIds) {
         const cur = next[uid];
         if (!cur) continue;
-        if (bulkRole !== 'engineer') {
+        if (!needEng) {
           next[uid] = {
             ...cur,
             role: bulkRole,
+            createEngineer: false,
             resourceType: 'FLOAT',
             homeBusiness: '',
           };
@@ -188,6 +193,7 @@ export const WecomPendingImportTable: React.FC<WecomPendingImportTableProps> = (
           next[uid] = {
             ...cur,
             role: bulkRole,
+            createEngineer: true,
             jobRole: bulkJobRole,
             expLevel: bulkExpLevel,
             resourceType: bulkResourceType,
@@ -212,11 +218,12 @@ export const WecomPendingImportTable: React.FC<WecomPendingImportTableProps> = (
 
     for (const m of selected) {
       const r = rows[m.userid];
-      if (r.role === 'engineer' && r.resourceType === 'CORE' && !r.homeBusiness.trim()) {
+      const needEngProfile = r.role === 'engineer' || (r.role === 'pm' && r.createEngineer);
+      if (needEngProfile && r.resourceType === 'CORE' && !r.homeBusiness.trim()) {
         setErrorMsg(`「${m.wxName}」设为 CORE 核心资源，请先选择归属业务线`);
         return;
       }
-      if (r.role === 'engineer' && r.standardRate.trim() !== '') {
+      if (needEngProfile && r.standardRate.trim() !== '') {
         const rateVal = Number(r.standardRate);
         if (!Number.isFinite(rateVal) || rateVal <= 0) {
           setErrorMsg(`「${m.wxName}」自定义单价须为大于 0 的有效数字`);
@@ -227,16 +234,17 @@ export const WecomPendingImportTable: React.FC<WecomPendingImportTableProps> = (
 
     const payload: WecomImportPayloadItem[] = selected.map((m) => {
       const r = rows[m.userid];
+      const needEngProfile = r.role === 'engineer' || (r.role === 'pm' && r.createEngineer);
       return {
         userid: m.userid,
         empNo: m.empNo || '',
         name: m.wxName || m.userid,
         role: r.role,
-        createEngineer: r.role === 'engineer',
+        createEngineer: needEngProfile,
         jobRole: r.jobRole,
         expLevel: r.expLevel,
-        resourceType: r.role === 'engineer' ? r.resourceType : 'FLOAT',
-        homeBusiness: r.role === 'engineer' && r.resourceType === 'CORE' ? r.homeBusiness : '',
+        resourceType: needEngProfile ? r.resourceType : 'FLOAT',
+        homeBusiness: needEngProfile && r.resourceType === 'CORE' ? r.homeBusiness : '',
         department: m.deptPath || getDeptLabel(m.department),
         deptIds: Array.isArray(m.department) ? m.department : [],
       };
@@ -315,7 +323,15 @@ export const WecomPendingImportTable: React.FC<WecomPendingImportTableProps> = (
           onChange={(e) => {
             const nextRole = e.target.value as UserRole;
             setBulkRole(nextRole);
-            if (nextRole !== 'engineer') {
+            if (nextRole === 'engineer') {
+              setBulkCreateEngineer(true);
+            } else if (nextRole === 'pm') {
+              setBulkCreateEngineer(true);
+              if (bulkJobRole === (JOB_ROLES[0] || '机械')) {
+                setBulkJobRole('项目工程师');
+              }
+            } else {
+              setBulkCreateEngineer(false);
               setBulkResourceType('FLOAT');
               setBulkHomeBusiness('');
             }
@@ -329,7 +345,19 @@ export const WecomPendingImportTable: React.FC<WecomPendingImportTableProps> = (
           ))}
         </select>
 
-        {bulkRole === 'engineer' && (
+        {bulkRole === 'pm' && (
+          <label className="inline-flex items-center gap-1 px-2 py-1 rounded bg-amber-50 border border-amber-200 text-amber-900 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={bulkCreateEngineer}
+              onChange={(e) => setBulkCreateEngineer(e.target.checked)}
+              className="rounded border-amber-400 text-amber-600 cursor-pointer"
+            />
+            <span>兼工程师建档</span>
+          </label>
+        )}
+
+        {(bulkRole === 'engineer' || (bulkRole === 'pm' && bulkCreateEngineer)) && (
           <>
             <select
               value={bulkJobRole}
@@ -424,6 +452,7 @@ export const WecomPendingImportTable: React.FC<WecomPendingImportTableProps> = (
                 const draft = rows[m.userid] || {
                   checked: false,
                   role: 'engineer' as UserRole,
+                  createEngineer: true,
                   jobRole: JOB_ROLES[0] || '机械',
                   expLevel: '工程师',
                   resourceType: 'FLOAT' as const,
@@ -431,7 +460,7 @@ export const WecomPendingImportTable: React.FC<WecomPendingImportTableProps> = (
                   standardRate: '',
                 };
                 const defaultRate = benchmarkMap.get(draft.expLevel) ?? 350;
-                const isEng = draft.role === 'engineer';
+                const isEng = draft.role === 'engineer' || (draft.role === 'pm' && draft.createEngineer);
                 const missingCoreBiz =
                   draft.checked && isEng && draft.resourceType === 'CORE' && !draft.homeBusiness;
 
@@ -467,17 +496,30 @@ export const WecomPendingImportTable: React.FC<WecomPendingImportTableProps> = (
                         </div>
                       )}
                     </td>
-                    <td className="px-2.5 py-2">
+                    <td className="px-2.5 py-2 space-y-1">
                       <select
                         value={draft.role}
                         onChange={(e) => {
                           const nextRole = e.target.value as UserRole;
-                          updateRow(m.userid, {
-                            role: nextRole,
-                            ...(nextRole !== 'engineer'
-                              ? { resourceType: 'FLOAT', homeBusiness: '' }
-                              : {}),
-                          });
+                          if (nextRole === 'engineer') {
+                            updateRow(m.userid, { role: nextRole, createEngineer: true });
+                          } else if (nextRole === 'pm') {
+                            updateRow(m.userid, {
+                              role: nextRole,
+                              createEngineer: true,
+                              jobRole:
+                                draft.jobRole === (JOB_ROLES[0] || '机械')
+                                  ? '项目工程师'
+                                  : draft.jobRole,
+                            });
+                          } else {
+                            updateRow(m.userid, {
+                              role: nextRole,
+                              createEngineer: false,
+                              resourceType: 'FLOAT',
+                              homeBusiness: '',
+                            });
+                          }
                         }}
                         className="px-2 py-1 border border-slate-300 rounded bg-white"
                       >
@@ -487,6 +529,22 @@ export const WecomPendingImportTable: React.FC<WecomPendingImportTableProps> = (
                           </option>
                         ))}
                       </select>
+                      {draft.role === 'pm' && (
+                        <label className="flex items-center gap-1 text-[10px] text-amber-800 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={draft.createEngineer}
+                            onChange={(e) =>
+                              updateRow(m.userid, {
+                                createEngineer: e.target.checked,
+                                ...(!e.target.checked ? { resourceType: 'FLOAT', homeBusiness: '' } : {}),
+                              })
+                            }
+                            className="rounded border-amber-400 text-amber-600 cursor-pointer"
+                          />
+                          <span>兼工程师建档</span>
+                        </label>
+                      )}
                     </td>
                     {isEng ? (
                       <>

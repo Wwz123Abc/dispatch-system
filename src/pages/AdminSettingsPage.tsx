@@ -150,6 +150,8 @@ export const AdminSettingsPage: React.FC = () => {
     department: '',
     wecomUserid: '',
   });
+  const [userSearch, setUserSearch] = useState('');
+  const [userRoleFilter, setUserRoleFilter] = useState<'all' | 'pm_engineer' | 'pm' | 'engineer' | 'admin' | 'dispatcher' | 'hr'>('all');
 
   const LOG_PAGE_SIZE = 30;
 
@@ -769,8 +771,56 @@ export const AdminSettingsPage: React.FC = () => {
         ))}
       </div>
 
-      {tab === 'users' && (
+      {tab === 'users' && (() => {
+        const boundEngUserMap = new Map<number, any>();
+        for (const u of users) {
+          if (u.engineer_id && Number(u.is_active) === 1) {
+            boundEngUserMap.set(Number(u.engineer_id), u);
+          }
+        }
+        const filteredUsers = users.filter((u) => {
+          if (userRoleFilter === 'pm_engineer' && !(u.role === 'pm' && u.engineer_id)) return false;
+          if (userRoleFilter === 'pm' && !(u.role === 'pm' && !u.engineer_id)) return false;
+          if (
+            ['engineer', 'admin', 'dispatcher', 'hr'].includes(userRoleFilter) &&
+            u.role !== userRoleFilter
+          ) {
+            return false;
+          }
+          const q = userSearch.trim().toLowerCase();
+          if (!q) return true;
+          return (
+            String(u.username || '').toLowerCase().includes(q) ||
+            String(u.display_name || '').toLowerCase().includes(q) ||
+            String(u.department || '').toLowerCase().includes(q) ||
+            String(u.engineer_code || '').toLowerCase().includes(q) ||
+            String(u.wecom_userid || '').toLowerCase().includes(q)
+          );
+        });
+        const handleQuickPromotePm = (u: any) => {
+          setDialogConfig({
+            title: `将「${u.display_name} (${u.username})」升为 PM 兼工程师？`,
+            description:
+              '升级后将保留原工号登录账号、工程师档案单价与企业微信绑定，不产生任何重复账号；该用户重新登录后即可行使项目经理审批权与本人报工。',
+            confirmText: '确认升为 PM',
+            tone: 'indigo',
+            onConfirm: async () => {
+              await apiFetch(`/api/users/${u.id}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ role: 'pm', engineerId: u.engineer_id }),
+              });
+              await load();
+              setMsg(`已将「${u.display_name} (${u.username})」升级为 PM 兼工程师（零重复账号）`);
+            },
+          });
+        };
+        return (
         <div className="space-y-4">
+          <div className="px-3.5 py-2.5 rounded-xl bg-amber-50/80 border border-amber-200 text-xs text-amber-900">
+            <strong>新建「PM 兼工程师」防双号规范：</strong>
+            方式一：在「资源档案 → 新增工程师」勾选「一步创建为 PM 兼工程师」；方式二（标准两步法）：先在工程师档案建档（自动生成工号账号），再在下表点击该账号右侧{' '}
+            <strong className="text-amber-950">「升为 PM」</strong>，全程仅保留 1 个工号账号。
+          </div>
           <form
             onSubmit={handleCreateUser}
             className="bg-white p-4 rounded-xl border border-slate-200 grid grid-cols-2 sm:grid-cols-6 gap-2.5 text-xs"
@@ -821,9 +871,14 @@ export const AdminSettingsPage: React.FC = () => {
               className="px-2.5 py-2 border border-slate-300 rounded-lg"
             >
               <option value="">关联工程师档案(工程师必填)</option>
-              {engineers.map((e) => (
-                <option key={e.id} value={e.id}>{e.name} ({e.engineer_code})</option>
-              ))}
+              {engineers.map((e) => {
+                const boundUser = boundEngUserMap.get(Number(e.id));
+                return (
+                  <option key={e.id} value={e.id} disabled={Boolean(boundUser)}>
+                    {e.name} ({e.engineer_code} · {e.job_role}){boundUser ? ` [已绑定: ${boundUser.username}]` : ''}
+                  </option>
+                );
+              })}
             </select>
             <button
               type="submit"
@@ -832,6 +887,32 @@ export const AdminSettingsPage: React.FC = () => {
               <Plus className="w-3.5 h-3.5 shrink-0" /> 新建账号
             </button>
           </form>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-white px-4 py-2.5 rounded-xl border border-slate-200 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={userSearch}
+                onChange={(e) => setUserSearch(e.target.value)}
+                placeholder="搜索账号 / 姓名 / 工号 / 部门 / 企微"
+                className="px-2.5 py-1.5 border border-slate-300 rounded-lg w-60"
+              />
+              <select
+                value={userRoleFilter}
+                onChange={(e) => setUserRoleFilter(e.target.value as any)}
+                className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="all">全部角色 ({users.length})</option>
+                <option value="pm_engineer">PM 兼工程师</option>
+                <option value="pm">项目经理 (纯管理)</option>
+                <option value="engineer">工程师</option>
+                <option value="dispatcher">资源调度岗</option>
+                <option value="hr">HR / 考勤</option>
+                <option value="admin">系统管理员</option>
+              </select>
+            </div>
+            <span className="text-slate-500">显示 {filteredUsers.length} / {users.length} 个账号</span>
+          </div>
 
           <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
             <table className="w-full min-w-[680px] text-xs text-left">
@@ -847,7 +928,7 @@ export const AdminSettingsPage: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {users.map((u) => (
+                {filteredUsers.map((u) => (
                   <tr key={u.id}>
                     <td className="px-4 py-2.5 font-mono font-semibold">{u.username}</td>
                     <td className="px-4 py-2.5">
@@ -855,9 +936,19 @@ export const AdminSettingsPage: React.FC = () => {
                       <span className="text-slate-400">({u.department || '-'})</span>
                     </td>
                     <td className="px-4 py-2.5">
-                      <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-medium">
-                        {ROLE_LABELS[u.role as UserRole] || u.role}
-                      </span>
+                      {u.role === 'pm' && u.engineer_id ? (
+                        <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-300 font-semibold">
+                          PM 兼工程师
+                        </span>
+                      ) : u.role === 'pm' ? (
+                        <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-medium">
+                          项目经理 (纯管理)
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 font-medium">
+                          {ROLE_LABELS[u.role as UserRole] || u.role}
+                        </span>
+                      )}
                     </td>
                     <td className="px-4 py-2.5">
                       {u.engineer_name ? `${u.engineer_name} (${u.engineer_code})` : '-'}
@@ -879,6 +970,16 @@ export const AdminSettingsPage: React.FC = () => {
                       )}
                     </td>
                     <td className="px-4 py-2.5 text-right space-x-1.5 whitespace-nowrap">
+                      {Number(u.is_active) === 1 && u.role === 'engineer' && u.engineer_id && (
+                        <button
+                          type="button"
+                          onClick={() => handleQuickPromotePm(u)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded font-medium cursor-pointer"
+                          title="标准两步法：保留原工号与工程师档案，一键升级为 PM 兼工程师"
+                        >
+                          升为 PM
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => openEditUser(u)}
@@ -914,7 +1015,8 @@ export const AdminSettingsPage: React.FC = () => {
             </table>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {tab === 'benchmarks' && (
         <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4 max-w-3xl">
@@ -2785,9 +2887,20 @@ export const AdminSettingsPage: React.FC = () => {
                     className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
                   >
                     <option value="">不绑定</option>
-                    {engineers.map((e) => (
-                      <option key={e.id} value={e.id}>{e.name}</option>
-                    ))}
+                    {engineers.map((e) => {
+                      const boundOther = users.find(
+                        (u) =>
+                          u.engineer_id &&
+                          Number(u.engineer_id) === Number(e.id) &&
+                          Number(u.is_active) === 1 &&
+                          Number(u.id) !== Number(editUserTarget?.id)
+                      );
+                      return (
+                        <option key={e.id} value={e.id} disabled={Boolean(boundOther)}>
+                          {e.name} ({e.engineer_code} · {e.job_role}){boundOther ? ` [已绑定: ${boundOther.username}]` : ''}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
               </div>

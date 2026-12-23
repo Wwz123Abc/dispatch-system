@@ -13805,7 +13805,640 @@ async function run() {
 
     console.log('✅ Test 59 (Suite 58 深度复审 19 项 P0/P1/P2 修复回归 59a-59g) 验证通过');
 
-    console.log('✅ 全部 59 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
+    // =========================================================================
+    // Test 60: 禁止 PM 自批本人待审报工与周末加班（转调度岗/管理员审批 + 合规免审直通）
+    // =========================================================================
+    const eng60Res = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerCode: 'ENG-T60',
+          name: 'PM兼工测试60',
+          jobRole: '项目工程师',
+          expLevel: '工程师',
+          resourceType: 'FLOAT',
+          standardRate: 150,
+          joinDate: '2026-01-01',
+          createAccount: true,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(eng60Res.status, 201);
+    const eng60Id = eng60Res.data.id;
+    const pm60UserRow = db
+      .prepare(`SELECT id, username FROM users WHERE engineer_id = ?`)
+      .get(eng60Id) as { id: number; username: string };
+    assert.equal(
+      (
+        await req(
+          `/api/users/${pm60UserRow.id}`,
+          { method: 'PATCH', body: JSON.stringify({ role: 'pm', engineerId: eng60Id }) },
+          adminToken
+        )
+      ).status,
+      200
+    );
+    const pm60Login = await req(
+      '/api/auth/login',
+      { method: 'POST', body: JSON.stringify({ username: pm60UserRow.username, password: '123456' }) },
+      ''
+    );
+    assert.equal(pm60Login.status, 200);
+    const pm60Token = pm60Login.data.token;
+
+    const proj60Res = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          projectCode: 'PRJ-T60',
+          name: 'PM兼工内控项目60',
+          customerBusiness: 'BD1研发',
+          projectCategory: '技术研发类',
+          templateCategory: 'A类-全新研发',
+          planStartDate: '2027-02-01',
+          planD3Date: '2027-06-30',
+          baselineQuote: 500000,
+          leadEngineerId: eng60Id,
+          pmUserId: pm60UserRow.id,
+          applyTemplate: true,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(proj60Res.status, 201);
+    const proj60Id = proj60Res.data.id;
+    const proj60Stage0 = (await req(`/api/projects/${proj60Id}`, {}, adminToken)).data.stages[0].stage_name;
+
+    // 普通工程师加入 proj60 用于对比调度越权拦截
+    const eng60NormRes = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerCode: 'ENG-T60N',
+          name: '普通组员测试60N',
+          jobRole: '机械',
+          expLevel: '工程师',
+          resourceType: 'FLOAT',
+          standardRate: 150,
+          joinDate: '2026-01-01',
+          createAccount: true,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(eng60NormRes.status, 201);
+    const eng60NormId = eng60NormRes.data.id;
+    await req(
+      `/api/projects/${proj60Id}/members`,
+      { method: 'POST', body: JSON.stringify({ engineerId: eng60NormId, memberRole: '协助工程师', assignedJobRole: '机械' }) },
+      adminToken
+    );
+
+    const d60Res = await req(
+      '/api/dispatches/batch',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          weekCode: '2027-W06',
+          projectId: proj60Id,
+          items: [
+            {
+              engineerId: eng60Id,
+              stageName: proj60Stage0,
+              jobRole: '项目工程师',
+              expLevel: '工程师',
+              dispatchHours: 16,
+              dispatchDates: ['2027-02-08', '2027-02-09', '2027-02-10', '2027-02-11', '2027-02-12'],
+            },
+            {
+              engineerId: eng60NormId,
+              stageName: proj60Stage0,
+              jobRole: '机械',
+              expLevel: '工程师',
+              dispatchHours: 8,
+              dispatchDates: ['2027-02-08', '2027-02-09'],
+            },
+          ],
+        }),
+      },
+      pm60Token
+    );
+    assert.equal(d60Res.status, 201);
+    const d60PmSelfId = d60Res.data.ids[0];
+    const d60NormId = d60Res.data.ids[1];
+
+    // 60a: PM 正常合规报工（余量内、周额度内、≤8h、非加班）免审直通
+    const ts60AutoOk = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          reportCycleType: '每日报工',
+          workDate: '2027-02-08',
+          dispatchId: d60PmSelfId,
+          workCategory: '项目有效工时',
+          hours: 8,
+          workContent: '60a PM合规报工免审直通',
+        }),
+      },
+      pm60Token
+    );
+    assert.equal(ts60AutoOk.status, 201);
+    assert.equal(ts60AutoOk.data.status, '通过', '60a PM 正常合规报工应免审直通');
+
+    // 60b: PM 超额/加班报工 & 批量代报本人超额 -> 待审，PM 不可自批/自改，强制转调度岗/管理员审批
+    const ts60Pending = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          reportCycleType: '每日报工',
+          workDate: '2027-02-09',
+          dispatchId: d60PmSelfId,
+          workCategory: '项目有效工时',
+          hours: 10,
+          isOvertime: true,
+          workContent: '60b PM超额加班报工',
+        }),
+      },
+      pm60Token
+    );
+    assert.equal(ts60Pending.status, 201);
+    assert.equal(ts60Pending.data.status, '待审');
+    const ts60Id = ts60Pending.data.id;
+
+    const batch60Self = await req(
+      '/api/timesheets/batch-proxy',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          items: [
+            {
+              engineerId: eng60Id,
+              dispatchId: d60PmSelfId,
+              reportCycleType: '每日报工',
+              workDate: '2027-02-10',
+              workCategory: '项目有效工时',
+              hours: 10,
+              workContent: '60b PM批量代报本人超额不直通',
+            },
+          ],
+        }),
+      },
+      pm60Token
+    );
+    assert.equal(batch60Self.status, 201);
+    assert.equal(batch60Self.data.results[0].status, '待审', '60b PM 批量代报本人超额不可免审直通');
+
+    const tsList60 = await req('/api/timesheets?weekCode=2027-W06', {}, dispToken);
+    const pmSelfRow = (tsList60.data.timesheets || []).find((x: any) => Number(x.id) === ts60Id);
+    assert.equal(pmSelfRow?.is_pm_self_timesheet, 1, '60b 应标记 is_pm_self_timesheet = 1');
+
+    assert.equal(
+      (await req(`/api/timesheets/${ts60Id}`, { method: 'PATCH', body: JSON.stringify({ hours: 9 }) }, pm60Token)).status,
+      403,
+      '60b PM 不可自行修改本人待审报工'
+    );
+    assert.equal(
+      (await req(`/api/timesheets/${ts60Id}/review`, { method: 'POST', body: JSON.stringify({ decision: '通过' }) }, pm60Token)).status,
+      403,
+      '60b PM 不可自批本人待审报工'
+    );
+    assert.equal(
+      (await req(`/api/timesheets/${ts60Id}`, { method: 'PATCH', body: JSON.stringify({ hours: 9 }) }, dispToken)).status,
+      200,
+      '60b 调度岗应可修改 PM 本人待审报工'
+    );
+    assert.equal(
+      (await req(`/api/timesheets/${ts60Id}/review`, { method: 'POST', body: JSON.stringify({ decision: '通过' }) }, dispToken)).status,
+      200,
+      '60b 调度岗应可审批通过 PM 本人待审报工'
+    );
+
+    // 普通工程师项目待审报工，调度岗仍不可越权审批
+    const ts60NormPending = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: eng60NormId,
+          reportCycleType: '每日报工',
+          workDate: '2027-02-08',
+          dispatchId: d60NormId,
+          workCategory: '项目有效工时',
+          hours: 10,
+          isOvertime: true,
+          workContent: '60b 普通工程师待审',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(ts60NormPending.status, 201);
+    assert.equal(ts60NormPending.data.status, '待审');
+    assert.equal(
+      (
+        await req(
+          `/api/timesheets/${ts60NormPending.data.id}/review`,
+          { method: 'POST', body: JSON.stringify({ decision: '通过' }) },
+          dispToken
+        )
+      ).status,
+      403,
+      '60b 调度岗不可越权审批普通工程师项目待审报工'
+    );
+
+    // 60c: PM 本人周末加班申请禁止自批，强制转调度岗/管理员审批；普通工程师周末加班调度岗仍不可越权审批
+    const putOtPmSelf = await req(
+      '/api/weekly-quotas',
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          engineerId: eng60Id,
+          weekCode: '2027-W06',
+          satOvertimeHours: 8,
+          satOvertimeReason: '60c PM周末加班内控验证',
+          satProjectId: proj60Id,
+        }),
+      },
+      pm60Token
+    );
+    assert.equal(putOtPmSelf.status, 200);
+    assert.equal(putOtPmSelf.data.quota.satOvertimeStatus, '待批');
+    assert.equal(putOtPmSelf.data.quota.satIsPmSelf, true);
+    const pm60QuotaId = putOtPmSelf.data.quota.quotaId;
+
+    assert.equal(
+      (
+        await req(
+          `/api/weekly-quotas/${pm60QuotaId}/approve-overtime`,
+          { method: 'POST', body: JSON.stringify({ dayType: 'sat', decision: '已批准' }) },
+          pm60Token
+        )
+      ).status,
+      403,
+      '60c PM 不可自批本人周末加班'
+    );
+    const dispApprovePmOt = await req(
+      `/api/weekly-quotas/${pm60QuotaId}/approve-overtime`,
+      { method: 'POST', body: JSON.stringify({ dayType: 'sat', decision: '已批准' }) },
+      dispToken
+    );
+    assert.equal(dispApprovePmOt.status, 200, '60c 调度岗应可审批 PM 本人周末加班');
+    assert.equal(dispApprovePmOt.data.quota.satOvertimeStatus, '已批准');
+
+    const putOtNorm = await req(
+      '/api/weekly-quotas',
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          engineerId: eng60NormId,
+          weekCode: '2027-W06',
+          satOvertimeHours: 8,
+          satOvertimeReason: '60c 普通工程师周末加班',
+          satProjectId: proj60Id,
+        }),
+      },
+      pm60Token
+    );
+    assert.equal(putOtNorm.status, 200);
+    assert.equal(
+      (
+        await req(
+          `/api/weekly-quotas/${putOtNorm.data.quota.quotaId}/approve-overtime`,
+          { method: 'POST', body: JSON.stringify({ dayType: 'sat', decision: '已批准' }) },
+          dispToken
+        )
+      ).status,
+      403,
+      '60c 调度岗不可越权审批普通工程师周末加班'
+    );
+
+    console.log('✅ Test 60 (禁止 PM 自批本人待审报工与周末加班 + 转调度/管理员审批 + 合规免审直通 60a-60c) 验证通过');
+
+    // =========================================================================
+    // Test 61: 新建「PM 兼工程师」全链路防双号优化（一步建档/两步升PM/企微导入/立项入组/自查履历 61a-61e）
+    // =========================================================================
+    // 61a: admin 一步建档为 PM 兼工程师 + 非 admin 传 accountRole='pm' 403 拦截
+    assert.equal(
+      (
+        await req(
+          '/api/engineers',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              engineerCode: 'ENG-T61-DENY',
+              name: '非Admin不可一步建PM',
+              jobRole: '项目工程师',
+              expLevel: '工程师',
+              resourceType: 'FLOAT',
+              createAccount: true,
+              accountRole: 'pm',
+            }),
+          },
+          hrToken
+        )
+      ).status,
+      403,
+      '61a 非管理员不可在建档时直接授予 PM 角色'
+    );
+
+    const eng61aRes = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerCode: 'ENG-T61A',
+          name: '一步PM兼工61A',
+          jobRole: '项目工程师',
+          expLevel: '高级工程师',
+          resourceType: 'FLOAT',
+          createAccount: true,
+          accountRole: 'pm',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(eng61aRes.status, 201);
+    assert.equal(eng61aRes.data.accountRole, 'pm');
+    const eng61aId = Number(eng61aRes.data.id);
+    const pm61aUsers = db
+      .prepare(`SELECT id, username, role, engineer_id FROM users WHERE engineer_id = ?`)
+      .all(eng61aId) as { id: number; username: string; role: string; engineer_id: number }[];
+    assert.equal(pm61aUsers.length, 1, '61a 一步建档应仅生成 1 个绑定账号');
+    assert.equal(pm61aUsers[0].role, 'pm');
+
+    const eng61aList = await req('/api/engineers', {}, adminToken);
+    const eng61aItem = (eng61aList.data.engineers || []).find((e: any) => Number(e.id) === eng61aId);
+    assert.equal(eng61aItem?.account_role, 'pm', '61a 工程师列表应返回 account_role = pm');
+
+    const pmOpts61 = await req('/api/users/pm-options', {}, adminToken);
+    const pmOpt61a = (pmOpts61.data.pms || []).find((u: any) => Number(u.id) === pm61aUsers[0].id);
+    assert.equal(Number(pmOpt61a?.engineer_id), eng61aId, '61a pm-options 应返回 engineer_id');
+    assert.equal(pmOpt61a?.engineer_code, 'ENG-T61A');
+
+    // 61b: 标准两步法（HR 先建档 -> 管理员一键升为 PM -> 旧 token 失效 + 禁止重复绑定）
+    const eng61bRes = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerCode: 'ENG-T61B',
+          name: '两步PM兼工61B',
+          jobRole: '项目工程师',
+          expLevel: '工程师',
+          resourceType: 'FLOAT',
+          createAccount: true,
+        }),
+      },
+      hrToken
+    );
+    assert.equal(eng61bRes.status, 201);
+    assert.equal(eng61bRes.data.accountRole, 'engineer');
+    const eng61bId = Number(eng61bRes.data.id);
+    const pm61bUserRow = db
+      .prepare(`SELECT id, username, role, engineer_id FROM users WHERE engineer_id = ?`)
+      .get(eng61bId) as { id: number; username: string; role: string; engineer_id: number };
+    assert.equal(pm61bUserRow.role, 'engineer');
+
+    const login61bOld = await req(
+      '/api/auth/login',
+      { method: 'POST', body: JSON.stringify({ username: pm61bUserRow.username, password: '123456' }) },
+      ''
+    );
+    assert.equal(login61bOld.status, 200);
+    const token61bOld = login61bOld.data.token;
+
+    const promote61b = await req(
+      `/api/users/${pm61bUserRow.id}`,
+      { method: 'PATCH', body: JSON.stringify({ role: 'pm', engineerId: eng61bId }) },
+      adminToken
+    );
+    assert.equal(promote61b.status, 200, '61b 管理员一键升为 PM 应成功');
+
+    assert.equal(
+      (await req('/api/auth/me', {}, token61bOld)).status,
+      401,
+      '61b 升为 PM 后旧 token 应立即失效'
+    );
+    const login61bNew = await req(
+      '/api/auth/login',
+      { method: 'POST', body: JSON.stringify({ username: pm61bUserRow.username, password: '123456' }) },
+      ''
+    );
+    assert.equal(login61bNew.status, 200);
+    assert.equal(login61bNew.data.user.role, 'pm');
+    assert.equal(Number(login61bNew.data.user.engineerId), eng61bId);
+
+    // 验证不可再创建第二个绑定该 engineerId 的启用账号
+    assert.equal(
+      (
+        await req(
+          '/api/users',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              username: 'dup_t61b_user',
+              displayName: '重复绑定测试',
+              role: 'pm',
+              engineerId: eng61bId,
+            }),
+          },
+          adminToken
+        )
+      ).status,
+      400,
+      '61b 已绑定工程师档案不可重复绑定第二个启用账号'
+    );
+
+    // 61c: 企微同步导入一步创建 PM 兼工程师
+    const wecomImport61c = await req(
+      '/api/wecom/sync/apply',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          imports: [
+            {
+              userid: 'wx_t61c',
+              empNo: 'ENG-T61C',
+              name: '企微PM兼工61C',
+              role: 'pm',
+              createEngineer: true,
+              jobRole: '项目工程师',
+              expLevel: '高级工程师',
+              resourceType: 'FLOAT',
+              homeBusiness: '',
+              department: '研发部',
+              deptIds: [],
+            },
+          ],
+        }),
+      },
+      adminToken
+    );
+    assert.equal(wecomImport61c.status, 200);
+    assert.equal(wecomImport61c.data.importedCount, 1);
+    const wx61cUser = db
+      .prepare(`SELECT role, engineer_id, wecom_userid FROM users WHERE LOWER(username) = 'eng-t61c'`)
+      .get() as { role: string; engineer_id: number | null; wecom_userid: string | null } | undefined;
+    assert.equal(wx61cUser?.role, 'pm');
+    assert.ok(Number(wx61cUser?.engineer_id || 0) > 0, '61c 企微导入 PM 兼工程师应创建关联档案');
+    assert.equal(wx61cUser?.wecom_userid, 'wx_t61c');
+
+    // 61d: 立项时勾选 autoAddPmAsMember 同步将负责 PM 加入项目组（含跨业务 CORE 拦截）
+    const lead61Res = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerCode: 'ENG-T61-LEAD',
+          name: '主责机械61',
+          jobRole: '机械',
+          expLevel: '工程师',
+          resourceType: 'FLOAT',
+          createAccount: false,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(lead61Res.status, 201);
+    const lead61Id = Number(lead61Res.data.id);
+
+    const proj61d = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          projectCode: 'PRJ-T61D',
+          name: '立项同步PM入组测试61D',
+          customerBusiness: 'BD1研发',
+          projectCategory: '技术研发类',
+          templateCategory: 'A类-全新研发',
+          planStartDate: '2027-03-01',
+          planD3Date: '2027-07-01',
+          baselineQuote: 500000,
+          leadEngineerId: lead61Id,
+          pmUserId: pm61aUsers[0].id,
+          autoAddPmAsMember: true,
+          applyTemplate: true,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(proj61d.status, 201);
+    assert.equal(proj61d.data.pmAutoAdded, true, '61d 应同步将负责 PM 加入项目组');
+    const proj61dMembers = db
+      .prepare(`SELECT engineer_id, member_role FROM project_members WHERE project_id = ? AND member_status = '在组'`)
+      .all(proj61d.data.id) as { engineer_id: number; member_role: string }[];
+    assert.ok(proj61dMembers.some((m) => m.engineer_id === lead61Id && m.member_role === '主责工程师'));
+    assert.ok(proj61dMembers.some((m) => m.engineer_id === eng61aId && m.member_role === '一般成员'));
+
+    // 跨业务 CORE PM 勾选 autoAddPmAsMember 应被 F01 拦截，取消勾选可正常立项
+    const corePmEngRes = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerCode: 'ENG-T61-COREPM',
+          name: '跨业务CorePM61',
+          jobRole: '项目工程师',
+          expLevel: '高级工程师',
+          resourceType: 'CORE',
+          homeBusiness: 'BD1研发',
+          createAccount: true,
+          accountRole: 'pm',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(corePmEngRes.status, 201);
+    const corePmUser = db
+      .prepare(`SELECT id FROM users WHERE engineer_id = ?`)
+      .get(corePmEngRes.data.id) as { id: number };
+    assert.equal(
+      (
+        await req(
+          '/api/projects',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              projectCode: 'PRJ-T61-CORE-DENY',
+              name: '跨业务CORE_PM同步入组拦截',
+              customerBusiness: '新能源事业部',
+              projectCategory: '技术研发类',
+              templateCategory: 'A类-全新研发',
+              planStartDate: '2027-03-01',
+              planD3Date: '2027-07-01',
+              baselineQuote: 500000,
+              leadEngineerId: lead61Id,
+              pmUserId: corePmUser.id,
+              autoAddPmAsMember: true,
+              applyTemplate: true,
+            }),
+          },
+          adminToken
+        )
+      ).status,
+      400,
+      '61d 跨业务 CORE PM 勾选同步入组必须被 F01 拦截'
+    );
+    const coreProjAllowed = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          projectCode: 'PRJ-T61-CORE-OK',
+          name: '跨业务CORE_PM取消同步入组立项',
+          customerBusiness: '新能源事业部',
+          projectCategory: '技术研发类',
+          templateCategory: 'A类-全新研发',
+          planStartDate: '2027-03-01',
+          planD3Date: '2027-07-01',
+          baselineQuote: 500000,
+          leadEngineerId: lead61Id,
+          pmUserId: corePmUser.id,
+          autoAddPmAsMember: false,
+          applyTemplate: true,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(coreProjAllowed.status, 201);
+    assert.equal(coreProjAllowed.data.pmAutoAdded, false);
+
+    // 61e: PM 兼工程师自查本人档案与跨 PM 项目履历不被脱敏/隐藏
+    const add61bTo61d = await req(
+      `/api/projects/${proj61d.data.id}/members`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: eng61bId,
+          memberRole: '一般成员',
+          assignedJobRole: '项目工程师',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(add61bTo61d.status, 201);
+
+    const pm61bSelfList = await req('/api/engineers', {}, login61bNew.data.token);
+    const selfInList = (pm61bSelfList.data.engineers || []).find((e: any) => Number(e.id) === eng61bId);
+    assert.ok(selfInList && selfInList.recentThreeMonthProfit !== undefined, '61e PM 兼工程师看本人指标不应脱敏');
+
+    const pm61bDossier = await req(`/api/engineers/${eng61bId}/dossier`, {}, login61bNew.data.token);
+    assert.equal(pm61bDossier.status, 200);
+    assert.ok(pm61bDossier.data.engineer?.recentThreeMonthProfit !== undefined);
+    assert.ok(
+      (pm61bDossier.data.projects || []).some((p: any) => Number(p.project_id) === Number(proj61d.data.id)),
+      '61e PM 兼工程师本人履历应包含其参与的其他 PM 项目'
+    );
+
+    console.log('✅ Test 61 (新建 PM 兼工程师全链路防双号 + 立项自动入组 + 自查履历 61a-61e) 验证通过');
+
+    console.log('✅ 全部 61 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
   } finally {
     server.close();
     try {

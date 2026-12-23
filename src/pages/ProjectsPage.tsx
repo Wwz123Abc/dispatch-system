@@ -206,6 +206,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
     baselineQuote: 500000,
     leadEngineerId: '',
     pmUserId: '',
+    autoAddPmAsMember: true,
     isOpenPool: false,
     cycleTag: '标准',
     importanceTag: '标准',
@@ -570,6 +571,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
         return activeLead ? String(activeLead.id) : '';
       })(),
       pmUserId: defaultPm ? String(defaultPm.id) : '',
+      autoAddPmAsMember: true,
       isOpenPool: false,
       cycleTag: '标准',
       importanceTag: '标准',
@@ -780,6 +782,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
             importanceTag: createForm.importanceTag,
             leadEngineerId: Number(createForm.leadEngineerId),
             pmUserId: createForm.pmUserId ? Number(createForm.pmUserId) : undefined,
+            autoAddPmAsMember: Boolean(createForm.autoAddPmAsMember),
             notes: createForm.notes,
           }),
         });
@@ -848,6 +851,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
           stageAllocations: payloadStageAllocations,
           leadEngineerId: Number(createForm.leadEngineerId),
           pmUserId: createForm.pmUserId ? Number(createForm.pmUserId) : undefined,
+          autoAddPmAsMember: Boolean(createForm.autoAddPmAsMember),
         }),
       });
       setShowCreate(false);
@@ -2361,26 +2365,75 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                     showRate={user.role !== 'engineer'}
                   />
                 </div>
-                {pmOptions.length > 0 && (
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
-                      负责 PM（拥有审批权） *
-                    </label>
-                    <select
-                      value={createForm.pmUserId}
-                      onChange={(e) =>
-                        setCreateForm({ ...createForm, pmUserId: e.target.value })
-                      }
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-                    >
-                      {pmOptions.map((pm) => (
-                        <option key={pm.id} value={pm.id}>
-                          {pm.display_name} ({pm.username})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
+                {pmOptions.length > 0 && (() => {
+                  const selectedPm = pmOptions.find((pm) => String(pm.id) === String(createForm.pmUserId));
+                  const pmEngId = selectedPm?.engineer_id ? Number(selectedPm.engineer_id) : 0;
+                  const pmIsLead = pmEngId > 0 && String(pmEngId) === String(createForm.leadEngineerId);
+                  const pmIsCrossCore =
+                    pmEngId > 0 &&
+                    selectedPm?.engineer_resource_type === 'CORE' &&
+                    String(selectedPm?.engineer_home_business || '').trim() !==
+                      String(createForm.customerBusiness || '').trim();
+                  return (
+                    <div className="space-y-1.5">
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        负责 PM（拥有审批权） *
+                      </label>
+                      <select
+                        value={createForm.pmUserId}
+                        onChange={(e) =>
+                          setCreateForm({ ...createForm, pmUserId: e.target.value })
+                        }
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                      >
+                        {pmOptions.map((pm) => (
+                          <option key={pm.id} value={pm.id}>
+                            {pm.display_name} ({pm.username}){pm.engineer_id ? ' · PM兼工程师' : ''}
+                          </option>
+                        ))}
+                      </select>
+                      {pmEngId > 0 && (
+                        pmIsLead ? (
+                          <div className="px-2.5 py-1.5 rounded-md bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800">
+                            该 PM 已设为主责工程师，立项后将自动入组，可直接派工与报工。
+                          </div>
+                        ) : (
+                          <div className="px-2.5 py-1.5 rounded-md bg-indigo-50/70 border border-indigo-200 text-[11px] text-indigo-900 space-y-1">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={createForm.autoAddPmAsMember}
+                                  onChange={(e) =>
+                                    setCreateForm({ ...createForm, autoAddPmAsMember: e.target.checked })
+                                  }
+                                  className="rounded border-indigo-400 text-indigo-600 cursor-pointer"
+                                />
+                                <span>
+                                  同步将负责 PM（<strong>{selectedPm.display_name}</strong>）加入项目组成员（可直接派工与报工）
+                                </span>
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setCreateForm({ ...createForm, leadEngineerId: String(pmEngId) })
+                                }
+                                className="px-2 py-0.5 rounded bg-white hover:bg-indigo-100 text-indigo-700 border border-indigo-300 font-medium cursor-pointer shrink-0"
+                              >
+                                同步设为主责
+                              </button>
+                            </div>
+                            {pmIsCrossCore && (
+                              <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1">
+                                提示：该 PM 为 CORE 核心资源（归属：{selectedPm.engineer_home_business}），与本项目业务线不同；如需立项后走「Core 借用审批单」，请先取消上方勾选后再立项。
+                              </div>
+                            )}
+                          </div>
+                        )
+                      )}
+                    </div>
+                  );
+                })()}
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">项目大类 *</label>
                   <select

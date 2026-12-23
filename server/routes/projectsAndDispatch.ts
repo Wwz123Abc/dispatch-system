@@ -2,6 +2,7 @@ import { Router, type Response } from 'express';
 import { db, writeAuditLog } from '../db.js';
 import { requireAuth, requireRoles, type AuthPayload } from '../auth.js';
 import { validateExternalLlmBaseUrl } from '../aiAssistant.js';
+import { notifyOvertimePendingReview, notifyOvertimeReviewed } from '../wecom.js';
 import {
   nextCode,
   countWeekdaysBetween,
@@ -1218,6 +1219,7 @@ projectsAndDispatchRouter.post(
       leadEngineerId,
       pmUserId,
       pmName,
+      autoAddPmAsMember,
       isOpenPool,
       applyTemplate,
       isPresales: rawIsPresales,
@@ -1361,6 +1363,37 @@ projectsAndDispatchRouter.post(
     } else if (req.user!.role === 'dispatcher') {
       res.status(400).json({ error: '资源调度岗立项时必须明确指定负责项目经理（PM）' });
       return;
+    }
+    const resolvedPmUser = db
+      .prepare(`SELECT id, display_name, role, engineer_id, is_active FROM users WHERE id = ?`)
+      .get(resolvedPmUserId) as
+      | { id: number; display_name: string; role: string; engineer_id: number | null; is_active: number }
+      | undefined;
+    let autoAddPmEng: Record<string, any> | null = null;
+    if (
+      Boolean(autoAddPmAsMember) &&
+      resolvedPmUser?.engineer_id &&
+      Number(resolvedPmUser.engineer_id) !== Number(leadEng.id)
+    ) {
+      const pmEng = db
+        .prepare(`SELECT * FROM engineers WHERE id = ?`)
+        .get(Number(resolvedPmUser.engineer_id)) as Record<string, any> | undefined;
+      if (!pmEng || Number(pmEng.is_active ?? 1) === 0) {
+        res.status(400).json({
+          error: '负责 PM 关联的工程师档案已停用，无法自动加入项目组，请取消勾选“同步将负责 PM 加入项目组”',
+        });
+        return;
+      }
+      if (
+        pmEng.resource_type === 'CORE' &&
+        (pmEng.home_business || '').trim() !== String(customerBusiness).trim()
+      ) {
+        res.status(400).json({
+          error: `拦截：负责 PM「${pmEng.name}」为 Core 核心资源（归属：${pmEng.home_business}），跨业务加入项目须立项后先完成「Core 借用审批单」；请取消勾选“同步将负责 PM 加入项目组”后先完成立项`,
+        });
+        return;
+      }
+      autoAddPmEng = pmEng;
     }
     const tplAgg = db
       .prepare(
@@ -1555,11 +1588,44 @@ projectsAndDispatchRouter.post(
         );
       }
 
+      let pmAutoAdded = false;
+      if (autoAddPmEng) {
+        const pmMemCode = nextCode('MEM', 'project_members', 'member_code');
+        const matchedPmDem =
+          createdDemands.find(
+            (d) =>
+              d.id !== matchedLeadDem?.id &&
+              d.job_role === autoAddPmEng!.job_role &&
+              d.exp_level === autoAddPmEng!.exp_level
+          ) ||
+          createdDemands.find(
+            (d) => d.id !== matchedLeadDem?.id && d.job_role === autoAddPmEng!.job_role
+          ) ||
+          createdDemands.find(
+            (d) => d.job_role === autoAddPmEng!.job_role && d.exp_level === autoAddPmEng!.exp_level
+          ) ||
+          createdDemands.find((d) => d.job_role === autoAddPmEng!.job_role);
+        db.prepare(
+          `INSERT INTO project_members
+            (member_code, project_id, engineer_id, member_role, assigned_job_role, exp_level, demand_id, join_date, member_status, change_reason)
+           VALUES (?, ?, ?, '一般成员', ?, ?, ?, ?, '在组', '项目立项同步将负责 PM（兼工程师）加入项目组')`
+        ).run(
+          pmMemCode,
+          projectId,
+          autoAddPmEng.id,
+          autoAddPmEng.job_role,
+          autoAddPmEng.exp_level,
+          matchedPmDem ? matchedPmDem.id : null,
+          today
+        );
+        pmAutoAdded = true;
+      }
+
       writeAuditLog({
         module: '项目立项',
         action: isPresales ? '售前立项并同步建组' : '立项并同步建组',
         targetCode: projCode,
-        detail: `${isPresales ? '新建售前项目' : '新建项目'} ${name}（项目组 ${teamCode}，主责：${leadEng.name}，预算 ${finalBudgetHours}h）`,
+        detail: `${isPresales ? '新建售前项目' : '新建项目'} ${name}（项目组 ${teamCode}，主责：${leadEng.name}${pmAutoAdded && autoAddPmEng ? `，同步入组 PM：${autoAddPmEng.name}` : ''}，预算 ${finalBudgetHours}h）`,
         operatorName: req.user!.displayName,
         operatorRole: req.user!.role,
       });
@@ -1570,6 +1636,7 @@ projectsAndDispatchRouter.post(
         projectCode: projCode,
         teamCode,
         isPresales,
+        pmAutoAdded,
       });
     } catch (err: any) {
       try {
@@ -5878,7 +5945,13 @@ projectsAndDispatchRouter.put(
         res.status(403).json({ error: '权限不足：项目经理仅可为组员申报本人负责项目的周六加班' });
         return;
       }
-      resolvedSatApprover = satProj.pm_name || resolvedSatApprover;
+      const satPmRow = satProj.pm_user_id
+        ? (db.prepare(`SELECT engineer_id FROM users WHERE id = ?`).get(satProj.pm_user_id) as
+            | { engineer_id: number | null }
+            | undefined)
+        : undefined;
+      const isSatPmSelf = Boolean(satPmRow?.engineer_id && Number(satPmRow.engineer_id) === Number(targetEngId));
+      resolvedSatApprover = isSatPmSelf ? '调度岗/管理员' : satProj.pm_name || resolvedSatApprover;
     }
   }
 
@@ -5912,7 +5985,13 @@ projectsAndDispatchRouter.put(
         res.status(403).json({ error: '权限不足：项目经理仅可为组员申报本人负责项目的周日加班' });
         return;
       }
-      resolvedSunApprover = sunProj.pm_name || resolvedSunApprover;
+      const sunPmRow = sunProj.pm_user_id
+        ? (db.prepare(`SELECT engineer_id FROM users WHERE id = ?`).get(sunProj.pm_user_id) as
+            | { engineer_id: number | null }
+            | undefined)
+        : undefined;
+      const isSunPmSelf = Boolean(sunPmRow?.engineer_id && Number(sunPmRow.engineer_id) === Number(targetEngId));
+      resolvedSunApprover = isSunPmSelf ? '调度岗/管理员' : sunProj.pm_name || resolvedSunApprover;
     }
   }
 
@@ -6026,6 +6105,30 @@ projectsAndDispatchRouter.put(
     recomputeEngineerWeekDispatchOvertime(targetEngId, cleanWeekCode);
   }
   const summary = syncEngineerWeekOverDispatchStatus(targetEngId, cleanWeekCode);
+  if (nextSatStatus === '待批' && (satChanged || cur.sat_overtime_status !== '待批') && nextSatProjectId) {
+    notifyOvertimePendingReview({
+      quotaId,
+      engineerId: targetEngId,
+      engineerName: summary.engineerName,
+      weekCode: cleanWeekCode,
+      dayType: 'sat',
+      hours: nextSatH,
+      projectId: nextSatProjectId,
+      reason: String(satOvertimeReason ?? cur.sat_overtime_reason ?? ''),
+    });
+  }
+  if (nextSunStatus === '待批' && (sunChanged || cur.sun_overtime_status !== '待批') && nextSunProjectId) {
+    notifyOvertimePendingReview({
+      quotaId,
+      engineerId: targetEngId,
+      engineerName: summary.engineerName,
+      weekCode: cleanWeekCode,
+      dayType: 'sun',
+      hours: nextSunH,
+      projectId: nextSunProjectId,
+      reason: String(sunOvertimeReason ?? cur.sun_overtime_reason ?? ''),
+    });
+  }
   writeAuditLog({
     module: '周报工额度',
     action: '更新周额度/加班申请',
@@ -6040,7 +6143,7 @@ projectsAndDispatchRouter.put(
 projectsAndDispatchRouter.post(
   '/weekly-quotas/:id/approve-overtime',
   requireAuth,
-  requireRoles('admin', 'pm'),
+  requireRoles('admin', 'pm', 'dispatcher'),
   (req, res) => {
     const id = Number(req.params.id);
     const { dayType, decision } = req.body || {}; // dayType: 'sat' | 'sun', decision: '已批准' | '驳回'
@@ -6083,8 +6186,24 @@ projectsAndDispatchRouter.post(
       }
     }
 
+    const projId = dayType === 'sat' ? row.sat_project_id : row.sun_project_id;
+    const isPmSelfOvertime = projId
+      ? Boolean(
+          db
+            .prepare(
+              `SELECT 1 FROM projects p JOIN users u ON u.id = p.pm_user_id WHERE p.id = ? AND u.engineer_id = ? LIMIT 1`
+            )
+            .get(projId, row.engineer_id)
+        )
+      : false;
+
     if (req.user!.role === 'pm') {
-      const projId = dayType === 'sat' ? row.sat_project_id : row.sun_project_id;
+      if (Number(row.engineer_id) === Number(req.user!.engineerId || -1)) {
+        res.status(403).json({
+          error: '权限不足：PM 不可自行审批本人的周末加班申请，请由资源调度岗或系统管理员审批',
+        });
+        return;
+      }
       if (!projId) {
         res.status(403).json({ error: '权限不足：该加班申请未关联具体项目，请由系统管理员处理' });
         return;
@@ -6100,8 +6219,23 @@ projectsAndDispatchRouter.post(
         res.status(400).json({ error: `所属项目「${proj.name}」当前状态为「${proj.status}」，不可审批加班` });
         return;
       }
+    } else if (req.user!.role === 'dispatcher') {
+      if (!isPmSelfOvertime) {
+        res.status(403).json({
+          error: '权限不足：普通工程师的周末加班由所属项目经理（PM）或系统管理员审批；资源调度岗仅审批 PM 本人的周末加班申请',
+        });
+        return;
+      }
+      if (decision === '已批准' && projId) {
+        const proj = db
+          .prepare(`SELECT status, name FROM projects WHERE id = ?`)
+          .get(projId) as { status: string; name: string } | undefined;
+        if (proj && ['已终止', '归档', '暂停'].includes(proj.status)) {
+          res.status(400).json({ error: `所属项目「${proj.name}」当前状态为「${proj.status}」，不可审批通过加班` });
+          return;
+        }
+      }
     } else if (decision === '已批准') {
-      const projId = dayType === 'sat' ? row.sat_project_id : row.sun_project_id;
       if (projId) {
         const proj = db
           .prepare(`SELECT status, name FROM projects WHERE id = ?`)
@@ -6125,6 +6259,14 @@ projectsAndDispatchRouter.post(
     recomputeEngineerWeekDispatchOvertime(row.engineer_id, row.week_code);
 
     const summary = syncEngineerWeekOverDispatchStatus(row.engineer_id, row.week_code);
+    notifyOvertimeReviewed({
+      quotaId: id,
+      engineerId: Number(row.engineer_id),
+      weekCode: row.week_code,
+      dayType,
+      decision,
+      reviewerName: req.user!.displayName,
+    });
     writeAuditLog({
       module: '加班审批',
       action: `${dayType === 'sat' ? '周六' : '周日'}加班-${decision}`,

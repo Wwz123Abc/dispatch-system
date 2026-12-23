@@ -1091,11 +1091,18 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
 
       {/* 下半区：报工明细与单级终审队列 */}
       {(() => {
-        const canApproveRowFn = (t: any) =>
-          t.project_id
-            ? user.role === 'admin' ||
-              (user.role === 'pm' && Number(t.pm_user_id) === Number(user.id))
-            : user.role === 'admin' || user.role === 'dispatcher';
+        const canApproveRowFn = (t: any) => {
+          const isPmSelf = Number(t.is_pm_self_timesheet || 0) === 1;
+          const isSelfApplicant =
+            Boolean(user.engineerId) && Number(t.engineer_id) === Number(user.engineerId);
+          if (t.project_id) {
+            if (user.role === 'admin') return true;
+            if (user.role === 'dispatcher') return isPmSelf;
+            if (user.role === 'pm') return Number(t.pm_user_id) === Number(user.id) && !isSelfApplicant;
+            return false;
+          }
+          return user.role === 'admin' || user.role === 'dispatcher';
+        };
         const myPendingCount = canReview
           ? timesheets.filter((t) => t.status === '待审' && canApproveRowFn(t)).length
           : 0;
@@ -1354,6 +1361,14 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                         <Trash2 className="w-3.5 h-3.5" /> 撤回
                       </button>
                     )}
+                    {user.role === 'pm' &&
+                      t.status === '待审' &&
+                      Boolean(user.engineerId) &&
+                      Number(t.engineer_id) === Number(user.engineerId) && (
+                        <span className="px-2 py-1 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[11px]">
+                          转调度/管理员审批
+                        </span>
+                      )}
                   </div>
                 )}
               </div>
@@ -1462,6 +1477,13 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                   <td className="px-3 py-2.5 text-right space-x-1.5 whitespace-nowrap">
                     {canReview && (
                       <>
+                        {user.role === 'dispatcher' &&
+                          Number(t.is_pm_self_timesheet || 0) === 1 &&
+                          t.status === '待审' && (
+                            <span className="inline-block px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px]">
+                              PM本人单
+                            </span>
+                          )}
                         {(t.status === '待审' || t.status === '驳回') && canApproveRow && (
                           <button
                             onClick={() => handleEditHours(t)}
@@ -1500,6 +1522,14 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                         <Trash2 className="w-3 h-3" /> 撤回
                       </button>
                     )}
+                    {user.role === 'pm' &&
+                      t.status === '待审' &&
+                      Boolean(user.engineerId) &&
+                      Number(t.engineer_id) === Number(user.engineerId) && (
+                        <span className="inline-block px-2 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[11px]">
+                          转调度/管理员审批
+                        </span>
+                      )}
                   </td>
                 </tr>
                 );
