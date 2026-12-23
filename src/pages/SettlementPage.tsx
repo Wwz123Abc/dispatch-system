@@ -573,7 +573,11 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
                   </td>
                   {canSettle && (
                     <td className="px-3 py-3 text-right">
-                      {!(user.role === 'pm' && s.is_confirmed === 1) ? (
+                      {user.role !== 'admin' && Boolean(user.engineerId) && Number(s.engineer_id) === Number(user.engineerId) ? (
+                        <span className="text-[11px] text-amber-700">
+                          {s.is_confirmed === 1 ? '已锁定' : '本人结算（待他人/管理员确认）'}
+                        </span>
+                      ) : !(user.role === 'pm' && s.is_confirmed === 1) ? (
                         <div className="inline-flex items-center gap-1.5 justify-end">
                           <button
                             onClick={() => handleConfirmGrade(s)}

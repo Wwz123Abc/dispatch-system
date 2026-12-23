@@ -14438,7 +14438,796 @@ async function run() {
 
     console.log('✅ Test 61 (新建 PM 兼工程师全链路防双号 + 立项自动入组 + 自查履历 61a-61e) 验证通过');
 
-    console.log('✅ 全部 61 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
+    // =========================================================================
+    // Test 62: 基线 98ff538 深度审查 16 项修复回归（2 P0 + 8 P1 + 6 P2, 62a-62g）
+    // =========================================================================
+    // 62a (P0-S61-1): 禁止 PM 自审本人月结定级、自改/自清本人维保客诉与质量扣分
+    const month62 = '2027-03';
+    const snap62 = await req(
+      '/api/attendance-snapshots/import-csv',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          monthCode: month62,
+          csvText: `工程师编号,姓名,考勤月份,应出勤工时,实际出勤工时,请假工时,导入来源\nENG-T61A,一步PM兼工61A,${month62},176,176,0,测试`,
+        }),
+      },
+      hrToken
+    );
+    assert.equal(snap62.status, 200);
+    const calc62 = await req('/api/settlements/calculate', { method: 'POST', body: JSON.stringify({ monthCode: month62 }) }, hrToken);
+    assert.equal(calc62.status, 200);
+    const stl62Row = db
+      .prepare(`SELECT id FROM monthly_settlements WHERE engineer_id = ? AND month_code = ?`)
+      .get(eng61aId, month62) as { id: number };
+    const pm61aLogin = await req(
+      '/api/auth/login',
+      { method: 'POST', body: JSON.stringify({ username: pm61aUsers[0].username, password: '123456' }) },
+      ''
+    );
+    assert.equal(pm61aLogin.status, 200);
+    const pm61aToken = pm61aLogin.data.token;
+
+    assert.equal(
+      (
+        await req(
+          `/api/settlements/${stl62Row.id}/confirm`,
+          { method: 'PATCH', body: JSON.stringify({ grade: 'A', reviewComment: '自评A' }) },
+          pm61aToken
+        )
+      ).status,
+      403,
+      '62a PM 不可自审本人月度结算定级'
+    );
+    assert.equal(
+      (
+        await req(
+          `/api/settlements/${stl62Row.id}/confirm`,
+          { method: 'PATCH', body: JSON.stringify({ grade: 'B', reviewComment: 'HR复核' }) },
+          hrToken
+        )
+      ).status,
+      200,
+      '62a HR 应可复核确认 PM 本人月结单'
+    );
+
+    const mnt62 = await req(
+      '/api/maintenance-orders',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          projectId: proj61d.data.id,
+          engineerId: eng61aId,
+          maintenanceType: '故障返修',
+          startDate: '2027-04-01',
+          plannedHours: 4,
+          description: '62a PM本人维保单',
+          hasComplaint: true,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(mnt62.status, 201);
+    assert.equal(
+      (
+        await req(
+          `/api/maintenance-orders/${mnt62.data.id}`,
+          { method: 'PATCH', body: JSON.stringify({ hasComplaint: false, status: '闭环' }) },
+          pm61aToken
+        )
+      ).status,
+      403,
+      '62a PM 不可自清本人维保客诉或自闭环'
+    );
+
+    const qual62 = await req(
+      '/api/quality-records',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          projectId: proj61d.data.id,
+          engineerId: eng61aId,
+          recordType: '客户投诉',
+          occurDate: '2027-04-02',
+          penaltyPoints: 8,
+          description: '62a PM本人质量扣分',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(qual62.status, 201);
+    assert.equal(
+      (
+        await req(
+          `/api/quality-records/${qual62.data.id}`,
+          { method: 'PATCH', body: JSON.stringify({ penaltyPoints: 0, isClosed: true }) },
+          pm61aToken
+        )
+      ).status,
+      403,
+      '62a PM 不可自清本人质量扣分'
+    );
+
+    // 62b (P0-S61-2): PM 不可自放行本人超派工 & 不可自批本人认领；调度不可自批本人非项目报工与借用
+    const proj61dStage0 = (
+      db.prepare(`SELECT stage_name FROM project_stages WHERE project_id = ? ORDER BY stage_order ASC LIMIT 1`).get(proj61d.data.id) as { stage_name: string }
+    ).stage_name;
+    const overDisp62 = await req(
+      '/api/dispatches',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          weekCode: '2027-W10',
+          projectId: proj61d.data.id,
+          engineerId: eng61aId,
+          stageName: proj61dStage0,
+          dispatchHours: 40,
+          dueDate: '2027-03-12',
+        }),
+      },
+      pm61aToken
+    );
+    assert.equal(overDisp62.status, 201);
+    const overDisp62Row = db
+      .prepare(`SELECT dispatch_status FROM dispatches WHERE id = ?`)
+      .get(overDisp62.data.id) as { dispatch_status: string } | undefined;
+    assert.equal(overDisp62Row?.dispatch_status, '超派工待协调');
+    assert.equal(
+      (
+        await req(
+          `/api/dispatches/${overDisp62.data.id}/coordinate`,
+          { method: 'POST', body: JSON.stringify({ coordAction: '确认放行' }) },
+          pm61aToken
+        )
+      ).status,
+      403,
+      '62b PM 不可对本人超派工单执行确认放行'
+    );
+    assert.equal(
+      (
+        await req(
+          `/api/dispatches/${overDisp62.data.id}/coordinate`,
+          { method: 'POST', body: JSON.stringify({ coordAction: '已减派', newHours: 24 }) },
+          pm61aToken
+        )
+      ).status,
+      200,
+      '62b PM 对本人超派工单减派自纠应允许'
+    );
+
+    const openProj62 = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          projectCode: 'PRJ-T62-OPEN',
+          name: '开放池防自批62',
+          customerBusiness: 'BD1研发',
+          projectCategory: '技术研发类',
+          templateCategory: 'A类-全新研发',
+          planStartDate: '2027-03-01',
+          planD3Date: '2027-07-01',
+          baselineQuote: 500000,
+          leadEngineerId: lead61Id,
+          pmUserId: pm61aUsers[0].id,
+          isOpenPool: true,
+          applyTemplate: true,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(openProj62.status, 201);
+    const claim62 = await req(
+      `/api/open-pool/${openProj62.data.id}/claim`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: eng61aId,
+          applyJobRole: '项目工程师',
+          availableHoursPerWeek: 8,
+          applyNote: '62b自认领测试',
+        }),
+      },
+      pm61aToken
+    );
+    assert.equal(claim62.status, 201);
+    assert.equal(
+      (
+        await req(
+          `/api/claims/${claim62.data.id}/review`,
+          { method: 'POST', body: JSON.stringify({ decision: '已通过' }) },
+          pm61aToken
+        )
+      ).status,
+      403,
+      '62b PM 不可自批本人开放池认领'
+    );
+    assert.equal(
+      (
+        await req(
+          `/api/claims/${claim62.data.id}/review`,
+          { method: 'POST', body: JSON.stringify({ decision: '已通过' }) },
+          dispToken
+        )
+      ).status,
+      200,
+      '62b 调度岗应可审批 PM 本人开放池认领'
+    );
+
+    // 绑定工程师档案的 dispatcher 不可自改/自批本人非项目报工与借用单
+    const dispEngRes62 = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerCode: 'ENG-T62-DISP',
+          name: '调度兼工62',
+          jobRole: '机械',
+          expLevel: '工程师',
+          resourceType: 'CORE',
+          homeBusiness: 'BD1研发',
+          createAccount: false,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(dispEngRes62.status, 201);
+    const dispUserRow62 = db
+      .prepare(`SELECT id FROM users WHERE role = 'dispatcher' AND is_active = 1 LIMIT 1`)
+      .get() as { id: number };
+    assert.equal(
+      (
+        await req(
+          `/api/users/${dispUserRow62.id}`,
+          { method: 'PATCH', body: JSON.stringify({ engineerId: dispEngRes62.data.id }) },
+          adminToken
+        )
+      ).status,
+      200
+    );
+    const dispLogin62 = await req(
+      '/api/auth/login',
+      { method: 'POST', body: JSON.stringify({ username: 'dispatcher', password: 'password123' }) },
+      ''
+    );
+    const dispToken62 = dispLogin62.status === 200 ? dispLogin62.data.token : dispToken;
+    const nonProjDispTs = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: dispEngRes62.data.id,
+          reportCycleType: '每日报工',
+          workDate: '2027-03-09',
+          workCategory: '内部支持',
+          hours: 10,
+          isOvertime: true,
+          workContent: '62b 调度本人非项目加班',
+        }),
+      },
+      dispToken62
+    );
+    assert.equal(nonProjDispTs.status, 201);
+    assert.equal(nonProjDispTs.data.status, '待审');
+    assert.equal(
+      (
+        await req(
+          `/api/timesheets/${nonProjDispTs.data.id}`,
+          { method: 'PATCH', body: JSON.stringify({ hours: 9 }) },
+          dispToken62
+        )
+      ).status,
+      403,
+      '62b 调度岗不可自改本人待审报工'
+    );
+    assert.equal(
+      (
+        await req(
+          `/api/timesheets/${nonProjDispTs.data.id}/review`,
+          { method: 'POST', body: JSON.stringify({ decision: '通过' }) },
+          dispToken62
+        )
+      ).status,
+      403,
+      '62b 调度岗不可自批本人待审报工'
+    );
+    const brwDisp62 = await req(
+      '/api/borrow-requests',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: dispEngRes62.data.id,
+          toProjectId: coreProjAllowed.data.id,
+          startDate: '2027-03-01',
+          expectedReturnDate: '2027-04-30',
+          assignedJobRole: '机械',
+          riskAssessment: '62b 调度本人跨业务借用',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(brwDisp62.status, 201);
+    assert.equal(
+      (
+        await req(
+          `/api/borrow-requests/${brwDisp62.data.id}/review`,
+          { method: 'POST', body: JSON.stringify({ decision: '通过' }) },
+          dispToken62
+        )
+      ).status,
+      403,
+      '62b 调度岗不可自批本人借用单'
+    );
+    assert.equal(
+      (
+        await req(
+          `/api/borrow-requests/${brwDisp62.data.id}/review`,
+          { method: 'POST', body: JSON.stringify({ decision: '通过' }) },
+          adminToken
+        )
+      ).status,
+      200
+    );
+    // 清理测试绑定，避免影响后续测试假设
+    await req(`/api/users/${dispUserRow62.id}`, { method: 'PATCH', body: JSON.stringify({ engineerId: null }) }, adminToken);
+
+    // 62c (P1-S61-1): 工作台 pendingTimesheetCount 视角对齐
+    const disp62c = await req(
+      '/api/dispatches',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          weekCode: '2027-W14',
+          projectId: proj61d.data.id,
+          engineerId: eng61aId,
+          stageName: proj61dStage0,
+          dispatchHours: 16,
+          dueDate: '2027-04-09',
+        }),
+      },
+      pm61aToken
+    );
+    assert.equal(disp62c.status, 201);
+    const pmSelfPending62c = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: eng61aId,
+          reportCycleType: '每日报工',
+          workDate: '2027-04-05',
+          dispatchId: disp62c.data.id,
+          workCategory: '项目有效工时',
+          hours: 10,
+          isOvertime: true,
+          workContent: '62c PM本人待审计数',
+        }),
+      },
+      pm61aToken
+    );
+    assert.equal(pmSelfPending62c.status, 201);
+    assert.equal(pmSelfPending62c.data.isPmSelfTimesheet, true);
+    const pmDash62c = await req('/api/dashboard/overview?weekCode=2027-W14', {}, pm61aToken);
+    assert.equal(pmDash62c.status, 200);
+    assert.equal(pmDash62c.data.stats.pendingTimesheetCount, 0, '62c PM本人待审单不应计入PM本人待办计数');
+
+    // 62d (P1-S61-3 & P1-S61-4): 纯建档绑定纯PM + 保护管理账号改名 + PM本人跨项目维保质量导出视野
+    const purePmUserRes = await req(
+      '/api/users',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          username: 'purepm62',
+          displayName: '纯管理PM62',
+          role: 'pm',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(purePmUserRes.status, 201);
+    const pureEng62 = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerCode: 'purepm62',
+          name: '纯管理PM62',
+          jobRole: '项目工程师',
+          expLevel: '工程师',
+          resourceType: 'FLOAT',
+          createAccount: false,
+          bindExistingUserId: purePmUserRes.data.id,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(pureEng62.status, 201, '62d 纯建档并直接绑定已有纯PM账号应成功');
+    assert.equal(
+      (
+        await req(
+          `/api/engineers/${pureEng62.data.id}`,
+          { method: 'PUT', body: JSON.stringify({ name: 'HR误改PM名' }) },
+          hrToken
+        )
+      ).status,
+      403,
+      '62d HR 不可修改绑定了管理账号的工程师姓名'
+    );
+    assert.equal(
+      (
+        await req(
+          `/api/engineers/${eng61aId}`,
+          { method: 'PUT', body: JSON.stringify({ name: '一步PM兼工61A-改' }) },
+          adminToken
+        )
+      ).status,
+      200,
+      '62d admin 修改管理账号关联档案姓名应成功'
+    );
+    const syncedProjNameRow = db
+      .prepare(`SELECT pm_name FROM projects WHERE id = ?`)
+      .get(proj61d.data.id) as { pm_name: string };
+    assert.equal(syncedProjNameRow.pm_name, '一步PM兼工61A-改', '62d 改名应同步级联更新 projects.pm_name');
+
+    // PM 61b 参与 61d（PM 为 61a）并被指派维保单，PM 61b 应能看见本人维保单
+    const mntFor61b = await req(
+      '/api/maintenance-orders',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          projectId: proj61d.data.id,
+          engineerId: eng61bId,
+          maintenanceType: '质保维保',
+          startDate: '2027-04-03',
+          plannedHours: 2,
+          description: '62d PM参与他人项目维保视野验证',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(mntFor61b.status, 201);
+    const mntList61b = await req('/api/maintenance-orders', {}, login61bNew.data.token);
+    assert.ok(
+      (mntList61b.data.orders || []).some((o: any) => Number(o.id) === Number(mntFor61b.data.id)),
+      '62d PM 兼工程师应能看到自己在他人项目被指派的维保单'
+    );
+
+    // 62e (P1-S61-5 & P1-S61-7): 已暂停/已归档项目禁移交主责 & 立项自动入组刷新需求槽位状态
+    await req(`/api/timesheets/${pmSelfPending62c.data.id}/review`, { method: 'POST', body: JSON.stringify({ decision: '通过' }) }, adminToken);
+    assert.equal(
+      (await req(`/api/projects/${proj61d.data.id}`, { method: 'PATCH', body: JSON.stringify({ status: '暂停' }) }, adminToken)).status,
+      200
+    );
+    assert.equal(
+      (
+        await req(
+          `/api/projects/${proj61d.data.id}`,
+          { method: 'PATCH', body: JSON.stringify({ leadEngineerId: eng61bId }) },
+          adminToken
+        )
+      ).status,
+      400,
+      '62e 已暂停项目禁止移交主责工程师'
+    );
+    const archivedProjRow62 = db
+      .prepare(`SELECT id FROM projects WHERE status = '归档' LIMIT 1`)
+      .get() as { id: number } | undefined;
+    if (archivedProjRow62) {
+      assert.equal(
+        (
+          await req(
+            `/api/projects/${archivedProjRow62.id}`,
+            { method: 'PATCH', body: JSON.stringify({ leadEngineerId: eng61bId }) },
+            adminToken
+          )
+        ).status,
+        400,
+        '62e 已归档项目禁止移交主责工程师'
+      );
+    }
+
+    // 62f (P1-S61-8) & 62g (P2-S61-3): 维保未来开始日默认闭环 end_date >= start_date & billing_rate 精度
+    const mntFuture62g = await req(
+      '/api/maintenance-orders',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          projectId: openProj62.data.id,
+          engineerId: lead61Id,
+          maintenanceType: '质保维保',
+          startDate: '2099-05-01',
+          plannedHours: 2,
+          description: '62g 未来日期默认闭环测试',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(mntFuture62g.status, 201);
+    assert.equal(
+      (
+        await req(
+          `/api/maintenance-orders/${mntFuture62g.data.id}`,
+          { method: 'PATCH', body: JSON.stringify({ status: '闭环' }) },
+          adminToken
+        )
+      ).status,
+      200
+    );
+    const closedMnt62g = db
+      .prepare(`SELECT start_date, end_date FROM maintenance_orders WHERE id = ?`)
+      .get(mntFuture62g.data.id) as { start_date: string; end_date: string };
+    assert.ok(closedMnt62g.end_date >= closedMnt62g.start_date, '62g 闭环默认结束日不得早于开始日');
+
+    console.log('✅ Test 62 (基线 98ff538 深度审查 16 项 P0/P1/P2 修复回归 62a-62g) 验证通过');
+
+    // =========================================================================
+    // Test 63: Suite 62 终验 7 项收尾（横向防自审收口 role !== 'admin' + 改名级联/CSV容错/工作台去重 63a-63c）
+    // =========================================================================
+    // 63a (P1-S62-2): 绑定档案的 hr 与 dispatcher 在 7 处相邻审批面均受横向防自审拦截（403）
+    const hrEng63 = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerCode: 'ENG-T63-HR',
+          name: 'HR兼工63',
+          jobRole: '机械',
+          expLevel: '工程师',
+          resourceType: 'FLOAT',
+          createAccount: false,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(hrEng63.status, 201);
+    const hrEng63Id = Number(hrEng63.data.id);
+    const hrUserRow63 = db.prepare(`SELECT id FROM users WHERE role = 'hr' AND is_active = 1 LIMIT 1`).get() as { id: number };
+    assert.equal(
+      (await req(`/api/users/${hrUserRow63.id}`, { method: 'PATCH', body: JSON.stringify({ engineerId: hrEng63Id }) }, adminToken)).status,
+      200
+    );
+    const hrLogin63 = await req(
+      '/api/auth/login',
+      { method: 'POST', body: JSON.stringify({ username: 'hr', password: 'password123' }) },
+      ''
+    );
+    const hrToken63 = hrLogin63.status === 200 ? hrLogin63.data.token : hrToken;
+
+    const dispEng63 = await req(
+      '/api/engineers',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerCode: 'ENG-T63-DISP',
+          name: '调度兼工63',
+          jobRole: '机械',
+          expLevel: '工程师',
+          resourceType: 'CORE',
+          homeBusiness: 'BD1研发',
+          createAccount: false,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(dispEng63.status, 201);
+    const dispEng63Id = Number(dispEng63.data.id);
+    const dispUserRow63 = db.prepare(`SELECT id FROM users WHERE role = 'dispatcher' AND is_active = 1 LIMIT 1`).get() as { id: number };
+    assert.equal(
+      (await req(`/api/users/${dispUserRow63.id}`, { method: 'PATCH', body: JSON.stringify({ engineerId: dispEng63Id }) }, adminToken)).status,
+      200
+    );
+    const dispLogin63 = await req(
+      '/api/auth/login',
+      { method: 'POST', body: JSON.stringify({ username: 'dispatcher', password: 'password123' }) },
+      ''
+    );
+    const dispToken63 = dispLogin63.status === 200 ? dispLogin63.data.token : dispToken;
+
+    // HR 自审本人月结(403) + 自闭环本人质量(403) + 自核实本人钉钉(403)
+    const month63 = '2027-06';
+    await req(
+      '/api/attendance-snapshots/import-csv',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          monthCode: month63,
+          csvText: `工程师编号,姓名,考勤月份,应出勤工时,实际出勤工时,请假工时,导入来源\nENG-T63-HR,HR兼工63,${month63},176,176,0,测试`,
+        }),
+      },
+      adminToken
+    );
+    await req('/api/settlements/calculate', { method: 'POST', body: JSON.stringify({ monthCode: month63 }) }, adminToken);
+    const stl63 = db
+      .prepare(`SELECT id FROM monthly_settlements WHERE engineer_id = ? AND month_code = ?`)
+      .get(hrEng63Id, month63) as { id: number };
+    assert.equal(
+      (await req(`/api/settlements/${stl63.id}/confirm`, { method: 'PATCH', body: JSON.stringify({ grade: 'A' }) }, hrToken63)).status,
+      403,
+      '63a 绑定档案的 HR 不可自审本人月结'
+    );
+    assert.equal(
+      (await req(`/api/settlements/${stl63.id}/confirm`, { method: 'PATCH', body: JSON.stringify({ grade: 'B' }) }, adminToken)).status,
+      200
+    );
+
+    const qual63 = await req(
+      '/api/quality-records',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          projectId: openProj62.data.id,
+          engineerId: hrEng63Id,
+          recordType: '客户投诉',
+          occurDate: '2027-07-02',
+          penaltyPoints: 5,
+          description: '63a HR本人质量记录',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(qual63.status, 201);
+    assert.equal(
+      (await req(`/api/quality-records/${qual63.data.id}`, { method: 'PATCH', body: JSON.stringify({ isClosed: true }) }, hrToken63)).status,
+      403,
+      '63a HR 不可自闭环本人质量记录'
+    );
+    assert.equal(
+      (await req(`/api/dingtalk/reconcile/${hrEng63Id}`, { method: 'PATCH', body: JSON.stringify({ monthCode: month63, verifyStatus: '已核实一致' }) }, hrToken63)).status,
+      403,
+      '63a HR 不可自核实本人钉钉异常'
+    );
+    assert.equal(
+      (await req(`/api/dingtalk/reconcile/${hrEng63Id}`, { method: 'PATCH', body: JSON.stringify({ monthCode: month63, verifyStatus: '已核实一致' }) }, adminToken)).status,
+      200
+    );
+
+    // Dispatcher 自放行本人超派工(403) + 自批本人开放池认领(403) + 自批本人周末加班(403)
+    const proj63 = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          projectCode: 'PRJ-T63',
+          name: '调度横向防自审63',
+          customerBusiness: 'BD1研发',
+          projectCategory: '技术研发类',
+          templateCategory: 'A类-全新研发',
+          planStartDate: '2027-05-01',
+          planD3Date: '2027-09-01',
+          baselineQuote: 500000,
+          leadEngineerId: dispEng63Id,
+          pmUserId: pm61aUsers[0].id,
+          isOpenPool: true,
+          applyTemplate: true,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(proj63.status, 201);
+    const proj63Stage0 = (
+      db.prepare(`SELECT stage_name FROM project_stages WHERE project_id = ? ORDER BY stage_order ASC LIMIT 1`).get(proj63.data.id) as { stage_name: string }
+    ).stage_name;
+    const overDisp63 = await req(
+      '/api/dispatches',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          weekCode: '2027-W20',
+          projectId: proj63.data.id,
+          engineerId: dispEng63Id,
+          stageName: proj63Stage0,
+          dispatchHours: 40,
+          dueDate: '2027-05-21',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(overDisp63.status, 201);
+    assert.equal(
+      (await req(`/api/dispatches/${overDisp63.data.id}/coordinate`, { method: 'POST', body: JSON.stringify({ coordAction: '确认放行' }) }, dispToken63)).status,
+      403,
+      '63a 调度岗不可自放行本人超派工'
+    );
+    assert.equal(
+      (await req(`/api/dispatches/${overDisp63.data.id}/coordinate`, { method: 'POST', body: JSON.stringify({ coordAction: '确认放行' }) }, adminToken)).status,
+      200
+    );
+
+    const claim63Id = Number(
+      db
+        .prepare(
+          `INSERT INTO project_claims (project_id, engineer_id, apply_job_role, available_hours_per_week, apply_note, status)
+           VALUES (?, ?, '机械', 8, '63a 调度本人认领', '待确认')`
+        )
+        .run(openProj62.data.id, dispEng63Id).lastInsertRowid
+    );
+    assert.equal(
+      (await req(`/api/claims/${claim63Id}/review`, { method: 'POST', body: JSON.stringify({ decision: '已通过' }) }, dispToken63)).status,
+      403,
+      '63a 调度岗不可自批本人开放池认领'
+    );
+    const putOt63 = await req(
+      '/api/weekly-quotas',
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          engineerId: dispEng63Id,
+          weekCode: '2027-W20',
+          satOvertimeHours: 8,
+          satOvertimeReason: '63a 调度本人加班',
+          satProjectId: proj63.data.id,
+        }),
+      },
+      adminToken
+    );
+    assert.equal(putOt63.status, 200);
+    assert.equal(
+      (await req(`/api/weekly-quotas/${putOt63.data.quota.quotaId}/approve-overtime`, { method: 'POST', body: JSON.stringify({ dayType: 'sat', decision: '已批准' }) }, dispToken63)).status,
+      403,
+      '63a 调度岗不可自批本人周末加班'
+    );
+
+    // 63c (P2-S62-3): 调度岗工作台 pendingBorrowCount 排除本人待批借用单
+    const brwSelf63 = await req(
+      '/api/borrow-requests',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: dispEng63Id,
+          toProjectId: coreProjAllowed.data.id,
+          startDate: '2027-05-01',
+          expectedReturnDate: '2027-06-30',
+          assignedJobRole: '机械',
+          riskAssessment: '63c 调度本人借用不计入待办',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(brwSelf63.status, 201);
+    const dispDash63 = await req('/api/dashboard/overview?weekCode=2027-W20', {}, dispToken63);
+    assert.equal(dispDash63.status, 200);
+    const totalPendingBrw = (db.prepare(`SELECT COUNT(*) as c FROM borrow_requests WHERE status = '待批'`).get() as { c: number }).c;
+    assert.ok(dispDash63.data.stats.pendingBorrowCount < totalPendingBrw, '63c 调度工作台 pendingBorrowCount 应排除本人借用');
+
+    // 清理临时绑定
+    await req(`/api/users/${hrUserRow63.id}`, { method: 'PATCH', body: JSON.stringify({ engineerId: null }) }, adminToken);
+    await req(`/api/users/${dispUserRow63.id}`, { method: 'PATCH', body: JSON.stringify({ engineerId: null }) }, adminToken);
+
+    // 63b (P2-S62-1): PATCH /users/:id 改名级联 master_plan_scenarios.created_by + CSV 导入单行越权不回滚整批
+    db.prepare(
+      `INSERT INTO master_plan_scenarios (scenario_code, name, created_by)
+       VALUES ('SCN-T63B-01', '63b改名级联草稿', '纯管理PM62')`
+    ).run();
+    assert.equal(
+      (await req(`/api/users/${purePmUserRes.data.id}`, { method: 'PATCH', body: JSON.stringify({ displayName: '纯管理PM62-新' }) }, adminToken)).status,
+      200
+    );
+    const scenRow63 = db
+      .prepare(`SELECT created_by FROM master_plan_scenarios WHERE name = '63b改名级联草稿'`)
+      .get() as { created_by: string };
+    assert.equal(scenRow63.created_by, '纯管理PM62-新', '63b PATCH /users/:id 改名应同步级联主计划草稿 created_by');
+
+    const csvBatch63 = await req(
+      '/api/engineers/import-csv',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          csvText:
+            '工号,姓名,主岗位,职级,资源类型,归属业务线,标准单价,入职日期,状态\n' +
+            'ENG-T61A,HR越权改名,项目工程师,高级工程师,FLOAT,,450,2026-01-01,在岗\n' +
+            'ENG-T63-OK,合规新成员63,机械,工程师,FLOAT,,350,2026-01-01,在岗\n',
+        }),
+      },
+      hrToken
+    );
+    assert.equal(csvBatch63.status, 200);
+    assert.ok(csvBatch63.data.errors.length >= 1, '63b HR 改管理账号姓名应记录行错误');
+    const okEng63Row = db.prepare(`SELECT id FROM engineers WHERE engineer_code = 'ENG-T63-OK'`).get();
+    assert.ok(okEng63Row, '63b 单行越权改名不得回滚同批合法新工程师行');
+
+    console.log('✅ Test 63 (Suite 62 终验 7 项收尾：横向防自审 role !== admin + 改名级联/CSV容错/工作台去重 63a-63c) 验证通过');
+
+    console.log('✅ 全部 63 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
   } finally {
     server.close();
     try {

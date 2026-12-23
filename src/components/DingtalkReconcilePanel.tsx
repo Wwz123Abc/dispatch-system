@@ -511,19 +511,25 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
                       </td>
                       {canManage && (
                         <td className="px-3 py-3 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setVerifyTarget(r);
-                              setVerifyForm({
-                                verifyStatus: r.verifyStatus || '已核实一致',
-                                verifyNote: r.verifyNote || '',
-                              });
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded cursor-pointer"
-                          >
-                            <ClipboardCheck className="w-3.5 h-3.5" /> 核实标记
-                          </button>
+                          {user.role !== 'admin' &&
+                          Boolean(user.engineerId) &&
+                          Number(r.engineerId) === Number(user.engineerId) ? (
+                            <span className="text-[11px] text-amber-700">本人异常（待他人/管理员核实）</span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setVerifyTarget(r);
+                                setVerifyForm({
+                                  verifyStatus: r.verifyStatus || '已核实一致',
+                                  verifyNote: r.verifyNote || '',
+                                });
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded cursor-pointer"
+                            >
+                              <ClipboardCheck className="w-3.5 h-3.5" /> 核实标记
+                            </button>
+                          )}
                         </td>
                       )}
                     </tr>

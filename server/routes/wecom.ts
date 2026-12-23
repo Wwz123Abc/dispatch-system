@@ -488,6 +488,13 @@ wecomRouter.post(
         if (su.wecom_userid) boundByWecom.set(String(su.wecom_userid).toLowerCase(), su);
         if (su.username) byUsernameLower.set(String(su.username).toLowerCase(), su);
       }
+      const allEngineers = db
+        .prepare(`SELECT id, engineer_code, name FROM engineers`)
+        .all() as { id: number; engineer_code: string; name: string }[];
+      const engByCodeLower = new Map<string, { id: number; engineer_code: string; name: string }>();
+      for (const eng of allEngineers) {
+        if (eng.engineer_code) engByCodeLower.set(String(eng.engineer_code).toLowerCase(), eng);
+      }
 
       const unBound = sysUsers.filter((u) => !u.wecom_userid && u.is_active === 1);
       const wxIdsLower = new Set(wxUsers.map((w) => w.userid.toLowerCase()));
@@ -559,6 +566,9 @@ wecomRouter.post(
               existingSameUser.is_active !== 1
                 ? `系统已存在同名已停用账号 ${existingSameUser.username}，请先在「账号与 RBAC」启用或绑定`
                 : `系统同名账号 ${existingSameUser.username} 已绑定其他企微 (${existingSameUser.wecom_userid || '-'})`;
+          } else if (lowEmp && engByCodeLower.has(lowEmp)) {
+            const existEng = engByCodeLower.get(lowEmp)!;
+            conflictHint = `系统已存在工号 ${existEng.engineer_code}（${existEng.name}）的工程师档案但未建登录账号，请在「账号与 RBAC」直接新建账号并绑定该档案`;
           }
           pendingImport.push({
             userid: wx.userid,

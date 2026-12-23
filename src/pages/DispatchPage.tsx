@@ -55,6 +55,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
   const [weekCode, setWeekCode] = useState(getCurrentWeekCode);
   const [dispatches, setDispatches] = useState<any[]>([]);
   const [quotas, setQuotas] = useState<any[]>([]);
+  const [batchModalQuotas, setBatchModalQuotas] = useState<any[]>([]);
   const [borrows, setBorrows] = useState<any[]>([]);
   const [claims, setClaims] = useState<any[]>([]);
   const [projects, setProjects] = useState<any[]>([]);
@@ -316,7 +317,9 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
 
   const openCoordModal = async (d: any) => {
     setCoordTarget(d);
-    setCoordAction(d.dispatch_status === '超派工待协调' && user.role !== 'pm' ? '确认放行' : '已减派');
+    const isSelfCoord =
+      user.role !== 'admin' && Boolean(user.engineerId) && Number(d.engineer_id) === Number(user.engineerId);
+    setCoordAction(d.dispatch_status === '超派工待协调' && user.role !== 'pm' && !isSelfCoord ? '确认放行' : '已减派');
     setCoordHours(d.dispatch_hours);
     setCoordNote('');
     setCoordNewEngId('');
@@ -568,6 +571,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                   if (weekDays.length > 0) {
                     setBatchRows((prev) => prev.map((r) => ({ ...r, dispatchDates: weekDays })));
                   }
+                  setBatchModalQuotas(quotas);
                   setBatchErr('');
                   setShowCreate(true);
                 }}
@@ -891,6 +895,11 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                           {q.satProjectName ? ` · ${q.satProjectName}` : ''}
                         </span>
                         {q.satOvertimeStatus === '待批' &&
+                          !(
+                            user.role !== 'admin' &&
+                            Boolean(user.engineerId) &&
+                            Number(q.engineerId) === Number(user.engineerId)
+                          ) &&
                           (user.role === 'admin' ||
                             (user.role === 'dispatcher' && q.satIsPmSelf) ||
                             (user.role === 'pm' && q.satProjectPmUserId === user.id && !q.satIsPmSelf)) && (
@@ -910,10 +919,11 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                             </>
                           )}
                         {q.satOvertimeStatus === '待批' &&
-                          user.role === 'pm' &&
-                          q.satIsPmSelf && (
+                          user.role !== 'admin' &&
+                          Boolean(user.engineerId) &&
+                          Number(q.engineerId) === Number(user.engineerId) && (
                             <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[10px]">
-                              转调度/管理员审批
+                              本人加班（待他人/管理员审批）
                             </span>
                           )}
                       </div>
@@ -925,6 +935,11 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                           {q.sunProjectName ? ` · ${q.sunProjectName}` : ''}
                         </span>
                         {q.sunOvertimeStatus === '待批' &&
+                          !(
+                            user.role !== 'admin' &&
+                            Boolean(user.engineerId) &&
+                            Number(q.engineerId) === Number(user.engineerId)
+                          ) &&
                           (user.role === 'admin' ||
                             (user.role === 'dispatcher' && q.sunIsPmSelf) ||
                             (user.role === 'pm' && q.sunProjectPmUserId === user.id && !q.sunIsPmSelf)) && (
@@ -944,10 +959,11 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                             </>
                           )}
                         {q.sunOvertimeStatus === '待批' &&
-                          user.role === 'pm' &&
-                          q.sunIsPmSelf && (
+                          user.role !== 'admin' &&
+                          Boolean(user.engineerId) &&
+                          Number(q.engineerId) === Number(user.engineerId) && (
                             <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[10px]">
-                              转调度/管理员审批
+                              本人加班（待他人/管理员审批）
                             </span>
                           )}
                       </div>
@@ -997,7 +1013,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                         onClick={() => {
                           setQuotaTarget(q);
                           const selectableProjs =
-                            user.role === 'pm'
+                            user.role === 'pm' && Number(q.engineerId) !== Number(user.engineerId || -1)
                               ? (q.activeProjects || []).filter((p: any) =>
                                   projects.some((mp: any) => Number(mp.id) === Number(p.id) && Number(mp.pm_user_id) === Number(user.id))
                                 )
@@ -1122,29 +1138,37 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                   </td>
                   {canReviewBorrow && (
                     <td className="px-3 py-3 text-right space-x-1.5 whitespace-nowrap">
-                      {b.status === '待批' && (
+                      {user.role === 'dispatcher' &&
+                      Boolean(user.engineerId) &&
+                      Number(b.engineer_id) === Number(user.engineerId) ? (
+                        <span className="text-[11px] text-amber-700">本人借用（待管理员处理）</span>
+                      ) : (
                         <>
-                          <button
-                            onClick={() => handleReviewBorrow(b.id, '通过')}
-                            className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded cursor-pointer"
-                          >
-                            批准
-                          </button>
-                          <button
-                            onClick={() => handleReviewBorrow(b.id, '驳回')}
-                            className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded cursor-pointer"
-                          >
-                            驳回
-                          </button>
+                          {b.status === '待批' && (
+                            <>
+                              <button
+                                onClick={() => handleReviewBorrow(b.id, '通过')}
+                                className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded cursor-pointer"
+                              >
+                                批准
+                              </button>
+                              <button
+                                onClick={() => handleReviewBorrow(b.id, '驳回')}
+                                className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded cursor-pointer"
+                              >
+                                驳回
+                              </button>
+                            </>
+                          )}
+                          {b.status === '通过' && (
+                            <button
+                              onClick={() => handleReviewBorrow(b.id, '已归还')}
+                              className="px-2.5 py-1 bg-slate-700 hover:bg-slate-800 text-white rounded cursor-pointer"
+                            >
+                              标记归还
+                            </button>
+                          )}
                         </>
-                      )}
-                      {b.status === '通过' && (
-                        <button
-                          onClick={() => handleReviewBorrow(b.id, '已归还')}
-                          className="px-2.5 py-1 bg-slate-700 hover:bg-slate-800 text-white rounded cursor-pointer"
-                        >
-                          标记归还
-                        </button>
                       )}
                     </td>
                   )}
@@ -1193,22 +1217,27 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                   <td className="px-3 py-3">{c.status}</td>
                   {canDispatch && (
                     <td className="px-3 py-3 text-right space-x-1.5">
-                      {c.status === '待确认' && (
-                        <>
-                          <button
-                            onClick={() => handleReviewClaim(c.id, '已通过')}
-                            className="px-2.5 py-1 bg-emerald-600 text-white rounded cursor-pointer"
-                          >
-                            同意入组
-                          </button>
-                          <button
-                            onClick={() => handleReviewClaim(c.id, '已拒绝')}
-                            className="px-2.5 py-1 bg-rose-600 text-white rounded cursor-pointer"
-                          >
-                            拒绝
-                          </button>
-                        </>
-                      )}
+                      {c.status === '待确认' &&
+                        (user.role !== 'admin' &&
+                        Boolean(user.engineerId) &&
+                        Number(c.engineer_id) === Number(user.engineerId) ? (
+                          <span className="text-[11px] text-amber-700">本人申请（待他人/管理员审批）</span>
+                        ) : (
+                          <>
+                            <button
+                              onClick={() => handleReviewClaim(c.id, '已通过')}
+                              className="px-2.5 py-1 bg-emerald-600 text-white rounded cursor-pointer"
+                            >
+                              同意入组
+                            </button>
+                            <button
+                              onClick={() => handleReviewClaim(c.id, '已拒绝')}
+                              className="px-2.5 py-1 bg-rose-600 text-white rounded cursor-pointer"
+                            >
+                              拒绝
+                            </button>
+                          </>
+                        ))}
                     </td>
                   )}
                 </tr>
@@ -1265,10 +1294,12 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                         if (weekDays.length > 0) {
                           setBatchRows((prev) => prev.map((r) => ({ ...r, dispatchDates: weekDays })));
                         }
-                        if (cleanModalWk !== weekCode) {
+                        if (cleanModalWk === weekCode) {
+                          setBatchModalQuotas(quotas);
+                        } else {
                           apiFetch(`/api/weekly-quotas?weekCode=${encodeURIComponent(cleanModalWk)}`)
                             .then((qRes) => {
-                              if (Array.isArray(qRes.quotas)) setQuotas(qRes.quotas);
+                              if (Array.isArray(qRes.quotas)) setBatchModalQuotas(qRes.quotas);
                             })
                             .catch(() => {});
                         }
@@ -1427,7 +1458,9 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                                 const dow = new Date(`${dt}T00:00:00Z`).getUTCDay();
                                 return dow >= 1 && dow <= 5;
                               });
-                              const q = quotas.find((x: any) => String(x.engineerId) === r.engineerId);
+                              const q = (batchModalQuotas.length > 0 ? batchModalQuotas : quotas).find(
+                                (x: any) => String(x.engineerId) === r.engineerId
+                              );
                               const pid = Number(batchHeader.projectId || 0);
                               const satOk =
                                 hasSat &&
@@ -1790,7 +1823,24 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                   onChange={(e) => setCoordAction(e.target.value)}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg"
                 >
-                  <option value="确认放行">确认放行（{user.role === 'pm' ? '仅限同 PM 内部冲突，跨 PM 需调度仲裁' : '允许超容量执行'}）</option>
+                  <option
+                    value="确认放行"
+                    disabled={
+                      user.role !== 'admin' &&
+                      Boolean(user.engineerId) &&
+                      Number(coordTarget.engineer_id) === Number(user.engineerId)
+                    }
+                  >
+                    确认放行（
+                    {user.role !== 'admin' &&
+                    Boolean(user.engineerId) &&
+                    Number(coordTarget.engineer_id) === Number(user.engineerId)
+                      ? '本人超派工须由他人/管理员放行'
+                      : user.role === 'pm'
+                      ? '仅限同 PM 内部冲突，跨 PM 需调度仲裁'
+                      : '允许超容量执行'}
+                    ）
+                  </option>
                   <option value="已减派">减派工时</option>
                   <option value="已改派">改派给同项目组其他人</option>
                   <option value="已顺延">顺延至后续周次</option>

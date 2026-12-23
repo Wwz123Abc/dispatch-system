@@ -554,6 +554,10 @@ authAndMasterRouter.patch(
       ) {
         const nextDispName = String(displayName).trim();
         db.prepare(`UPDATE projects SET pm_name = ? WHERE pm_user_id = ?`).run(nextDispName, id);
+        db.prepare(`UPDATE master_plan_scenarios SET created_by = ? WHERE created_by = ?`).run(
+          nextDispName,
+          String(existing.display_name || '')
+        );
         if (nextEngId) {
           db.prepare(`UPDATE engineers SET name = ? WHERE id = ?`).run(nextDispName, nextEngId);
         }
@@ -1828,6 +1832,7 @@ authAndMasterRouter.post(
       notes,
       createAccount,
       accountRole,
+      bindExistingUserId,
       accountUsername,
       accountPassword,
     } = req.body || {};
@@ -1923,6 +1928,24 @@ authAndMasterRouter.post(
     }
 
     const shouldCreateAccount = Boolean(createAccount);
+    const resolvedBindUserId = !shouldCreateAccount && bindExistingUserId ? Number(bindExistingUserId) : 0;
+    if (resolvedBindUserId > 0) {
+      if (req.user!.role !== 'admin') {
+        res.status(403).json({ error: '仅系统管理员可在建档时直接绑定已有系统账号' });
+        return;
+      }
+      const targetBindUser = db
+        .prepare(`SELECT id, username, display_name, engineer_id, is_active FROM users WHERE id = ?`)
+        .get(resolvedBindUserId) as { id: number; username: string; display_name: string; engineer_id: number | null; is_active: number } | undefined;
+      if (!targetBindUser || Number(targetBindUser.is_active) !== 1) {
+        res.status(400).json({ error: '待绑定的系统账号不存在或已停用' });
+        return;
+      }
+      if (targetBindUser.engineer_id) {
+        res.status(400).json({ error: `账号「${targetBindUser.username}」已绑定其他工程师档案，不可重复绑定` });
+        return;
+      }
+    }
     const loginUsername = String(accountUsername || code).trim().toLowerCase();
     const loginPassword = String(accountPassword || DEFAULT_INITIAL_PASSWORD).trim();
     if (shouldCreateAccount) {
@@ -2009,6 +2032,26 @@ authAndMasterRouter.post(
           boundWecomUserid ? getLocalDateTimeStr() : '',
           deptIdsJsonVal
         );
+      } else if (resolvedBindUserId > 0) {
+        const cleanEngName = String(name).trim();
+        db.prepare(`UPDATE users SET engineer_id = ?, display_name = ? WHERE id = ?`).run(
+          newEngId,
+          cleanEngName,
+          resolvedBindUserId
+        );
+        db.prepare(`UPDATE projects SET pm_name = ? WHERE pm_user_id = ?`).run(
+          cleanEngName,
+          resolvedBindUserId
+        );
+        const oldBindUser = db
+          .prepare(`SELECT display_name FROM users WHERE id = ?`)
+          .get(resolvedBindUserId) as { display_name: string } | undefined;
+        if (oldBindUser?.display_name && oldBindUser.display_name !== cleanEngName) {
+          db.prepare(`UPDATE master_plan_scenarios SET created_by = ? WHERE created_by = ?`).run(
+            cleanEngName,
+            oldBindUser.display_name
+          );
+        }
       }
       db.exec('COMMIT');
 
@@ -2159,6 +2202,23 @@ authAndMasterRouter.put(
       }
     }
 
+    const linkedUsersForName =
+      nextEngName !== existing.name
+        ? (db
+            .prepare(`SELECT id, role, display_name FROM users WHERE engineer_id = ?`)
+            .all(id) as { id: number; role: string; display_name: string }[])
+        : [];
+    if (
+      nextEngName !== existing.name &&
+      req.user!.role !== 'admin' &&
+      linkedUsersForName.some((u) => u.role !== 'engineer')
+    ) {
+      res.status(403).json({
+        error: '权限不足：该档案绑定了管理角色账号，修改姓名请联系系统管理员（以便同步项目 PM 名称与草稿归属）',
+      });
+      return;
+    }
+
     db.exec('BEGIN');
     try {
       if (nextType === 'CORE' && cleanNextHome) {
@@ -2214,6 +2274,15 @@ authAndMasterRouter.put(
       }
       if (nextEngName !== existing.name) {
         db.prepare(`UPDATE users SET display_name = ? WHERE engineer_id = ?`).run(nextEngName, id);
+        for (const lu of linkedUsersForName) {
+          db.prepare(`UPDATE projects SET pm_name = ? WHERE pm_user_id = ?`).run(nextEngName, lu.id);
+          if (lu.display_name && lu.display_name !== nextEngName) {
+            db.prepare(`UPDATE master_plan_scenarios SET created_by = ? WHERE created_by = ?`).run(
+              nextEngName,
+              lu.display_name
+            );
+          }
+        }
       }
       db.exec('COMMIT');
     } catch (err) {
@@ -3040,6 +3109,22 @@ authAndMasterRouter.post(
         let finalCode: string;
 
         if (existing) {
+          const linkedCsvUsers =
+            name !== existing.name
+              ? (db
+                  .prepare(`SELECT id, role, display_name FROM users WHERE engineer_id = ?`)
+                  .all(existing.id) as { id: number; role: string; display_name: string }[])
+              : [];
+          if (
+            name !== existing.name &&
+            req.user!.role !== 'admin' &&
+            linkedCsvUsers.some((u) => u.role !== 'engineer')
+          ) {
+            errors.push(
+              `第 ${i + 1} 行：权限不足：工程师「${existing.name}」绑定了管理角色账号，修改姓名请联系系统管理员`
+            );
+            continue;
+          }
           if (resourceType === 'CORE' && homeBusiness) {
             db.prepare(
               `INSERT OR IGNORE INTO business_lines (name, description, is_active, sort_order) VALUES (?, '导入自动补充', 1, 99)`
@@ -3077,6 +3162,15 @@ authAndMasterRouter.post(
             existing.id
           );
           db.prepare(`UPDATE users SET display_name = ? WHERE engineer_id = ?`).run(name, existing.id);
+          for (const lu of linkedCsvUsers) {
+            db.prepare(`UPDATE projects SET pm_name = ? WHERE pm_user_id = ?`).run(name, lu.id);
+            if (lu.display_name && lu.display_name !== name) {
+              db.prepare(`UPDATE master_plan_scenarios SET created_by = ? WHERE created_by = ?`).run(
+                name,
+                lu.display_name
+              );
+            }
+          }
           targetEngId = existing.id;
           finalCode = existing.engineer_code;
           updated++;

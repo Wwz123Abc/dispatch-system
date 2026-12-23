@@ -1,6 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CheckSquare, Search, Square, UserPlus, X } from 'lucide-react';
-import { EXP_LEVELS, JOB_ROLES, ROLE_LABELS, type UserRole } from '../shared/domain';
+import {
+  calcStandardRate,
+  DEFAULT_LEVEL_CONFIG,
+  EXP_LEVELS,
+  JOB_ROLES,
+  ROLE_LABELS,
+  type ExpLevel,
+  type UserRole,
+} from '../shared/domain';
 
 export interface PendingWecomMember {
   userid: string;
@@ -30,7 +38,7 @@ interface WecomPendingImportTableProps {
   members: PendingWecomMember[];
   departments: { id: number; name: string }[];
   businessLines: { id: number; name: string; is_active?: number }[];
-  benchmarks: { exp_level: string; benchmark_rate: number }[];
+  benchmarks: { exp_level: string; benchmark_rate: number; target_utilization?: number }[];
   busy?: boolean;
   onImport: (items: WecomImportPayloadItem[]) => Promise<void>;
 }
@@ -80,7 +88,9 @@ export const WecomPendingImportTable: React.FC<WecomPendingImportTableProps> = (
   const benchmarkMap = useMemo(() => {
     const m = new Map<string, number>();
     for (const b of benchmarks) {
-      m.set(b.exp_level, Number(b.benchmark_rate || 350));
+      const defUtil = DEFAULT_LEVEL_CONFIG[b.exp_level as ExpLevel]?.targetUtilization ?? 0.8;
+      const util = Number(b.target_utilization || 0) > 0 ? Number(b.target_utilization) : defUtil;
+      m.set(b.exp_level, calcStandardRate(Number(b.benchmark_rate || 350), util));
     }
     return m;
   }, [benchmarks]);
@@ -459,7 +469,7 @@ export const WecomPendingImportTable: React.FC<WecomPendingImportTableProps> = (
                   homeBusiness: '',
                   standardRate: '',
                 };
-                const defaultRate = benchmarkMap.get(draft.expLevel) ?? 350;
+                const defaultRate = benchmarkMap.get(draft.expLevel) ?? 437.5;
                 const isEng = draft.role === 'engineer' || (draft.role === 'pm' && draft.createEngineer);
                 const missingCoreBiz =
                   draft.checked && isEng && draft.resourceType === 'CORE' && !draft.homeBusiness;

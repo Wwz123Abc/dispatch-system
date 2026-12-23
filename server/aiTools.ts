@@ -501,10 +501,18 @@ export function executeAiTool(
       )
       .get(eng.id, monthCode) as { is_settled: number; available_cost_hours: number } | undefined;
 
+    const roleCitation =
+      user.role === 'pm'
+        ? { id: 'pm', title: '02-PM操作手册', section: '工时报工与审核' }
+        : user.role === 'dispatcher'
+        ? { id: 'dispatcher', title: '03-资源调度岗操作手册', section: '周派工与借用审批' }
+        : user.role === 'admin'
+        ? { id: 'admin', title: '05-系统管理员操作手册', section: '工时报工与审核' }
+        : { id: 'engineer', title: '01-工程师操作手册', section: '工时报工与审核' };
     return {
       toolName,
       summaryLabel: `已查询本人 ${quota.weekCode} 额度与派工状态`,
-      citations: [{ id: 'engineer', title: '01-工程师操作手册', section: '工时报工与审核' }],
+      citations: [roleCitation],
       data: {
         engineer: {
           name: eng.name,
@@ -841,11 +849,13 @@ export function executeAiTool(
              FROM dispatches d
              JOIN projects p ON p.id = d.project_id
              WHERE d.engineer_id = ?
+               AND UPPER(TRIM(d.week_code)) = ?
+               AND d.dispatch_hours > 0
                AND d.dispatch_status NOT IN ('已完成', '已撤销', '已顺延')
                AND p.status NOT IN ('已终止', '归档')
              LIMIT 1`
           )
-          .get(e.id)
+          .get(e.id, currWeek)
       );
 
       const liveOccupancy =
@@ -979,9 +989,9 @@ export function executeAiTool(
            FROM project_claims pc
            JOIN projects p ON p.id = pc.project_id
            JOIN engineers e ON e.id = pc.engineer_id
-           WHERE p.pm_user_id = ? AND pc.status = '待确认'`
+           WHERE p.pm_user_id = ? AND pc.engineer_id != ? AND pc.status = '待确认'`
         )
-        .all(user.userId);
+        .all(user.userId, selfEngId);
       const pendingOt = db
         .prepare(
           `SELECT q.week_code, e.name as engineer_name,
@@ -1048,15 +1058,16 @@ export function executeAiTool(
     }
 
     // dispatcher / admin
+    const dispSelfEngId = role === 'dispatcher' && user.engineerId ? Number(user.engineerId) : -1;
     const pendingBorrows = db
       .prepare(
         `SELECT br.approval_code as borrow_code, e.name as engineer_name, p.name as target_project, br.start_date, br.expected_return_date
          FROM borrow_requests br
          JOIN engineers e ON e.id = br.engineer_id
          JOIN projects p ON p.id = br.to_project_id
-         WHERE br.status = '待批' ORDER BY br.id DESC LIMIT 10`
+         WHERE br.status = '待批' AND br.engineer_id != ? ORDER BY br.id DESC LIMIT 10`
       )
-      .all();
+      .all(dispSelfEngId);
     const overDispatches = db
       .prepare(
         `SELECT d.dispatch_code, d.week_code, e.name as engineer_name, p.name as project_name, d.dispatch_hours
@@ -1071,10 +1082,20 @@ export function executeAiTool(
         `SELECT t.timesheet_code, e.name as engineer_name, t.work_category, t.work_date, t.hours, t.approval_trigger_reason
          FROM timesheets t
          JOIN engineers e ON e.id = t.engineer_id
-         WHERE t.status = '待审' AND t.work_category != '项目有效工时'
+         WHERE t.status = '待审' AND t.work_category != '项目有效工时' AND t.engineer_id != ?
          ORDER BY t.id DESC LIMIT 10`
       )
-      .all();
+      .all(dispSelfEngId);
+    const pendingPmSelfClaims = db
+      .prepare(
+        `SELECT pc.id as claim_id, e.name as engineer_name, p.name as project_name, pc.available_hours_per_week as weekly_hours
+         FROM project_claims pc
+         JOIN projects p ON p.id = pc.project_id
+         JOIN users pmu ON pmu.id = p.pm_user_id
+         JOIN engineers e ON e.id = pc.engineer_id
+         WHERE pc.status = '待确认' AND pmu.engineer_id = pc.engineer_id AND pc.engineer_id != ?`
+      )
+      .all(dispSelfEngId);
     const pendingPmSelfTimesheets = db
       .prepare(
         `SELECT t.timesheet_code, e.name as engineer_name, p.name as project_name, t.work_date, t.hours, t.approval_trigger_reason
@@ -1110,6 +1131,7 @@ export function executeAiTool(
         pendingBorrows,
         overDispatches,
         pendingNonProjectTimesheets: pendingNonProjTs,
+        pendingPmSelfClaims,
         pendingPmSelfTimesheets,
         pendingPmSelfOvertime,
       },

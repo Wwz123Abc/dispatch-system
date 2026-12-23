@@ -925,20 +925,25 @@ function getBoundUsersByIds(userIds: number[]): WecomRecipient[] {
   }));
 }
 
-function getBoundUsersByRoles(roles: string[]): WecomRecipient[] {
+function getBoundUsersByRoles(roles: string[], excludeEngineerId?: number): (WecomRecipient & { role?: string; engineerId?: number | null })[] {
   if (roles.length === 0) return [];
   const placeholders = roles.map(() => '?').join(',');
+  const hasExcl = Boolean(excludeEngineerId && Number(excludeEngineerId) > 0);
+  const exclSql = hasExcl ? `AND NOT (role != 'admin' AND engineer_id = ?)` : '';
+  const args: any[] = hasExcl ? [...roles, Number(excludeEngineerId)] : [...roles];
   const rows = db
     .prepare(
-      `SELECT id, display_name, wecom_userid
+      `SELECT id, display_name, wecom_userid, role, engineer_id
        FROM users
-       WHERE role IN (${placeholders}) AND is_active = 1 AND wecom_userid IS NOT NULL AND wecom_userid != ''`
+       WHERE role IN (${placeholders}) AND is_active = 1 AND wecom_userid IS NOT NULL AND wecom_userid != '' ${exclSql}`
     )
-    .all(...roles) as { id: number; display_name: string; wecom_userid: string }[];
+    .all(...args) as { id: number; display_name: string; wecom_userid: string; role: string; engineer_id: number | null }[];
   return rows.map((r) => ({
     userId: r.id,
     displayName: r.display_name,
     wecomUserid: r.wecom_userid,
+    role: r.role,
+    engineerId: r.engineer_id,
   }));
 }
 
@@ -985,13 +990,13 @@ export function notifyTimesheetPendingReview(params: {
             Number(p.pm_engineer_id) === Number(params.engineerId)
           ) {
             isPmSelf = true;
-            return getBoundUsersByRoles(['dispatcher', 'admin']);
+            return getBoundUsersByRoles(['dispatcher', 'admin'], params.engineerId);
           }
           return p?.pm_user_id
             ? getBoundUsersByIds([Number(p.pm_user_id)])
             : getBoundUsersByRoles(['admin']);
         })()
-      : getBoundUsersByRoles(['dispatcher', 'admin']);
+      : getBoundUsersByRoles(['dispatcher', 'admin'], params.engineerId);
 
   if (targets.length === 0) return;
   const projLabel = params.projectName || (params.projectId ? `项目 #${params.projectId}` : '非项目工时');
@@ -1031,7 +1036,7 @@ export function notifyOvertimePendingReview(params: {
     | undefined;
   const isPmSelf = Boolean(p?.pm_engineer_id && Number(p.pm_engineer_id) === Number(params.engineerId));
   const targets = isPmSelf
-    ? getBoundUsersByRoles(['dispatcher', 'admin'])
+    ? getBoundUsersByRoles(['dispatcher', 'admin'], params.engineerId)
     : p?.pm_user_id
       ? getBoundUsersByIds([Number(p.pm_user_id)])
       : getBoundUsersByRoles(['admin']);
@@ -1124,13 +1129,14 @@ export function notifyDispatchAssigned(params: {
 
 export function notifyBorrowSubmitted(params: {
   approvalCode: string;
+  engineerId?: number;
   engineerName: string;
   fromBusiness: string;
   toProjectName: string;
   startDate: string;
   expectedReturnDate: string;
 }): void {
-  const targets = getBoundUsersByRoles(['dispatcher', 'admin']);
+  const targets = getBoundUsersByRoles(['dispatcher', 'admin'], params.engineerId);
   if (targets.length === 0) return;
   void sendWecomTextCard({
     toUsers: targets,
@@ -1243,7 +1249,7 @@ async function runWecomRemindersTick(): Promise<void> {
                   ), 0) as week_hours
            FROM users u
            JOIN engineers e ON e.id = u.engineer_id
-           WHERE u.role = 'engineer' AND u.is_active = 1
+           WHERE u.role IN ('engineer', 'pm') AND u.is_active = 1
              AND COALESCE(e.is_active, 1) = 1
              AND u.wecom_userid IS NOT NULL AND u.wecom_userid != ''
              AND e.status != '休假'`
@@ -1291,6 +1297,7 @@ async function runWecomRemindersTick(): Promise<void> {
            JOIN users u ON u.id = p.pm_user_id
            WHERE t.status = '待审'
              AND ${monthCond}
+             AND (u.engineer_id IS NULL OR t.engineer_id != u.engineer_id)
              AND u.is_active = 1
              AND u.wecom_userid IS NOT NULL AND u.wecom_userid != ''
            GROUP BY u.id`
@@ -1318,7 +1325,11 @@ async function runWecomRemindersTick(): Promise<void> {
       const nonProjPending = db
         .prepare(
           `SELECT COUNT(*) as cnt FROM timesheets t
-           WHERE t.status = '待审' AND t.project_id IS NULL AND ${monthCond}`
+           LEFT JOIN projects p ON p.id = t.project_id
+           LEFT JOIN users pmu ON pmu.id = p.pm_user_id
+           WHERE t.status = '待审'
+             AND (t.project_id IS NULL OR (pmu.engineer_id IS NOT NULL AND pmu.engineer_id = t.engineer_id))
+             AND ${monthCond}`
         )
         .get(monthCode, ...overlapWks) as { cnt: number };
       if (Number(nonProjPending?.cnt || 0) > 0) {
@@ -1326,10 +1337,26 @@ async function runWecomRemindersTick(): Promise<void> {
         const dispatchAdmins = getBoundUsersByRoles(['dispatcher', 'admin']);
         for (const da of dispatchAdmins) {
           if (!da.userId || shouldSkipReminderSend('monthend_remind', nonProjBizKey, da.userId)) continue;
+          let actionableCnt = Number(nonProjPending.cnt || 0);
+          if (da.role !== 'admin' && da.engineerId) {
+            const ownSelfRow = db
+              .prepare(
+                `SELECT COUNT(*) as cnt FROM timesheets t
+                 LEFT JOIN projects p ON p.id = t.project_id
+                 LEFT JOIN users pmu ON pmu.id = p.pm_user_id
+                 WHERE t.status = '待审'
+                   AND t.engineer_id = ?
+                   AND (t.project_id IS NULL OR (pmu.engineer_id IS NOT NULL AND pmu.engineer_id = t.engineer_id))
+                   AND ${monthCond}`
+              )
+              .get(da.engineerId, monthCode, ...overlapWks) as { cnt: number };
+            actionableCnt = Math.max(0, actionableCnt - Number(ownSelfRow?.cnt || 0));
+          }
+          if (actionableCnt <= 0) continue;
           await sendWecomTextCard({
             toUsers: [da],
-            title: `月底非项目待审工时提醒（${monthCode}）`,
-            description: `系统尚有 ${nonProjPending.cnt} 笔非项目待审工时待调度/管理员处理，请及时审批以免影响月度考勤锁账。`,
+            title: `月底待审工时提醒（含非项目与 PM 本人单，${monthCode}）`,
+            description: `系统尚有 ${actionableCnt} 笔非项目或 PM 本人待审工时待调度/管理员处理，请及时审批以免影响月度考勤锁账。`,
             tab: 'timesheets',
             eventType: 'monthend_remind',
             bizKey: nonProjBizKey,

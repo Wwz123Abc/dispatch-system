@@ -909,7 +909,7 @@ export function buildAnnualDemandActualTrend(params: AnnualTrendParams) {
           }
         }
       }
-      if (splitApplied) continue;
+      continue;
     }
     const b = dateToBucket(t.work_date);
     if (!bucketSet.has(b)) continue;

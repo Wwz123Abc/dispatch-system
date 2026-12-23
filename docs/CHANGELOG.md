@@ -6,6 +6,14 @@
 
 ## 2026-12-23
 
+- **Suite 62 终验 7 项收尾（2 P1 + 5 P2）全量闭环（Suite 63）**：
+  - **转正阶段锁值保护与横向防自审统一收口**：修复 `ProjectsPage` 售前转正式弹窗 `useEffect` 及「按默认比例填充」覆盖已完成阶段真实工时/成本的问题（引入 `promoteCompletedStageMap` 与 `buildPromoteStageAllocs`）；将超派工 `确认放行`、开放池认领、周末加班审批、月结定级、维保/质量闭环、钉钉异常核实 7 处相邻审批面统一收口为 `role !== 'admin'` 横向防自审拦截（覆盖绑定档案的 `hr` / `dispatcher` / `pm`）。
+  - **细节协同与文档收口**：`PATCH /users/:id` 与 `bindExistingUserId` 改名同步级联 `master_plan_scenarios.created_by`，CSV 导入单行越权改名不再回滚整批；修正立项跨业务 Core 主责告警优先级与初始主责筛选；工作台 `pendingBorrowCount` 与 AI `inspect_pending_approvals` 排除调度/PM 本人待审，企微推送剔除调度岗申请人本人；《02-PM操作手册》与 AI 词典同步补齐禁自审附注。
+
+- **基线 `98ff538` 深度审查 16 项（2 P0 + 8 P1 + 6 P2）全量闭环修复（Suite 62）**：
+  - **P0 自审防线全面封堵**：`PATCH /settlements/:id/confirm`、`PATCH /maintenance-orders/:id`、`PATCH /quality-records/:id`、`POST /dispatches/:id/coordinate`（确认放行）与 `POST /claims/:id/review` 全部禁止「PM 兼工程师」自审自改自放行本人单据（返回 `403`）；同步拦截绑定档案的调度岗自批/自改本人非项目报工与 Core 借用单（`403`）；前端结算/维保/派工/报工页同步隐藏本人自审按钮并展示转审提示。
+  - **P1/P2 协同、边界与精度修复**：对齐工作台 `pendingTimesheetCount` 与企微周五/月底定时提醒（覆盖 PM 兼工程师及 PM 本人单转催调度/管理员）；修正 `TimesheetsPage` 跨项目 PM 待审标签与批量/单笔 Toast；为管理员新增工程师提供「仅建档案（绑定已有纯 PM 账号）」模式；禁止非管理员改绑有管理账号工程师姓名并级联更新 `projects.pm_name` 与主计划草稿；补齐 PM 本人跨项目维保/质量/导出视野；禁止暂停/终止/归档项目移交主责；`DispatchPage` 派工弹窗改用独立 `batchModalQuotas` 状态；修复立项大类字段名、跨业务 Core PM 默认勾选、槽位到位状态刷新、暂停售前可中止与转正锁死阶段回填；修复 AI `inspect_engineer` 本周派工口径、PM 手册引用与本地降级汇总、`ManualsPage` 更新日志别名跳转、企微建档折算标准单价、月结 `billing_rate` 综合单价精度、维保默认闭环日、钉钉跨月加班与主计划跨年兜底。
+
 - **新建「PM 兼工程师」全链路防双号与立项自动入组优化（Suite 61）**：
   - **三种规范创建入口全打通**：① 管理员在「资源档案 → 新增工程师」可直接勾选 **「一步创建为 PM 兼工程师」**（`POST /api/engineers` 支持 `accountRole: 'pm'`，非管理员传参返回 `403`）；② 保留并升级 **「标准两步法」**，HR/调度先建档生成工号账号后，管理员在「账号与 RBAC」可按 `PM 兼工程师` 筛选并一键点击 **「升为 PM」**（弹窗二次确认，保留原工号、档案与企微绑定，零重复账号，且绑定下拉框自动屏蔽已占用档案）；③「企业微信集成 → 差异预览导入」支持选择 `PM` 角色时勾选 **「兼工程师建档」** 一步导入。
   - **立项联动与个人履历权限完善**：`GET /api/users/pm-options` 返回绑定工程师信息，立项弹窗支持勾选 **「同步将负责 PM 加入项目组成员」**（非主责且非跨业务 CORE 时立项即同步入组，跨业务 CORE 仍受 F01 硬拦截）及「同步设为主责」快捷按钮；同步修复 PM 兼工程师在 `GET /api/engineers` 与 `GET /api/engineers/:id/dossier` 查看本人指标与跨项目履历时的权限边界。

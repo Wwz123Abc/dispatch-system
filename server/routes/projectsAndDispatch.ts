@@ -1112,7 +1112,7 @@ function applyTemplateToProjectInternal(
   }
 
   if (!skipStageSync) {
-    syncProjectStageDemandHours(projectId);
+    syncProjectStageDemandHours(projectId, { forceZeroUnallocated: true });
     syncProjectOverviewFromDemands(projectId);
     syncProjectTotalBudgetFromStages(projectId);
   }
@@ -1575,8 +1575,9 @@ projectsAndDispatchRouter.post(
 
       // 自动为主责工程师匹配一条最吻合的岗位需求槽位
       const createdDemands = db
-        .prepare(`SELECT id, job_role, exp_level FROM project_role_demands WHERE project_id = ? ORDER BY id ASC`)
-        .all(projectId) as { id: number; job_role: string; exp_level: string }[];
+        .prepare(`SELECT id, job_role, exp_level, demand_headcount FROM project_role_demands WHERE project_id = ? ORDER BY id ASC`)
+        .all(projectId) as { id: number; job_role: string; exp_level: string; demand_headcount: number }[];
+      const demandAssignedCount = new Map<number, number>();
       const matchedLeadDem =
         createdDemands.find(
           (d) => d.job_role === leadEng.job_role && d.exp_level === leadEng.exp_level
@@ -1586,25 +1587,24 @@ projectsAndDispatchRouter.post(
           matchedLeadDem.id,
           leadMemberId
         );
+        demandAssignedCount.set(matchedLeadDem.id, 1);
       }
 
       let pmAutoAdded = false;
       if (autoAddPmEng) {
         const pmMemCode = nextCode('MEM', 'project_members', 'member_code');
+        const hasCapacity = (d: { id: number; demand_headcount: number }) =>
+          (demandAssignedCount.get(d.id) || 0) < Math.max(1, Number(d.demand_headcount || 1));
         const matchedPmDem =
           createdDemands.find(
             (d) =>
-              d.id !== matchedLeadDem?.id &&
+              hasCapacity(d) &&
               d.job_role === autoAddPmEng!.job_role &&
               d.exp_level === autoAddPmEng!.exp_level
           ) ||
           createdDemands.find(
-            (d) => d.id !== matchedLeadDem?.id && d.job_role === autoAddPmEng!.job_role
-          ) ||
-          createdDemands.find(
-            (d) => d.job_role === autoAddPmEng!.job_role && d.exp_level === autoAddPmEng!.exp_level
-          ) ||
-          createdDemands.find((d) => d.job_role === autoAddPmEng!.job_role);
+            (d) => hasCapacity(d) && d.job_role === autoAddPmEng!.job_role
+          );
         db.prepare(
           `INSERT INTO project_members
             (member_code, project_id, engineer_id, member_role, assigned_job_role, exp_level, demand_id, join_date, member_status, change_reason)
@@ -1618,7 +1618,19 @@ projectsAndDispatchRouter.post(
           matchedPmDem ? matchedPmDem.id : null,
           today
         );
+        if (matchedPmDem) {
+          demandAssignedCount.set(matchedPmDem.id, (demandAssignedCount.get(matchedPmDem.id) || 0) + 1);
+        }
         pmAutoAdded = true;
+      }
+
+      const updDemandFulfill = db.prepare(`UPDATE project_role_demands SET fulfill_status = ? WHERE id = ?`);
+      for (const d of createdDemands) {
+        const cnt = demandAssignedCount.get(d.id) || 0;
+        if (cnt > 0) {
+          const nextFulfill = cnt >= Math.max(1, Number(d.demand_headcount || 1)) ? '已到位' : '部分到位';
+          updDemandFulfill.run(nextFulfill, d.id);
+        }
       }
 
       writeAuditLog({
@@ -1852,6 +1864,12 @@ projectsAndDispatchRouter.patch(
         return;
       }
       if (Number(targetLead.id) !== Number(existing.lead_engineer_id)) {
+        if (['暂停', '已终止', '归档'].includes(nextStatus)) {
+          res.status(400).json({
+            error: `项目当前/目标状态为「${nextStatus}」，不可移交主责工程师（防止向非活跃项目重新写入在组成员）`,
+          });
+          return;
+        }
         try {
           leadBorrowInfo = requireApprovedCoreBorrow(targetLead.id, id);
         } catch (err: any) {
@@ -2567,7 +2585,7 @@ projectsAndDispatchRouter.post(
           for (const [sName, alloc] of allocMap.entries()) {
             updStageRatio.run(alloc.hoursRatio, alloc.costRatio, id, sName);
           }
-          syncProjectStageDemandHours(id);
+          syncProjectStageDemandHours(id, { forceZeroUnallocated: true });
           syncProjectTotalBudgetFromStages(id);
         }
       } else {
@@ -2584,7 +2602,7 @@ projectsAndDispatchRouter.post(
             updStageRatioById.run(def.hoursRatio, def.costRatio, st.id);
           }
         });
-        syncProjectStageDemandHours(id);
+        syncProjectStageDemandHours(id, { forceZeroUnallocated: true });
         syncProjectTotalBudgetFromStages(id);
       }
 
@@ -5222,6 +5240,12 @@ projectsAndDispatchRouter.post(
       return;
     }
     if (!assertCanManageProject(req.user!, claimProj, res)) return;
+    if (req.user!.role !== 'admin' && req.user!.engineerId && Number(claim.engineer_id) === Number(req.user!.engineerId)) {
+      res.status(403).json({
+        error: '权限不足：非管理员不可自批本人的开放池认领申请，请由其他审批人或系统管理员处理',
+      });
+      return;
+    }
     if (decision === '已通过' && ['已终止', '归档', '暂停'].includes(claimProj.status)) {
       res.status(400).json({ error: `项目「${claimProj.name}」当前状态为「${claimProj.status}」，不可同意入组` });
       return;
@@ -5442,6 +5466,7 @@ projectsAndDispatchRouter.post(
       .get(Number(toProjectId)) as { name: string } | undefined;
     notifyBorrowSubmitted({
       approvalCode: code,
+      engineerId: eng.id,
       engineerName: eng.name,
       fromBusiness: eng.home_business || '内部业务',
       toProjectName: brwToProj?.name || `项目 #${toProjectId}`,
@@ -5468,6 +5493,12 @@ projectsAndDispatchRouter.post(
       .get(id) as Record<string, any> | undefined;
     if (!brw) {
       res.status(404).json({ error: '借用审批单不存在' });
+      return;
+    }
+    if (req.user!.role === 'dispatcher' && req.user!.engineerId && Number(brw.engineer_id) === Number(req.user!.engineerId)) {
+      res.status(403).json({
+        error: '权限不足：资源调度岗不可自行审批或操作本人的 Core 跨业务借用申请，请由系统管理员处理',
+      });
       return;
     }
     if ((decision === '通过' || decision === '驳回') && brw.status !== '待批') {
@@ -6197,13 +6228,13 @@ projectsAndDispatchRouter.post(
         )
       : false;
 
+    if (req.user!.role !== 'admin' && req.user!.engineerId && Number(row.engineer_id) === Number(req.user!.engineerId)) {
+      res.status(403).json({
+        error: '权限不足：非管理员不可自行审批本人的周末加班申请，请由其他审批人或系统管理员处理',
+      });
+      return;
+    }
     if (req.user!.role === 'pm') {
-      if (Number(row.engineer_id) === Number(req.user!.engineerId || -1)) {
-        res.status(403).json({
-          error: '权限不足：PM 不可自行审批本人的周末加班申请，请由资源调度岗或系统管理员审批',
-        });
-        return;
-      }
       if (!projId) {
         res.status(403).json({ error: '权限不足：该加班申请未关联具体项目，请由系统管理员处理' });
         return;
@@ -7159,6 +7190,12 @@ projectsAndDispatchRouter.post(
     if (coordAction === '确认放行') {
       if (existing.dispatch_status !== '超派工待协调') {
         res.status(400).json({ error: `仅「超派工待协调」状态的派工单可执行确认放行（当前状态：${existing.dispatch_status}）` });
+        return;
+      }
+      if (req.user!.role !== 'admin' && req.user!.engineerId && Number(existing.engineer_id) === Number(req.user!.engineerId)) {
+        res.status(403).json({
+          error: '权限不足：非管理员不可对本人的超派工单执行「确认放行」，请改用减派/顺延/撤销自纠，或由其他调度岗/系统管理员审批放行',
+        });
         return;
       }
       if (req.user!.role === 'pm') {

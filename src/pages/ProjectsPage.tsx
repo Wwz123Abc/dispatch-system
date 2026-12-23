@@ -123,6 +123,55 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
   const [promoteStageAllocs, setPromoteStageAllocs] = useState<StageBudgetRow[]>([]);
   const [promoteStageNames, setPromoteStageNames] = useState<string[]>([]);
   const [promoteCompletedStages, setPromoteCompletedStages] = useState<string[]>([]);
+  const [promoteCompletedStageMap, setPromoteCompletedStageMap] = useState<
+    Record<string, { plannedHours: number; plannedCost: number }>
+  >({});
+
+  const buildPromoteStageAllocs = (
+    stageNames: string[],
+    totalHours: number,
+    totalCost: number,
+    completedMap: Record<string, { plannedHours: number; plannedCost: number }>
+  ): StageBudgetRow[] => {
+    const remainingNames = stageNames.filter((n) => !completedMap[n]);
+    let doneHours = 0;
+    let doneCost = 0;
+    for (const n of stageNames) {
+      if (completedMap[n]) {
+        doneHours += Number(completedMap[n].plannedHours || 0);
+        doneCost += Number(completedMap[n].plannedCost || 0);
+      }
+    }
+    const remHours = Math.max(0, Math.round((totalHours - doneHours) * 10) / 10);
+    const remCost = Math.max(0, Math.round(totalCost - doneCost));
+    const remAllocs =
+      remainingNames.length > 0
+        ? distributeStageBudgets(remainingNames, remHours, remCost, 'default')
+        : [];
+    const remMap = new Map(remAllocs.map((a) => [a.stageName, a]));
+    const effectiveTotalH = stageNames.reduce(
+      (s, n) => s + (completedMap[n] ? Number(completedMap[n].plannedHours || 0) : Number(remMap.get(n)?.plannedHours || 0)),
+      0
+    );
+    const effectiveTotalC = stageNames.reduce(
+      (s, n) => s + (completedMap[n] ? Number(completedMap[n].plannedCost || 0) : Number(remMap.get(n)?.plannedCost || 0)),
+      0
+    );
+    return stageNames.map((n) => {
+      const done = completedMap[n];
+      const plannedHours = done ? Number(done.plannedHours || 0) : Number(remMap.get(n)?.plannedHours || 0);
+      const plannedCost = done ? Number(done.plannedCost || 0) : Number(remMap.get(n)?.plannedCost || 0);
+      return {
+        stageName: n,
+        plannedHours,
+        plannedCost,
+        hoursRatio:
+          effectiveTotalH > 0 ? Math.round((plannedHours / effectiveTotalH) * 1000) / 10 : 0,
+        costRatio:
+          effectiveTotalC > 0 ? Math.round((plannedCost / effectiveTotalC) * 1000) / 10 : 0,
+      };
+    });
+  };
   const [promoteStageEdited, setPromoteStageEdited] = useState(false);
   const [promoteSubmitting, setPromoteSubmitting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -547,13 +596,15 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
   const resetCreateModalState = (defaultPresales = false) => {
     const firstTplName = templateSets[0]?.name || 'A类-全新研发';
     const derivedCat =
-      (templateSets[0]?.project_category as ProjectCategory | undefined) || '技术研发类';
+      ((templateSets[0]?.default_project_category || templateSets[0]?.project_category) as ProjectCategory | undefined) ||
+      '技术研发类';
     const defaultCat: ProjectCategory = derivedCat;
     const defaultPm = pmOptions.find((u: any) => Number(u.id) === Number(user.id)) || pmOptions[0];
+    const initBiz = businessLines[0]?.name || '';
     setCreateForm({
       projectCode: '',
       name: '',
-      customerBusiness: businessLines[0]?.name || '',
+      customerBusiness: initBiz,
       customerName: '',
       departmentName: '',
       productName: '',
@@ -565,8 +616,13 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
       planD3Date: getLocalDateOffsetStr(45),
       baselineQuote: 500000,
       leadEngineerId: (() => {
+        const isEligibleBiz = (e: any) =>
+          e.resource_type !== 'CORE' ||
+          !initBiz ||
+          String(e.home_business || '').trim() === String(initBiz).trim();
         const activeLead =
-          engineers.find((e) => Number(e.is_active ?? 1) !== 0 && e.status !== '休假') ||
+          engineers.find((e) => Number(e.is_active ?? 1) !== 0 && e.status !== '休假' && isEligibleBiz(e)) ||
+          engineers.find((e) => Number(e.is_active ?? 1) !== 0 && isEligibleBiz(e)) ||
           engineers.find((e) => Number(e.is_active ?? 1) !== 0);
         return activeLead ? String(activeLead.id) : '';
       })(),
@@ -634,6 +690,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
     setPromoteDemands(initDemands);
     setPromoteStageNames(initialStageNames);
     setPromoteCompletedStages([]);
+    setPromoteCompletedStageMap({});
     setPromoteStageAllocs(
       distributeStageBudgets(
         initialStageNames,
@@ -662,6 +719,24 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
           .filter((st: any) => st.stage_status === '已完成')
           .map((st: any) => String(st.stage_name));
         setPromoteCompletedStages(completed);
+        const completedMap: Record<string, { plannedHours: number; plannedCost: number }> = {};
+        for (const st of dRes.stages) {
+          if (st.stage_status === '已完成') {
+            completedMap[String(st.stage_name)] = {
+              plannedHours: Number(st.planned_hours || 0),
+              plannedCost: Number(st.planned_cost || 0),
+            };
+          }
+        }
+        setPromoteCompletedStageMap(completedMap);
+        setPromoteStageAllocs(
+          buildPromoteStageAllocs(
+            actualNames,
+            initHours || Number(p.budget_hours || 40),
+            initCost,
+            completedMap
+          )
+        );
       }
       setPromoteDetailStats({
         membersCount: activeCnt,
@@ -782,7 +857,15 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
             importanceTag: createForm.importanceTag,
             leadEngineerId: Number(createForm.leadEngineerId),
             pmUserId: createForm.pmUserId ? Number(createForm.pmUserId) : undefined,
-            autoAddPmAsMember: Boolean(createForm.autoAddPmAsMember),
+            autoAddPmAsMember: (() => {
+              const selPm = pmOptions.find((pm) => String(pm.id) === String(createForm.pmUserId));
+              const isCross =
+                Boolean(selPm?.engineer_id) &&
+                selPm?.engineer_resource_type === 'CORE' &&
+                String(selPm?.engineer_home_business || '').trim() !==
+                  String(createForm.customerBusiness || '').trim();
+              return !isCross && Boolean(createForm.autoAddPmAsMember);
+            })(),
             notes: createForm.notes,
           }),
         });
@@ -851,7 +934,15 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
           stageAllocations: payloadStageAllocations,
           leadEngineerId: Number(createForm.leadEngineerId),
           pmUserId: createForm.pmUserId ? Number(createForm.pmUserId) : undefined,
-          autoAddPmAsMember: Boolean(createForm.autoAddPmAsMember),
+          autoAddPmAsMember: (() => {
+            const selPm = pmOptions.find((pm) => String(pm.id) === String(createForm.pmUserId));
+            const isCross =
+              Boolean(selPm?.engineer_id) &&
+              selPm?.engineer_resource_type === 'CORE' &&
+              String(selPm?.engineer_home_business || '').trim() !==
+                String(createForm.customerBusiness || '').trim();
+            return !isCross && Boolean(createForm.autoAddPmAsMember);
+          })(),
         }),
       });
       setShowCreate(false);
@@ -1332,14 +1423,14 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
         ? promoteStageNames
         : getStageNamesForCategory(cat, stageTemplates);
     setPromoteStageAllocs(
-      distributeStageBudgets(
+      buildPromoteStageAllocs(
         stageNames,
         promoteSummary.hours,
         promoteSummary.cost,
-        'default'
+        promoteCompletedStageMap
       )
     );
-  }, [promoteTarget, promoteStageEdited, promoteSummary.hours, promoteSummary.cost, stageTemplates, promoteStageNames]);
+  }, [promoteTarget, promoteStageEdited, promoteSummary.hours, promoteSummary.cost, stageTemplates, promoteStageNames, promoteCompletedStageMap]);
 
   const findBestDemandSlotForEngineer = (eng: any, demandsList: any[]) => {
     if (!eng || !Array.isArray(demandsList) || demandsList.length === 0) return '';
@@ -1762,25 +1853,25 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                       </div>
                       <div className="flex flex-wrap items-center justify-end gap-1.5 pt-2 border-t border-amber-100">
                         {canEditProject(p) && p.status !== '暂停' && p.status !== '已终止' && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => openPromoteModal(p)}
-                              className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-medium rounded-lg cursor-pointer"
-                            >
-                              转为正式项目
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setTerminateTarget(p);
-                                setTerminateReason('');
-                              }}
-                              className="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] rounded-lg cursor-pointer"
-                            >
-                              中止
-                            </button>
-                          </>
+                          <button
+                            type="button"
+                            onClick={() => openPromoteModal(p)}
+                            className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-medium rounded-lg cursor-pointer"
+                          >
+                            转为正式项目
+                          </button>
+                        )}
+                        {canEditProject(p) && p.status !== '已终止' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTerminateTarget(p);
+                              setTerminateReason('');
+                            }}
+                            className="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] rounded-lg cursor-pointer"
+                          >
+                            中止
+                          </button>
                         )}
                         <button
                           type="button"
@@ -2393,21 +2484,26 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                         ))}
                       </select>
                       {pmEngId > 0 && (
-                        pmIsLead ? (
+                        pmIsLead && !pmIsCrossCore ? (
                           <div className="px-2.5 py-1.5 rounded-md bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800">
                             该 PM 已设为主责工程师，立项后将自动入组，可直接派工与报工。
+                          </div>
+                        ) : pmIsLead && pmIsCrossCore ? (
+                          <div className="px-2.5 py-1.5 rounded-md bg-amber-50 border border-amber-200 text-[11px] text-amber-800">
+                            告警：该 PM 为跨业务 CORE 核心资源（归属：{selectedPm.engineer_home_business}），与本项目业务线不同，不可直接担任主责工程师；请先更换本业务线或 FLOAT 工程师为主责完成立项后再发起「Core 借用审批单」。
                           </div>
                         ) : (
                           <div className="px-2.5 py-1.5 rounded-md bg-indigo-50/70 border border-indigo-200 text-[11px] text-indigo-900 space-y-1">
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                              <label className={`inline-flex items-center gap-1.5 ${pmIsCrossCore ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
                                 <input
                                   type="checkbox"
-                                  checked={createForm.autoAddPmAsMember}
+                                  disabled={pmIsCrossCore}
+                                  checked={!pmIsCrossCore && createForm.autoAddPmAsMember}
                                   onChange={(e) =>
                                     setCreateForm({ ...createForm, autoAddPmAsMember: e.target.checked })
                                   }
-                                  className="rounded border-indigo-400 text-indigo-600 cursor-pointer"
+                                  className="rounded border-indigo-400 text-indigo-600 cursor-pointer disabled:cursor-not-allowed"
                                 />
                                 <span>
                                   同步将负责 PM（<strong>{selectedPm.display_name}</strong>）加入项目组成员（可直接派工与报工）
@@ -2415,17 +2511,19 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                               </label>
                               <button
                                 type="button"
+                                disabled={pmIsCrossCore}
+                                title={pmIsCrossCore ? '跨业务 CORE 须立项后走借用审批，不可直接设为主责' : undefined}
                                 onClick={() =>
                                   setCreateForm({ ...createForm, leadEngineerId: String(pmEngId) })
                                 }
-                                className="px-2 py-0.5 rounded bg-white hover:bg-indigo-100 text-indigo-700 border border-indigo-300 font-medium cursor-pointer shrink-0"
+                                className="px-2 py-0.5 rounded bg-white hover:bg-indigo-100 disabled:opacity-50 disabled:cursor-not-allowed text-indigo-700 border border-indigo-300 font-medium cursor-pointer shrink-0"
                               >
                                 同步设为主责
                               </button>
                             </div>
                             {pmIsCrossCore && (
                               <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1">
-                                提示：该 PM 为 CORE 核心资源（归属：{selectedPm.engineer_home_business}），与本项目业务线不同；如需立项后走「Core 借用审批单」，请先取消上方勾选后再立项。
+                                提示：该 PM 为 CORE 核心资源（归属：{selectedPm.engineer_home_business}），与本项目业务线不同；已自动取消同步入组，请先完成立项后再走「Core 借用审批单」。
                               </div>
                             )}
                           </div>
@@ -3238,11 +3336,11 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                               ? promoteStageNames
                               : getStageNamesForCategory(cat, stageTemplates);
                           setPromoteStageAllocs(
-                            distributeStageBudgets(
+                            buildPromoteStageAllocs(
                               stageNames,
                               promoteSummary.hours,
                               promoteSummary.cost,
-                              'default'
+                              promoteCompletedStageMap
                             )
                           );
                         }}
@@ -4966,10 +5064,14 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                     </label>
                     <select
                       value={projEditForm.leadEngineerId}
+                      disabled={
+                        ['暂停', '已终止', '归档'].includes(projEditForm.status) ||
+                        ['暂停', '已终止', '归档'].includes(detail.project.status)
+                      }
                       onChange={(e) =>
                         setProjEditForm({ ...projEditForm, leadEngineerId: e.target.value })
                       }
-                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                      className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
                     >
                       <option value="">保持原主责 ({detail.project.lead_engineer_name || '未指定'})</option>
                       {engineers

@@ -351,7 +351,11 @@ export function buildDingtalkReconciliation(
         if (t.status === '待审') {
           daySysPend += h;
         }
-        if (t.is_overtime === 1 || (!isWeeklyRow && weekend)) {
+        if (isWeeklyRow && t.is_overtime === 1) {
+          if (String(t.work_date || '').trim().slice(0, 7) === monthCode) {
+            daySysOt += h;
+          }
+        } else if (t.is_overtime === 1 || (!isWeeklyRow && weekend)) {
           daySysOt += h;
         }
       }
@@ -1207,6 +1211,12 @@ dingtalkRouter.patch(
   requireRoles('admin', 'hr'),
   (req, res) => {
     const engineerId = Number(req.params.engineerId);
+    if (req.user!.role !== 'admin' && req.user!.engineerId && engineerId === Number(req.user!.engineerId)) {
+      res.status(403).json({
+        error: '权限不足：非管理员不可自行核实本人的钉钉考勤异常，请由其他 HR 或系统管理员处理',
+      });
+      return;
+    }
     const { monthCode, verifyStatus, verifyNote } = req.body || {};
     const cleanMonth = String(monthCode || '').trim();
     if (!isValidMonthCode(cleanMonth) || !['待核对', '已核实一致', '异常待跟进'].includes(verifyStatus)) {

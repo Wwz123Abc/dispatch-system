@@ -430,7 +430,12 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
                               <Clock className="w-3 h-3" /> 记报工
                             </button>
                           )}
-                          {canManageMaintenance && (
+                          {canManageMaintenance &&
+                            !(
+                              user.role !== 'admin' &&
+                              Boolean(user.engineerId) &&
+                              Number(m.engineer_id) === Number(user.engineerId)
+                            ) && (
                             <button
                               onClick={() => handleCloseMnt(m)}
                               className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-600 text-white rounded cursor-pointer"
@@ -438,6 +443,11 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
                               <CheckCircle2 className="w-3 h-3" /> 闭环
                             </button>
                           )}
+                          {user.role !== 'admin' &&
+                            Boolean(user.engineerId) &&
+                            Number(m.engineer_id) === Number(user.engineerId) && (
+                              <span className="text-[11px] text-amber-700">本人责任单（待他人/管理员闭环）</span>
+                            )}
                         </>
                       ) : (
                         <span className="text-slate-400">已闭环</span>
@@ -506,14 +516,19 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
                   </td>
                   {canManageQuality && (
                     <td className="px-4 py-3 text-right">
-                      {!q.is_closed && (
-                        <button
-                          onClick={() => handleCloseQual(q)}
-                          className="px-2.5 py-1 bg-emerald-600 text-white rounded cursor-pointer"
-                        >
-                          标记闭环
-                        </button>
-                      )}
+                      {!q.is_closed &&
+                        (user.role !== 'admin' &&
+                        Boolean(user.engineerId) &&
+                        Number(q.engineer_id) === Number(user.engineerId) ? (
+                          <span className="text-[11px] text-amber-700">本人责任单（待他人/管理员处理）</span>
+                        ) : (
+                          <button
+                            onClick={() => handleCloseQual(q)}
+                            className="px-2.5 py-1 bg-emerald-600 text-white rounded cursor-pointer"
+                          >
+                            标记闭环
+                          </button>
+                        ))}
                     </td>
                   )}
                 </tr>

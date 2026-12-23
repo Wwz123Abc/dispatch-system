@@ -310,9 +310,15 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
       });
       setShowBatchModal(false);
       await load();
+      const batchResList = Array.isArray(res?.results) ? res.results : [];
+      const approvedCnt = batchResList.filter((x: any) => x.status === '通过').length;
+      const pendingCnt = batchResList.filter((x: any) => x.status === '待审').length;
       setToast({
         type: 'ok',
-        text: `项目内批量代报成功：共提交并直接通过 ${res.count} 条工时（免审批）`,
+        text:
+          pendingCnt > 0
+            ? `项目内批量代报完成：直接通过 ${approvedCnt} 条，${pendingCnt} 条进入待审（PM 本人超额/加班须由调度岗/管理员审批）`
+            : `项目内批量代报成功：共提交并直接通过 ${res.count} 条工时（免审批）`,
       });
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '批量代报失败' });
@@ -368,9 +374,9 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
         text:
           res.status === '通过'
             ? `报工单 ${res.timesheetCode} 在合理工时内，已免审自动通过！`
-            : form.workCategory !== '项目有效工时'
+            : form.workCategory !== '项目有效工时' || res.isPmSelfTimesheet
             ? `报工单 ${res.timesheetCode} 已提交进入待审（${res.approvalTriggerReason}），等待资源调度岗 / 管理员审批`
-            : `报工单 ${res.timesheetCode} 已提交进入待审（${res.approvalTriggerReason}），等待 PM 审批`,
+            : `报工单 ${res.timesheetCode} 已提交进入待审（${res.approvalTriggerReason}），等待项目 PM 审批`,
       });
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '报工提交失败' });
@@ -1097,11 +1103,13 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
             Boolean(user.engineerId) && Number(t.engineer_id) === Number(user.engineerId);
           if (t.project_id) {
             if (user.role === 'admin') return true;
-            if (user.role === 'dispatcher') return isPmSelf;
+            if (user.role === 'dispatcher') return isPmSelf && !isSelfApplicant;
             if (user.role === 'pm') return Number(t.pm_user_id) === Number(user.id) && !isSelfApplicant;
             return false;
           }
-          return user.role === 'admin' || user.role === 'dispatcher';
+          if (user.role === 'admin') return true;
+          if (user.role === 'dispatcher') return !isSelfApplicant;
+          return false;
         };
         const myPendingCount = canReview
           ? timesheets.filter((t) => t.status === '待审' && canApproveRowFn(t)).length
@@ -1277,7 +1285,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                     </span>
                     {t.status === '待审' && (
                       <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px]">
-                        {t.project_id ? '待项目 PM 审核' : '待调度/管理员审核'}
+                        {!t.project_id || Number(t.is_pm_self_timesheet) === 1 ? '待调度/管理员审核' : '待项目 PM 审核'}
                       </span>
                     )}
                   </div>
@@ -1364,9 +1372,18 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                     {user.role === 'pm' &&
                       t.status === '待审' &&
                       Boolean(user.engineerId) &&
-                      Number(t.engineer_id) === Number(user.engineerId) && (
+                      Number(t.engineer_id) === Number(user.engineerId) &&
+                      (Number(t.is_pm_self_timesheet) === 1 || !t.project_id) && (
                         <span className="px-2 py-1 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[11px]">
                           转调度/管理员审批
+                        </span>
+                      )}
+                    {user.role === 'dispatcher' &&
+                      t.status === '待审' &&
+                      Boolean(user.engineerId) &&
+                      Number(t.engineer_id) === Number(user.engineerId) && (
+                        <span className="px-2 py-1 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[11px]">
+                          转管理员审批
                         </span>
                       )}
                   </div>
@@ -1457,7 +1474,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                     </span>
                     {t.status === '待审' && (
                       <span className="ml-1.5 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px]">
-                        {t.project_id ? '待项目 PM 审核' : '待调度/管理员审核'}
+                        {!t.project_id || Number(t.is_pm_self_timesheet) === 1 ? '待调度/管理员审核' : '待项目 PM 审核'}
                       </span>
                     )}
                     {t.approval_trigger_reason && (
@@ -1525,9 +1542,18 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                     {user.role === 'pm' &&
                       t.status === '待审' &&
                       Boolean(user.engineerId) &&
-                      Number(t.engineer_id) === Number(user.engineerId) && (
+                      Number(t.engineer_id) === Number(user.engineerId) &&
+                      (Number(t.is_pm_self_timesheet) === 1 || !t.project_id) && (
                         <span className="inline-block px-2 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[11px]">
                           转调度/管理员审批
+                        </span>
+                      )}
+                    {user.role === 'dispatcher' &&
+                      t.status === '待审' &&
+                      Boolean(user.engineerId) &&
+                      Number(t.engineer_id) === Number(user.engineerId) && (
+                        <span className="inline-block px-2 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[11px]">
+                          转管理员审批
                         </span>
                       )}
                   </td>

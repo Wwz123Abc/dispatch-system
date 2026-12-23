@@ -826,6 +826,16 @@ timesheetsAndSettlementRouter.post(
         operatorRole: user.role,
       });
 
+      let isPmSelfSubmitted = false;
+      if (effectiveDispatchId) {
+        const dpCheck = db
+          .prepare(`SELECT p.id, p.name, p.pm_user_id FROM dispatches d JOIN projects p ON p.id = d.project_id WHERE d.id = ?`)
+          .get(effectiveDispatchId) as { id: number; name: string; pm_user_id: number | null } | undefined;
+        if (dpCheck) {
+          isPmSelfSubmitted = isProjectPmSelfApplicant(dpCheck.id, targetEngId);
+        }
+      }
+
       if (created.status === '待审') {
         try {
           const engRow = db
@@ -859,7 +869,7 @@ timesheetsAndSettlementRouter.post(
         }
       }
 
-      res.status(201).json(created);
+      res.status(201).json({ ...created, isPmSelfTimesheet: isPmSelfSubmitted });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || '报工提交失败' });
     }
@@ -1032,9 +1042,17 @@ timesheetsAndSettlementRouter.patch(
       return;
     }
     const isPmSelfPatch = isProjectPmSelfApplicant(existing.project_id, Number(existing.engineer_id));
-    if (req.user!.role === 'dispatcher' && existing.project_id && !isPmSelfPatch) {
-      res.status(403).json({ error: '权限不足：普通工程师项目工时仅可由所属项目经理（PM）或系统管理员更正' });
-      return;
+    if (req.user!.role === 'dispatcher') {
+      if (req.user!.engineerId && Number(existing.engineer_id) === Number(req.user!.engineerId)) {
+        res.status(403).json({
+          error: '权限不足：资源调度岗不可自行修改本人的待审/驳回报工，请由系统管理员处理（或撤回后重提）',
+        });
+        return;
+      }
+      if (existing.project_id && !isPmSelfPatch) {
+        res.status(403).json({ error: '权限不足：普通工程师项目工时仅可由所属项目经理（PM）或系统管理员更正' });
+        return;
+      }
     }
     // F03: 项目负责人不可自行修改本人待审/驳回报工，且仅可修改自己负责项目的他人报工
     if (req.user!.role === 'pm') {
@@ -1198,6 +1216,12 @@ timesheetsAndSettlementRouter.post(
     if (user.role !== 'admin' && revSettledM) {
       res.status(400).json({
         error: buildCrossMonthWeeklyLockMsg('审批或退回历史报工', revSettledM, existing.report_cycle_type, existing.week_code, existing.work_date),
+      });
+      return;
+    }
+    if (user.role === 'dispatcher' && user.engineerId && Number(existing.engineer_id) === Number(user.engineerId)) {
+      res.status(403).json({
+        error: '权限不足：资源调度岗不可自批或退回本人的报工单，请由系统管理员审批',
       });
       return;
     }
@@ -1562,10 +1586,10 @@ timesheetsAndSettlementRouter.get('/maintenance-orders', requireAuth, (req, res)
              FROM maintenance_orders m
              JOIN projects p ON p.id = m.project_id
              JOIN engineers e ON e.id = m.engineer_id
-             WHERE p.pm_user_id = ?
+             WHERE p.pm_user_id = ? OR m.engineer_id = ?
              ORDER BY m.id DESC`
           )
-          .all(user.userId)
+          .all(user.userId, user.engineerId || -1)
       : db
           .prepare(
             `SELECT m.*, p.name as project_name, p.project_code, e.name as engineer_name
@@ -1701,6 +1725,12 @@ timesheetsAndSettlementRouter.patch(
     const proj = db
       .prepare(`SELECT pm_user_id, status FROM projects WHERE id = ?`)
       .get(existing.project_id) as { pm_user_id: number | null; status: string } | undefined;
+    if (req.user!.role !== 'admin' && req.user!.engineerId && Number(existing.engineer_id) === Number(req.user!.engineerId)) {
+      res.status(403).json({
+        error: '权限不足：非管理员不可自行修改或闭环责任人为本人的维保工单（含客诉标记），请由其他调度岗或系统管理员处理',
+      });
+      return;
+    }
     if (req.user!.role === 'pm') {
       if (!proj || Number(proj.pm_user_id) !== req.user!.userId) {
         res.status(403).json({ error: '权限不足：项目经理仅可更新本人负责项目的维保工单' });
@@ -1738,7 +1768,8 @@ timesheetsAndSettlementRouter.patch(
     const nextStatus = status ?? existing.status;
     let nextEndDate = endDate ?? existing.end_date;
     if (nextStatus === '闭环' && !String(nextEndDate || '').trim()) {
-      nextEndDate = getLocalDateStr();
+      const today = getLocalDateStr();
+      nextEndDate = existing.start_date && today < String(existing.start_date) ? String(existing.start_date) : today;
     }
     db.prepare(
       `UPDATE maintenance_orders SET status = ?, end_date = ?, has_complaint = ?, customer_feedback = ? WHERE id = ?`
@@ -1784,10 +1815,10 @@ timesheetsAndSettlementRouter.get('/quality-records', requireAuth, (req, res) =>
              FROM quality_records q
              JOIN projects p ON p.id = q.project_id
              JOIN engineers e ON e.id = q.engineer_id
-             WHERE p.pm_user_id = ?
+             WHERE p.pm_user_id = ? OR q.engineer_id = ?
              ORDER BY q.id DESC`
           )
-          .all(user.userId)
+          .all(user.userId, user.engineerId || -1)
       : db
           .prepare(
             `SELECT q.*, p.name as project_name, p.project_code, e.name as engineer_name
@@ -1923,6 +1954,12 @@ timesheetsAndSettlementRouter.patch(
     const proj = db
       .prepare(`SELECT pm_user_id, status FROM projects WHERE id = ?`)
       .get(existing.project_id) as { pm_user_id: number | null; status: string } | undefined;
+    if (req.user!.role !== 'admin' && req.user!.engineerId && Number(existing.engineer_id) === Number(req.user!.engineerId)) {
+      res.status(403).json({
+        error: '权限不足：非管理员不可自行修改扣分或闭环责任人为本人的质量/投诉记录，请由其他 HR 或系统管理员处理',
+      });
+      return;
+    }
     if (req.user!.role === 'pm') {
       if (!proj || Number(proj.pm_user_id) !== req.user!.userId) {
         res.status(403).json({ error: '权限不足：项目经理仅可更新本人负责项目的质量记录' });
@@ -2234,7 +2271,7 @@ timesheetsAndSettlementRouter.post(
           continue;
         }
 
-        if (existing) {
+      if (existing) {
           db.prepare(
             `UPDATE attendance_snapshots
              SET should_attend_hours = ?, actual_attend_hours = ?, leave_hours = ?, available_cost_hours = ?,
@@ -2789,6 +2826,11 @@ export function calculateMonthlySettlements(monthCode: string, operatorName: str
       else if (score >= 50) suggestedGrade = 'C';
       else suggestedGrade = 'D';
 
+      const persistedBillingRate =
+        weightedEffHours > 0
+          ? Number((outputValue / weightedEffHours).toFixed(2))
+          : engBillingRate;
+
       if (existing) {
         if (Number(existing.is_confirmed) === 1) {
           continue;
@@ -2813,7 +2855,7 @@ export function calculateMonthlySettlements(monthCode: string, operatorName: str
           idleHours,
           utilization,
           rate,
-          engBillingRate,
+          persistedBillingRate,
           weightedEffHours,
           outputValue,
           outputValue,
@@ -2853,7 +2895,7 @@ export function calculateMonthlySettlements(monthCode: string, operatorName: str
           idleHours,
           utilization,
           rate,
-          engBillingRate,
+          persistedBillingRate,
           weightedEffHours,
           outputValue,
           outputValue,
@@ -2929,6 +2971,12 @@ timesheetsAndSettlementRouter.patch(
       .get(id) as Record<string, any> | undefined;
     if (!existing) {
       res.status(404).json({ error: '结算单不存在' });
+      return;
+    }
+    if (req.user!.role !== 'admin' && req.user!.engineerId && Number(existing.engineer_id) === Number(req.user!.engineerId)) {
+      res.status(403).json({
+        error: '权限不足：非管理员不可自审或定级本人的月度绩效结算单，请由其他 HR 或系统管理员复核确认',
+      });
       return;
     }
     if (req.user!.role === 'pm') {
@@ -3180,13 +3228,34 @@ timesheetsAndSettlementRouter.get('/dashboard/overview', requireAuth, (req, res)
       ? db
           .prepare(`SELECT COUNT(*) as cnt FROM borrow_requests b JOIN projects p ON p.id = b.to_project_id WHERE b.status = '待批' AND p.pm_user_id = ?`)
           .get(user.userId)
+      : user.role === 'dispatcher'
+      ? db
+          .prepare(`SELECT COUNT(*) as cnt FROM borrow_requests WHERE status = '待批' AND engineer_id != ?`)
+          .get(user.engineerId || -1)
       : db.prepare(`SELECT COUNT(*) as cnt FROM borrow_requests WHERE status = '待批'`).get()
   ) as { cnt: number };
   const pendingTimesheetCount = (
     isPm
       ? db
-          .prepare(`SELECT COUNT(*) as cnt FROM timesheets t JOIN projects p ON p.id = t.project_id WHERE t.status = '待审' AND p.pm_user_id = ?`)
-          .get(user.userId)
+          .prepare(
+            `SELECT COUNT(*) as cnt
+             FROM timesheets t
+             JOIN projects p ON p.id = t.project_id
+             WHERE t.status = '待审' AND p.pm_user_id = ? AND t.engineer_id != ?`
+          )
+          .get(user.userId, user.engineerId || -1)
+      : user.role === 'dispatcher'
+      ? db
+          .prepare(
+            `SELECT COUNT(*) as cnt
+             FROM timesheets t
+             LEFT JOIN projects p ON p.id = t.project_id
+             LEFT JOIN users pmu ON pmu.id = p.pm_user_id
+             WHERE t.status = '待审'
+               AND t.engineer_id != ?
+               AND (t.project_id IS NULL OR (pmu.engineer_id IS NOT NULL AND pmu.engineer_id = t.engineer_id))`
+          )
+          .get(user.engineerId || -1)
       : db.prepare(`SELECT COUNT(*) as cnt FROM timesheets WHERE status = '待审'`).get()
   ) as { cnt: number };
 
@@ -3823,7 +3892,7 @@ timesheetsAndSettlementRouter.get(
       ];
       const pmFilter =
         user.role === 'pm'
-          ? `AND ${buildPmMemberMonthScopeSql('s.engineer_id', 's.month_code')}`
+          ? `AND (${buildPmMemberMonthScopeSql('s.engineer_id', 's.month_code')} OR s.engineer_id = ?)`
           : '';
       const data = (
         user.role === 'pm'
@@ -3834,7 +3903,7 @@ timesheetsAndSettlementRouter.get(
                  JOIN engineers e ON e.id = s.engineer_id
                  WHERE s.month_code = ? ${pmFilter} ORDER BY s.monthly_profit DESC`
               )
-              .all(monthCode, user.userId)
+              .all(monthCode, user.userId, user.engineerId || -1)
           : db
               .prepare(
                 `SELECT s.*, e.engineer_code, e.name, e.resource_type, e.job_role, e.exp_level
@@ -3978,10 +4047,10 @@ timesheetsAndSettlementRouter.get(
                  FROM attendance_snapshots a
                  JOIN engineers e ON e.id = a.engineer_id
                  WHERE a.month_code = ?
-                   AND ${buildPmMemberMonthScopeSql('a.engineer_id', 'a.month_code')}
+                   AND (${buildPmMemberMonthScopeSql('a.engineer_id', 'a.month_code')} OR a.engineer_id = ?)
                  ORDER BY a.engineer_id ASC, a.version_no DESC`
               )
-              .all(monthCode, user.userId)
+              .all(monthCode, user.userId, user.engineerId || -1)
           : db
               .prepare(
                 `SELECT a.*, e.engineer_code, e.name

@@ -537,7 +537,7 @@ function runLocalFallbackEngine(
       } else if (user.role === 'dispatcher' || user.role === 'admin') {
         sections.push(`### 全局待协调与待批汇总`);
         sections.push(
-          `- 待批 Core 借用：**${(d.pendingBorrows || []).length}** 笔 ｜ 超派工待协调：**${(d.overDispatches || []).length}** 笔 ｜ 待审非项目报工：**${(d.pendingNonProjectTimesheets || []).length}** 笔`
+          `- 待批 Core 借用：**${(d.pendingBorrows || []).length}** 笔 ｜ 超派工待协调：**${(d.overDispatches || []).length}** 笔 ｜ 待审非项目报工：**${(d.pendingNonProjectTimesheets || []).length}** 笔 ｜ 待审 PM 本人报工：**${(d.pendingPmSelfTimesheets || []).length}** 笔 ｜ 待批 PM 本人周末加班：**${(d.pendingPmSelfOvertime || []).length}** 笔`
         );
         sections.push('');
       }

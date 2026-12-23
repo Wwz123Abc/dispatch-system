@@ -78,15 +78,22 @@ export const ManualsPage: React.FC<ManualsPageProps> = ({
 
   useEffect(() => {
     if (!initialManualId) return;
-    const isChangelogAlias =
-      initialManualId.toUpperCase() === 'CHANGELOG' || /^更新日志/.test(initialManualId);
-    const matched = manuals.find(
+    const exactMatched = manuals.find(
       (m) =>
         m.id === initialManualId ||
-        m.mdFile.replace(/\.md$/, '') === initialManualId ||
-        (isChangelogAlias && (m.id === 'changelog' || /更新日志|CHANGELOG/i.test(m.mdFile)))
+        m.mdFile.replace(/\.md$/, '') === initialManualId
     );
-    if (matched) setSelectedId(matched.id);
+    if (exactMatched) {
+      setSelectedId(exactMatched.id);
+      return;
+    }
+    let aliasTarget: any = undefined;
+    if (/^(更新日志|CHANGELOG-1)/i.test(initialManualId)) {
+      aliasTarget = manuals.find((m) => m.id === 'changelog-report');
+    } else if (initialManualId.toUpperCase() === 'CHANGELOG') {
+      aliasTarget = manuals.find((m) => m.id === 'changelog');
+    }
+    if (aliasTarget) setSelectedId(aliasTarget.id);
   }, [initialManualId, manuals]);
 
   // 搜索防抖
