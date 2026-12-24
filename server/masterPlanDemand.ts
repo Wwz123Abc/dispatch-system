@@ -126,7 +126,7 @@ export function resolveProjectStageWindows(
   const totalWeight = weights.reduce((s, w) => s + w, 0) || stages.length;
 
   let cursorDayOffset = 0;
-  let prevResolvedEndDate = '';
+  let prevBaseEndDate = '';
   return stages.map((st, idx) => {
     const stageId = Number(st.id);
     const vOv = virtualStageOverrides?.[stageId];
@@ -153,8 +153,8 @@ export function resolveProjectStageWindows(
       isValidIsoDate(rawStStart) && isValidIsoDate(rawStEnd) && rawStEnd >= rawStStart;
     let autoStartDate = addDaysIso(projStart, startOff);
     let autoEndDate = addDaysIso(projStart, endOff);
-    if (!hasExplicitDbWindow && prevResolvedEndDate && autoStartDate <= prevResolvedEndDate) {
-      autoStartDate = addDaysIso(prevResolvedEndDate, 1);
+    if (!hasExplicitDbWindow && prevBaseEndDate && autoStartDate <= prevBaseEndDate) {
+      autoStartDate = addDaysIso(prevBaseEndDate, 1);
       autoEndDate = autoStartDate > projEnd ? autoStartDate : addDaysIso(autoStartDate, Math.max(0, spanDays - 1));
       if (autoEndDate > projEnd && autoStartDate <= projEnd) {
         autoEndDate = projEnd;
@@ -162,6 +162,7 @@ export function resolveProjectStageWindows(
     }
     const baseStartDate = hasExplicitDbWindow ? rawStStart : autoStartDate;
     const baseEndDate = hasExplicitDbWindow ? rawStEnd : autoEndDate;
+    prevBaseEndDate = baseEndDate;
 
     if (
       vOv &&
@@ -177,7 +178,6 @@ export function resolveProjectStageWindows(
           86400000
       );
       const deltaWeeks = Math.round(deltaDays / 7);
-      prevResolvedEndDate = vOv.planEndDate;
       return {
         stageId,
         stageOrder: Number(st.stage_order || idx + 1),
@@ -192,7 +192,6 @@ export function resolveProjectStageWindows(
       };
     }
 
-    prevResolvedEndDate = baseEndDate;
     if (hasExplicitDbWindow) {
       return {
         stageId,
@@ -379,6 +378,8 @@ interface DemandSliceContrib {
   stageName: string;
   startDate: string;
   endDate: string;
+  allocStartDate?: string;
+  allocEndDate?: string;
   isAutoWindow: boolean;
   curve: StageDistributionCurve;
   hasManualOverride: boolean;
@@ -443,6 +444,7 @@ export function buildDemandSupplyPlan(params: DemandSupplyPlanParams) {
       const d = new Date(Date.UTC(sy, sm - 1 + i, 1));
       displayBuckets.push(d.toISOString().slice(0, 7));
     }
+    const displayMonthSet = new Set(displayBuckets);
     const firstMonthStart = `${displayBuckets[0]}-01`;
     const lastMonth = displayBuckets[displayBuckets.length - 1];
     const [ly, lm] = lastMonth.split('-').map(Number);
@@ -451,7 +453,12 @@ export function buildDemandSupplyPlan(params: DemandSupplyPlanParams) {
     const endMon = weekCodeToDateRange(dateToWeekCode(lastMonthEnd)).start;
     for (let guard = 0; guard < 80; guard++) {
       const wc = dateToWeekCode(curMon);
-      coverWeeks.push(wc);
+      const hasOverlap = getIsoWeekMonthWeekdayBreakdown(wc).some(
+        (b) => displayMonthSet.has(b.month) && b.weekdays > 0
+      );
+      if (hasOverlap) {
+        coverWeeks.push(wc);
+      }
       if (curMon >= endMon) break;
       curMon = addDaysIso(curMon, 7);
     }
@@ -648,7 +655,14 @@ export function buildDemandSupplyPlan(params: DemandSupplyPlanParams) {
         boundStage && params.virtualStageOverrides && params.virtualStageOverrides[boundStage.stageId]
       );
       const isFulfilledLocked = String(d.fulfill_status || '') === '已到位';
-      const shouldFollowVirtualStage = isVirtuallyOverridden && !(isFulfilledLocked && hasExplicitDates);
+      const hasIndepDates =
+        hasExplicitDates &&
+        !(
+          boundStage &&
+          String(d.plan_start_date) === boundStage.baseStartDate &&
+          String(d.plan_end_date) === boundStage.baseEndDate
+        );
+      const shouldFollowVirtualStage = isVirtuallyOverridden && !isFulfilledLocked && !hasIndepDates;
       const wStart = shouldFollowVirtualStage
         ? boundStage!.startDate
         : hasExplicitDates
@@ -697,6 +711,8 @@ export function buildDemandSupplyPlan(params: DemandSupplyPlanParams) {
           stageName: boundStage ? boundStage.stageName : String(d.stage_name || '专项需求'),
           startDate: boundStage ? boundStage.startDate : wStart,
           endDate: boundStage ? boundStage.endDate : wEnd,
+          allocStartDate: wStart,
+          allocEndDate: wEnd,
           isAutoWindow: boundStage ? boundStage.isAutoWindow && !hasExplicitDates && !shouldFollowVirtualStage : false,
           curve,
           hasManualOverride: pt.isManualOverride,
@@ -981,19 +997,29 @@ export function buildDemandSupplyPlan(params: DemandSupplyPlanParams) {
     supplyUnits: SupplyPoolUnit[],
     fallbackUtil: number
   ) => {
-    const rawBaseSum = supplyUnits.reduce((s, u) => s + u.baseWeekdayHours, 0);
-    const normalSupply = Math.max(
-      0,
-      Math.round(supplyUnits.reduce((s, u) => s + u.baseWeekdayHours * u.targetUtilization, 0) * 10) / 10
-    );
-    const satCap = Math.max(
-      0,
-      Math.round(supplyUnits.reduce((s, u) => s + u.satBaseHours * u.targetUtilization, 0) * 10) / 10
-    );
-    const sunCap = Math.max(
-      0,
-      Math.round(supplyUnits.reduce((s, u) => s + u.sunBaseHours * u.targetUtilization, 0) * 10) / 10
-    );
+    const roleSums = new Map<string, { base: number; std: number; sat: number; sun: number }>();
+    for (const u of supplyUnits) {
+      const k = u.jobRole || '其他';
+      const cur = roleSums.get(k) || { base: 0, std: 0, sat: 0, sun: 0 };
+      cur.base += u.baseWeekdayHours;
+      cur.std += u.baseWeekdayHours * u.targetUtilization;
+      cur.sat += u.satBaseHours * u.targetUtilization;
+      cur.sun += u.sunBaseHours * u.targetUtilization;
+      roleSums.set(k, cur);
+    }
+    let rawBaseSum = 0;
+    let normalSum = 0;
+    let satSum = 0;
+    let sunSum = 0;
+    for (const rs of roleSums.values()) {
+      rawBaseSum += Math.max(0, rs.base);
+      normalSum += Math.max(0, rs.std);
+      satSum += Math.max(0, rs.sat);
+      sunSum += Math.max(0, rs.sun);
+    }
+    const normalSupply = Math.round(normalSum * 10) / 10;
+    const satCap = Math.round(satSum * 10) / 10;
+    const sunCap = Math.round(sunSum * 10) / 10;
 
     const posUnits = supplyUnits.filter((u) => u.baseWeekdayHours > 0);
     const posBaseSum = posUnits.reduce((s, u) => s + u.baseWeekdayHours, 0);
@@ -1049,7 +1075,8 @@ export function buildDemandSupplyPlan(params: DemandSupplyPlanParams) {
     const sunOtBaseHours = sunOtHeadcount * 8;
 
     const effectiveGap = Math.round((demandHours - effectiveSupply) * 10) / 10;
-    const remainingHardGap = Math.max(0, Math.round((demandHours - effectiveSupply) * 10) / 10);
+    const maxSupply56h = Math.round((normalSupply + satCap + sunCap) * 10) / 10;
+    const remainingHardGap = Math.max(0, Math.round((demandHours - maxSupply56h) * 10) / 10);
 
     return {
       demandHours: Math.round(demandHours * 10) / 10,
@@ -1213,6 +1240,7 @@ export function buildDemandSupplyPlan(params: DemandSupplyPlanParams) {
         normalSupplyHours: 0,
         satCapHours: 0,
         sunCapHours: 0,
+        roleSupply: new Map<string, { normal: number; sat: number; sun: number }>(),
         avgPersonWeekStdWeighted: 0,
         weightSum: 0,
         utilWeightSum: 0,
@@ -1252,17 +1280,19 @@ export function buildDemandSupplyPlan(params: DemandSupplyPlanParams) {
     for (const ws of weekStatsList) {
       const breakdown = getIsoWeekMonthWeekdayBreakdown(ws.weekCode);
       const basePoolNoMonth = buildSupplyPoolForWeek(ws.weekCode, false).filter(matchesFilter);
-      const baseNormal = basePoolNoMonth.reduce((s, u) => s + u.baseWeekdayHours * u.targetUtilization, 0);
-      const baseSatCap = basePoolNoMonth.reduce((s, u) => s + u.satBaseHours * u.targetUtilization, 0);
-      const baseSunCap = basePoolNoMonth.reduce((s, u) => s + u.sunBaseHours * u.targetUtilization, 0);
 
       for (const { month, weekdays } of breakdown) {
         if (!monthBucketSet.has(month)) continue;
         const ratio = weekdays / 5;
         const mAcc = monthAcc.get(month)!;
-        mAcc.normalSupplyHours += baseNormal * ratio;
-        mAcc.satCapHours += baseSatCap * ratio;
-        mAcc.sunCapHours += baseSunCap * ratio;
+        for (const u of basePoolNoMonth) {
+          const rKey = u.jobRole || '其他';
+          const cur = mAcc.roleSupply.get(rKey) || { normal: 0, sat: 0, sun: 0 };
+          cur.normal += u.baseWeekdayHours * u.targetUtilization * ratio;
+          cur.sat += u.satBaseHours * u.targetUtilization * ratio;
+          cur.sun += u.sunBaseHours * u.targetUtilization * ratio;
+          mAcc.roleSupply.set(rKey, cur);
+        }
         mAcc.avgPersonWeekStdWeighted += ws.avgPersonWeekStdHours * ratio;
         mAcc.weightSum += ratio;
       }
@@ -1270,7 +1300,11 @@ export function buildDemandSupplyPlan(params: DemandSupplyPlanParams) {
       // Allocate each contribution by actual stage-weekday overlap within each month (prevents cross-month leakage)
       const filteredContribs = (weekDemandContribs.get(ws.weekCode) || []).filter(matchesFilter);
       for (const c of filteredContribs) {
-        const shares = computeContribMonthWeights(ws.weekCode, c.startDate, c.endDate);
+        const shares = computeContribMonthWeights(
+          ws.weekCode,
+          c.allocStartDate || c.startDate,
+          c.allocEndDate || c.endDate
+        );
         for (const { month, ratio } of shares) {
           if (!monthBucketSet.has(month) || ratio <= 0) continue;
           const mAcc = monthAcc.get(month)!;
@@ -1333,18 +1367,29 @@ export function buildDemandSupplyPlan(params: DemandSupplyPlanParams) {
           adj.change_type === '减员'
             ? -Math.abs(Number(adj.delta_headcount || 0))
             : Number(adj.delta_headcount || 0);
-        mAcc.normalSupplyHours += signedHc * 40 * monthFteWeeks * targetUtilization;
-        mAcc.satCapHours += signedHc * 8 * monthFteWeeks * targetUtilization;
-        mAcc.sunCapHours += signedHc * 8 * monthFteWeeks * targetUtilization;
+        const rKey = role || '其他';
+        const cur = mAcc.roleSupply.get(rKey) || { normal: 0, sat: 0, sun: 0 };
+        cur.normal += signedHc * 40 * monthFteWeeks * targetUtilization;
+        cur.sat += signedHc * 8 * monthFteWeeks * targetUtilization;
+        cur.sun += signedHc * 8 * monthFteWeeks * targetUtilization;
+        mAcc.roleSupply.set(rKey, cur);
       }
     }
 
     finalBuckets = displayBuckets.map((m) => {
       const a = monthAcc.get(m)!;
       const dH = Math.round(a.demandHours * 10) / 10;
-      const nSup = Math.max(0, Math.round(a.normalSupplyHours * 10) / 10);
-      const satCap = Math.max(0, Math.round(a.satCapHours * 10) / 10);
-      const sunCap = Math.max(0, Math.round(a.sunCapHours * 10) / 10);
+      let rawNSup = 0;
+      let rawSatCap = 0;
+      let rawSunCap = 0;
+      for (const rs of (a.roleSupply as Map<string, { normal: number; sat: number; sun: number }>).values()) {
+        rawNSup += Math.max(0, rs.normal);
+        rawSatCap += Math.max(0, rs.sat);
+        rawSunCap += Math.max(0, rs.sun);
+      }
+      const nSup = Math.round(rawNSup * 10) / 10;
+      const satCap = Math.round(rawSatCap * 10) / 10;
+      const sunCap = Math.round(rawSunCap * 10) / 10;
       const nGap = Math.round((dH - nSup) * 10) / 10;
       const nGapRate = nSup > 0 ? Math.round((nGap / nSup) * 1000) / 1000 : dH > 0 ? 1 : 0;
       const tensionStatus: '紧张' | '正常' | '闲置' =
@@ -1373,9 +1418,10 @@ export function buildDemandSupplyPlan(params: DemandSupplyPlanParams) {
       const avgWeekStd = a.weightSum > 0 ? a.avgPersonWeekStdWeighted / a.weightSum : 32;
       const avgUtil = Math.min(1.0, Math.max(0.4, avgWeekStd / 40));
       const dayStdPerPerson = Math.max(1, 8 * avgUtil);
-      const satOtHeadcount = satOtStdHours > 0 ? Math.ceil(satOtStdHours / (dayStdPerPerson * Math.max(1, monthWeekdays / 5))) : 0;
-      const sunOtHeadcount = sunOtStdHours > 0 ? Math.ceil(sunOtStdHours / (dayStdPerPerson * Math.max(1, monthWeekdays / 5))) : 0;
+      const satOtHeadcount = satOtStdHours > 0 ? Math.ceil(satOtStdHours / dayStdPerPerson) : 0;
+      const sunOtHeadcount = sunOtStdHours > 0 ? Math.ceil(sunOtStdHours / dayStdPerPerson) : 0;
       const personMonthStd = Math.max(1, (avgWeekStd * monthWeekdays) / 5);
+      const maxSupply56h = Math.round((nSup + satCap + sunCap) * 10) / 10;
 
       return {
         weekCode: m,
@@ -1396,7 +1442,7 @@ export function buildDemandSupplyPlan(params: DemandSupplyPlanParams) {
         sunOtStdHours,
         sunOtHeadcount,
         sunOtBaseHours: sunOtHeadcount * 8,
-        remainingHardGapHours: Math.max(0, Math.round((dH - eSup) * 10) / 10),
+        remainingHardGapHours: Math.max(0, Math.round((dH - maxSupply56h) * 10) / 10),
         avgPersonWeekStdHours: Math.round(avgWeekStd * 100) / 100,
         seriesDemand: {
           机械系列: Math.round(a.seriesDemand.机械系列 * 10) / 10,

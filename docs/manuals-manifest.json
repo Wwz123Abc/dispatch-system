@@ -1,6 +1,6 @@
 {
   "version": "v2.6.3",
-  "syncedAt": "2026-12-23 17:37:03",
+  "syncedAt": "2026-12-24 13:13:38",
   "count": 14,
   "items": [
     {
@@ -79,10 +79,10 @@
       "id": "master-plan",
       "mdFile": "10-人力资源主计划与派工指引使用说明.md",
       "docxFile": "10-人力资源主计划与派工指引使用说明.docx",
-      "mdSha256": "83093ea068ae1f684181ebcc55a5d8b49a9e6f80fcca9a29f8017227b7070e72",
-      "mdBytes": 13515,
-      "docxBytes": 45573,
-      "updatedAt": "2026-12-21 15:52"
+      "mdSha256": "7628e98d8868d64f83da3eae776fa2e91c4ba8afe1afe565acfbfd910580d32c",
+      "mdBytes": 13815,
+      "docxBytes": 45811,
+      "updatedAt": "2026-12-24 09:47"
     },
     {
       "id": "hr-import",
@@ -106,28 +106,28 @@
       "id": "tech",
       "mdFile": "11-项目技术说明手册.md",
       "docxFile": "11-项目技术说明手册.docx",
-      "mdSha256": "53c40e727a5ccf666c02328867972c34d13fcfd16ce6b706393a15fb677c8089",
+      "mdSha256": "3b2c6dca29e030b121e6b9fa5ab9e36065895f845d0b1d906cd8e594befff007",
       "mdBytes": 31535,
       "docxBytes": 59854,
-      "updatedAt": "2026-12-23 17:25"
+      "updatedAt": "2026-12-24 09:47"
     },
     {
       "id": "changelog",
       "mdFile": "CHANGELOG.md",
       "docxFile": "CHANGELOG.docx",
-      "mdSha256": "ba8e874a6ce933681affcec9e5562228f2c6202993040e1887df53ee5995ef86",
-      "mdBytes": 28601,
-      "docxBytes": 54301,
-      "updatedAt": "2026-12-23 17:25"
+      "mdSha256": "e2b8731f4d036f883d45b09cc7593e93a51045c36c23b13498500749e80d5981",
+      "mdBytes": 30286,
+      "docxBytes": 55423,
+      "updatedAt": "2026-12-24 09:47"
     },
     {
       "id": "changelog-report",
-      "mdFile": "更新日志-2026-12-23.md",
-      "docxFile": "更新日志-2026-12-23.docx",
-      "mdSha256": "774834fecdea1504b89bd4804856e73c52787000b0c7af2abd7b19ab7d535686",
-      "mdBytes": 12154,
-      "docxBytes": 43507,
-      "updatedAt": "2026-12-23 17:36"
+      "mdFile": "更新日志-2026-12-24.md",
+      "docxFile": "更新日志-2026-12-24.docx",
+      "mdSha256": "577d1b69f22c2e75001c2467170d4f14c3131a84ba21d296b274dcfcb4130310",
+      "mdBytes": 12939,
+      "docxBytes": 43936,
+      "updatedAt": "2026-12-24 09:47"
     }
   ]
 }

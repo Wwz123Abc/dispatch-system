@@ -114,7 +114,8 @@ export const MasterPlanGanttSim: React.FC<MasterPlanGanttSimProps> = ({
     const clampedStart = Math.max(timeline.startMs, sMs);
     const clampedEnd = Math.min(timeline.endMs, eMs);
     const leftPct = ((clampedStart - timeline.startMs) / totalMs) * 100;
-    const widthPct = Math.max(3.2, ((clampedEnd - clampedStart) / totalMs) * 100);
+    const rawWidthPct = Math.max(3.2, ((clampedEnd - clampedStart) / totalMs) * 100);
+    const widthPct = Math.max(0, Math.min(rawWidthPct, 100 - leftPct));
     return {
       leftPct,
       widthPct,
@@ -179,6 +180,9 @@ export const MasterPlanGanttSim: React.FC<MasterPlanGanttSimProps> = ({
     };
   }, [activePopoverStageId]);
 
+  const onShiftStageRef = React.useRef(onShiftStage);
+  onShiftStageRef.current = onShiftStage;
+
   useEffect(() => {
     if (!dragState) return;
     const handleMove = (ev: PointerEvent) => {
@@ -212,7 +216,7 @@ export const MasterPlanGanttSim: React.FC<MasterPlanGanttSimProps> = ({
       }
       if (cur.deltaWeeks !== 0) {
         setActivePopoverStageId(null);
-        onShiftStage(cur.projectId, cur.stage, cur.deltaWeeks * 7);
+        onShiftStageRef.current(cur.projectId, cur.stage, cur.deltaWeeks * 7);
       }
     };
 
@@ -224,7 +228,7 @@ export const MasterPlanGanttSim: React.FC<MasterPlanGanttSimProps> = ({
       window.removeEventListener('pointerup', handleUp);
       window.removeEventListener('pointercancel', handleUp);
     };
-  }, [Boolean(dragState), timeline.weekCount, onShiftStage]);
+  }, [Boolean(dragState), timeline.weekCount]);
 
   const filteredProjects = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -291,10 +295,10 @@ export const MasterPlanGanttSim: React.FC<MasterPlanGanttSimProps> = ({
 
       {/* 双向滚动时间轴主体（确保向下滚动时周次表头始终跟随固定） */}
       <div className="overflow-auto max-h-[68vh] relative rounded-b-xl">
-        <div style={{ minWidth: `${224 + Math.max(8, buckets.length) * 78}px` }}>
+        <div style={{ minWidth: `${240 + Math.max(8, buckets.length) * 78}px` }}>
           {/* 周次表头 */}
-          <div className="flex border-b border-slate-200 bg-slate-50 sticky top-0 z-30 shadow-[0_2px_4px_-1px_rgba(15,23,42,0.08)]">
-            <div className="w-56 shrink-0 px-3.5 py-2.5 border-r border-slate-200 font-semibold text-slate-700 bg-slate-50 sticky left-0 z-40 flex items-center justify-between">
+          <div className="flex border-b border-slate-200 bg-slate-50 sticky top-0 z-40 shadow-[0_2px_4px_-1px_rgba(15,23,42,0.08)]">
+            <div className="w-60 shrink-0 px-3.5 py-2.5 border-r border-slate-200 font-semibold text-slate-700 bg-slate-50 sticky left-0 z-50 flex items-center justify-between">
               <span>在研项目 / D3 上限</span>
               <span className="text-[10px] font-normal text-slate-400">{filteredProjects.length} 项</span>
             </div>
@@ -363,7 +367,7 @@ export const MasterPlanGanttSim: React.FC<MasterPlanGanttSimProps> = ({
                 const isCollapsed = Boolean(collapsedIds[gp.projectId]);
                 const d3Pct = dateLinePct(gp.planD3Date);
                 const changedCount = (gp.stages || []).filter((s: any) => s.isChanged).length;
-                const isBottomRow = projIdx >= filteredProjects.length - 2;
+                const isBottomRow = filteredProjects.length > 2 && projIdx >= filteredProjects.length - 2;
                 const rowHasActive = (gp.stages || []).some(
                   (s: any) =>
                     activePopoverStageId === Number(s.stageId) ||
@@ -373,11 +377,11 @@ export const MasterPlanGanttSim: React.FC<MasterPlanGanttSimProps> = ({
                 return (
                   <div
                     key={gp.projectId}
-                    className={`group bg-white relative ${rowHasActive ? 'z-30' : ''}`}
+                    className={`group bg-white relative ${rowHasActive ? 'z-20' : ''}`}
                   >
                     {/* 项目摘要与串联阶段条 */}
                     <div className="flex items-stretch">
-                      <div className="w-56 shrink-0 px-3.5 py-2 border-r border-slate-200 bg-slate-50/95 sticky left-0 z-20 flex flex-col justify-between gap-1">
+                      <div className="w-60 shrink-0 px-3.5 py-2 border-r border-slate-200 bg-slate-50 sticky left-0 z-40 flex flex-col justify-between gap-1.5">
                         <div className="flex items-start gap-1.5">
                           <button
                             type="button"
@@ -549,10 +553,14 @@ export const MasterPlanGanttSim: React.FC<MasterPlanGanttSimProps> = ({
                         {/* D3 交付红线 */}
                         {d3Pct !== null && (
                           <div
-                            className="absolute top-0 bottom-0 z-10 border-r-2 border-dashed border-rose-500 pointer-events-none"
+                            className="absolute top-0 bottom-0 z-[1] border-r-2 border-dashed border-rose-500/80 pointer-events-none"
                             style={{ left: `${d3Pct}%` }}
                           >
-                            <span className="absolute top-0.5 -translate-x-1/2 px-1 py-0.5 rounded bg-rose-600 text-white text-[9px] font-mono font-bold shadow-sm">
+                            <span
+                              className={`absolute top-0.5 px-1 py-0.5 rounded bg-rose-600 text-white text-[9px] font-mono font-bold shadow-sm ${
+                                d3Pct > 92 ? '-translate-x-full' : d3Pct < 6 ? 'translate-x-0' : '-translate-x-1/2'
+                              }`}
+                            >
                               D3
                             </span>
                           </div>
@@ -573,7 +581,7 @@ export const MasterPlanGanttSim: React.FC<MasterPlanGanttSimProps> = ({
                             const lanes = assignSerialLanes(inWindow);
 
                             return (
-                              <div className="relative space-y-1.5 py-1 flex flex-col justify-center min-h-[56px]">
+                              <div className="relative space-y-1.5 py-1 flex flex-col justify-center min-h-[56px] z-10">
                                 {lanes.map((lane, laneIdx) => {
                                   const laneHasPopover = lane.some(
                                     (x: any) => activePopoverStageId === Number(x.st.stageId)
@@ -585,7 +593,7 @@ export const MasterPlanGanttSim: React.FC<MasterPlanGanttSimProps> = ({
                                     <div
                                       key={laneIdx}
                                       className={`relative h-8 flex items-center ${
-                                        laneHasPopover || laneHasDrag ? 'z-30' : ''
+                                        laneHasPopover || laneHasDrag ? 'z-20' : ''
                                       }`}
                                     >
                                       {lane.map(({ st, simSpan }) => {
@@ -645,7 +653,7 @@ export const MasterPlanGanttSim: React.FC<MasterPlanGanttSimProps> = ({
                                               }}
                                               onClick={(e) => e.stopPropagation()}
                                               style={{
-                                                left: `${Math.max(0, Math.min(96, simSpan.leftPct + dragTranslatePct))}%`,
+                                                left: `${Math.max(0, Math.min(100 - simSpan.widthPct, simSpan.leftPct + dragTranslatePct))}%`,
                                                 width: `${simSpan.widthPct}%`,
                                                 touchAction: st.isLocked ? 'auto' : 'none',
                                               }}
@@ -657,14 +665,14 @@ export const MasterPlanGanttSim: React.FC<MasterPlanGanttSimProps> = ({
                                               } ${
                                                 isDraggingThis
                                                   ? exceedsD3
-                                                    ? 'z-40 bg-rose-600 text-white shadow-lg ring-2 ring-rose-300 cursor-grabbing'
-                                                    : 'z-40 bg-indigo-700 text-white shadow-lg ring-2 ring-indigo-300 cursor-grabbing'
+                                                    ? 'z-[25] bg-rose-600 text-white shadow-lg ring-2 ring-rose-300 cursor-grabbing'
+                                                    : 'z-[25] bg-indigo-700 text-white shadow-lg ring-2 ring-indigo-300 cursor-grabbing'
                                                   : isPopoverOpen
                                                   ? st.isChanged
-                                                    ? 'z-40 bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-sm ring-1 ring-indigo-400 cursor-grab hover:shadow-md'
-                                                    : 'z-40 bg-white border border-indigo-500 text-slate-900 shadow-sm cursor-grab'
+                                                    ? 'z-[25] bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-sm ring-1 ring-indigo-400 cursor-grab hover:shadow-md'
+                                                    : 'z-[25] bg-white border border-indigo-500 text-slate-900 shadow-sm cursor-grab'
                                                   : st.isLocked
-                                                  ? 'bg-slate-200/85 border border-slate-300 text-slate-500 cursor-not-allowed'
+                                                  ? 'z-10 bg-slate-200 border border-slate-300 text-slate-500 cursor-not-allowed'
                                                   : st.isChanged
                                                   ? 'z-20 bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-sm ring-1 ring-indigo-400 cursor-grab hover:shadow-md'
                                                   : `z-10 border shadow-xs cursor-grab hover:shadow-sm ${accentCls}`
@@ -677,23 +685,31 @@ export const MasterPlanGanttSim: React.FC<MasterPlanGanttSimProps> = ({
                                                   <GripHorizontal className="w-3 h-3 shrink-0 opacity-75" />
                                                 )}
                                                 <span className="font-medium truncate">
-                                                  {st.stageOrder}.{st.stageName}
+                                                  {simSpan.widthPct < 7 ? `${st.stageOrder}` : `${st.stageOrder}.${st.stageName}`}
                                                 </span>
                                               </div>
-                                              <span
-                                                className={`text-[10px] font-mono shrink-0 ${
-                                                  st.isChanged || isDraggingThis ? 'text-indigo-100' : 'text-slate-500'
-                                                }`}
-                                              >
-                                                {st.plannedHours > 0 ? `${st.plannedHours}h` : ''}
-                                              </span>
+                                              {simSpan.widthPct >= 10 && (
+                                                <span
+                                                  className={`text-[10px] font-mono shrink-0 ${
+                                                    st.isChanged || isDraggingThis ? 'text-indigo-100' : 'text-slate-500'
+                                                  }`}
+                                                >
+                                                  {st.plannedHours > 0 ? `${st.plannedHours}h` : ''}
+                                                </span>
+                                              )}
 
                                               {/* 拖拽实时预览气泡 */}
                                               {isDraggingThis && dragState.hasMoved && (
                                                 <div
                                                   className={`absolute ${
                                                     projIdx === 0 && laneIdx === 0 ? 'top-8' : '-top-7'
-                                                  } left-1/2 -translate-x-1/2 whitespace-nowrap px-2 py-0.5 rounded text-[10px] font-medium shadow-md z-50 ${
+                                                  } ${
+                                                    simSpan.leftPct < 14
+                                                      ? 'left-0'
+                                                      : simSpan.leftPct > 78
+                                                      ? 'right-0'
+                                                      : 'left-1/2 -translate-x-1/2'
+                                                  } whitespace-nowrap px-2 py-0.5 rounded text-[10px] font-medium shadow-md z-50 ${
                                                     exceedsD3
                                                       ? 'bg-rose-700 text-white'
                                                       : 'bg-slate-900 text-white'
@@ -711,7 +727,7 @@ export const MasterPlanGanttSim: React.FC<MasterPlanGanttSimProps> = ({
                                               {isPopoverOpen && !isDraggingThis && !st.isLocked && (
                                                 <div
                                                   className={`absolute ${isBottomRow ? 'bottom-8' : 'top-8'} ${
-                                                    simSpan.leftPct > 55 ? 'right-0' : 'left-0'
+                                                    simSpan.leftPct > 40 ? 'right-0' : 'left-0'
                                                   } z-50 bg-white border border-slate-200 rounded-lg shadow-xl p-2 flex items-center gap-1 whitespace-nowrap text-slate-800`}
                                                   onPointerDown={(e) => e.stopPropagation()}
                                                   onClick={(e) => e.stopPropagation()}
@@ -766,6 +782,8 @@ export const MasterPlanGanttSim: React.FC<MasterPlanGanttSimProps> = ({
                                         className={`px-2 py-0.5 rounded border text-[10px] flex items-center gap-1.5 ${
                                           st.isLocked
                                             ? 'bg-slate-100 border-slate-200 text-slate-400'
+                                            : st.isChanged
+                                            ? 'bg-indigo-50 border-indigo-300 text-indigo-800 font-medium'
                                             : 'bg-slate-50 border-slate-300 text-slate-600'
                                         }`}
                                       >
@@ -785,6 +803,17 @@ export const MasterPlanGanttSim: React.FC<MasterPlanGanttSimProps> = ({
                                                 {d > 0 ? '+1周' : '-1周'}
                                               </button>
                                             ))}
+                                            {st.isChanged && (
+                                              <button
+                                                type="button"
+                                                disabled={simBusy}
+                                                onClick={() => onResetStage(st.stageId)}
+                                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-rose-50 border border-rose-200 hover:bg-rose-600 hover:text-white text-rose-700 text-[10px] cursor-pointer"
+                                                title="还原此阶段"
+                                              >
+                                                <RotateCcw className="w-2.5 h-2.5" /> 还原
+                                              </button>
+                                            )}
                                           </div>
                                         )}
                                       </div>

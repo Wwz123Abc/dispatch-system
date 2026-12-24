@@ -4323,7 +4323,7 @@ timesheetsAndSettlementRouter.get(
         return;
       }
       const granularity = req.query.granularity === 'month' ? 'month' : 'week';
-      const horizon = req.query.horizon ? Number(req.query.horizon) : 8;
+      const horizon = req.query.horizon ? Number(req.query.horizon) : undefined;
       const groupBy = req.query.groupBy === 'role' ? 'role' : 'series';
       const rawLifecycle = String(req.query.lifecycle || 'all');
       const lifecycle = rawLifecycle === 'formal' || rawLifecycle === 'presales' ? rawLifecycle : 'all';

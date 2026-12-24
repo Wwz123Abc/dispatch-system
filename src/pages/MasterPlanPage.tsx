@@ -47,7 +47,7 @@ const TrendLineChart: React.FC<{
 }> = ({ title, subtitle, points }) => {
   const width = 880;
   const height = 250;
-  const padL = 52;
+  const padL = 64;
   const padR = 24;
   const padT = 22;
   const padB = 38;
@@ -186,13 +186,14 @@ const DemandSupplyDualAxisChart: React.FC<{
 }> = ({ buckets, selectedWeek, onSelectBucket }) => {
   const width = 940;
   const height = 296;
-  const padL = 56;
-  const padR = 96;
+  const padL = 64;
+  const padR = 116;
   const padT = 26;
   const padB = 46;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
 
+  const isMonthly = buckets.some((b) => /^\d{4}-\d{2}$/.test(String(b.weekCode || '')));
   const maxH = Math.max(
     40,
     ...buckets.flatMap((b) => [b.demandHours || 0, b.effectiveSupplyHours || 0, b.normalSupplyHours || 0])
@@ -201,11 +202,12 @@ const DemandSupplyDualAxisChart: React.FC<{
   const refBucket =
     buckets.find((b) => Number(b.demandHours) > 0 && Number(b.demandHeadcount) > 0) ||
     buckets.find((b) => Number(b.effectiveSupplyHours) > 0 && Number(b.supplyHeadcount) > 0);
+  const fallbackUnitStd = (Number(buckets[0]?.avgPersonWeekStdHours) || 32) * (isMonthly ? 4.2 : 1);
   const refUnitStd = refBucket
     ? Number(refBucket.demandHours) > 0 && Number(refBucket.demandHeadcount) > 0
       ? Number(refBucket.demandHours) / Number(refBucket.demandHeadcount)
       : Number(refBucket.effectiveSupplyHours) / Number(refBucket.supplyHeadcount)
-    : Number(buckets[0]?.avgPersonWeekStdHours) || 32;
+    : fallbackUnitStd;
   const yMaxHead = yMaxH / Math.max(1, refUnitStd);
 
   const slotW = buckets.length > 0 ? plotW / buckets.length : plotW;
@@ -235,7 +237,7 @@ const DemandSupplyDualAxisChart: React.FC<{
             需求 vs 供给双轴趋势与缺口看板（点击任意柱子可下钻阶段清单）
           </h3>
           <p className="text-xs text-slate-500">
-            左轴：标准工时（h） · 右轴：折算人头（人） · 缺口率 &gt; +15% 判紧张（启用周六/周日加班），&lt; -20% 判闲置
+            左轴：标准工时（h） · 右内轴：折算人头（人） · 右外轴（红）：基准缺口率（-50%~+100%，&gt; +15% 紧张、&lt; -20% 闲置）
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-700">
@@ -254,7 +256,12 @@ const DemandSupplyDualAxisChart: React.FC<{
         </div>
       </div>
 
-      <div className="w-full overflow-x-auto">
+      {buckets.length === 0 ? (
+        <div className="py-12 text-center text-xs text-slate-400">
+          当前筛选条件下暂无规划周期数据
+        </div>
+      ) : (
+        <div className="w-full overflow-x-auto">
         <svg viewBox={`0 0 ${width} ${height}`} className="w-full min-w-[680px] h-72">
           {ticks.map((t) => {
             const y = padT + plotH * (1 - t);
@@ -287,9 +294,7 @@ const DemandSupplyDualAxisChart: React.FC<{
             strokeDasharray="4 3"
             strokeOpacity="0.45"
           />
-          <text x={width - padR - 4} y={yAtRate(0.15) - 3} textAnchor="end" className="fill-rose-600 text-[9px]">
-            +15% 紧张线
-          </text>
+
 
           {/* -20% 闲置参考线 */}
           <line
@@ -301,9 +306,7 @@ const DemandSupplyDualAxisChart: React.FC<{
             strokeDasharray="4 3"
             strokeOpacity="0.45"
           />
-          <text x={width - padR - 4} y={yAtRate(-0.2) + 10} textAnchor="end" className="fill-emerald-700 text-[9px]">
-            -20% 闲置线
-          </text>
+
 
           {buckets.map((b, i) => {
             const cx = padL + slotW * (i + 0.5);
@@ -378,7 +381,9 @@ const DemandSupplyDualAxisChart: React.FC<{
                     textAnchor="middle"
                     className={`text-[10px] font-mono ${isSelected ? 'fill-indigo-700 font-bold' : 'fill-slate-600'}`}
                   >
-                    {String(b.weekCode).replace(/^\d{4}-/, '')}
+                    {/^\d{4}-\d{2}$/.test(String(b.weekCode || ''))
+                      ? `${String(b.weekCode).slice(2, 4)}/${String(b.weekCode).slice(5)}`
+                      : String(b.weekCode).replace(/^\d{4}-/, '')}
                   </text>
                 )}
                 {(buckets.length <= 12 || isTight || isSelected) && (
@@ -428,8 +433,21 @@ const DemandSupplyDualAxisChart: React.FC<{
               </circle>
             );
           })}
+          <g className="pointer-events-none">
+            <rect x={padL + 4} y={yAtRate(0.15) - 13} width={66} height={13} rx={3} fill="white" fillOpacity={0.88} />
+            <text x={padL + 7} y={yAtRate(0.15) - 3} textAnchor="start" className="fill-rose-600 text-[9px] font-medium">
+              +15% 紧张线
+            </text>
+          </g>
+          <g className="pointer-events-none">
+            <rect x={padL + 4} y={yAtRate(-0.2) + 2} width={66} height={13} rx={3} fill="white" fillOpacity={0.88} />
+            <text x={padL + 7} y={yAtRate(-0.2) + 12} textAnchor="start" className="fill-emerald-700 text-[9px] font-medium">
+              -20% 闲置线
+            </text>
+          </g>
         </svg>
-      </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -487,6 +505,9 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
   const [applyDecisions, setApplyDecisions] = useState<any[]>([]);
   const [applyStatusDecisions, setApplyStatusDecisions] = useState<any[]>([]);
   const [applySubmitting, setApplySubmitting] = useState(false);
+  const [scenarioSaving, setScenarioSaving] = useState(false);
+  const [supplySaving, setSupplySaving] = useState(false);
+  const [stageSchedSaving, setStageSchedSaving] = useState(false);
   const [hoveredSimWeek, setHoveredSimWeek] = useState<string | null>(null);
   const [adjustmentsList, setAdjustmentsList] = useState<any[]>([]);
   const [adjProjectOptions, setAdjProjectOptions] = useState<any[]>([]);
@@ -539,6 +560,11 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
     user.role === 'admin' || user.role === 'dispatcher' || (user.role === 'pm' && Number(projPmUserId || 0) === Number(user.id));
 
   const pendingSimRef = useRef(false);
+  const skipNextSimEffectRef = useRef(false);
+  const loadSeqRef = useRef(0);
+  const adjSeqRef = useRef(0);
+  const trendSeqRef = useRef(0);
+  const simSeqRef = useRef(0);
 
   const buildSimParams = (overrides?: Partial<{
     granularity: 'week' | 'month';
@@ -583,6 +609,7 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
     nextStatusChanges?: { projectId: number; targetStatus: '进行中' | '暂停' | '已终止' }[],
     paramOverrides?: Parameters<typeof buildSimParams>[0]
   ): Promise<boolean> => {
+    const seq = ++simSeqRef.current;
     setSimBusy(true);
     setSimError('');
     const normalizedPayloadItems = toSimInputItems(nextItems);
@@ -596,6 +623,7 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
           projectStatusChanges: effectiveStatusChanges,
         }),
       });
+      if (seq !== simSeqRef.current) return false;
       setSimData(res);
       const resultItems = toSimInputItems(res.items || normalizedPayloadItems);
       setSimItems(resultItems);
@@ -737,6 +765,7 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
   };
 
   const loadScenariosAndAdjustments = async () => {
+    const seq = ++adjSeqRef.current;
     try {
       const [scRes, adjRes] = await Promise.all([
         apiFetch('/api/master-plan/scenarios'),
@@ -748,17 +777,20 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
           }).toString()}`
         ),
       ]);
+      if (seq !== adjSeqRef.current) return;
       setScenarios(scRes.scenarios || []);
       setAdjustmentsList(adjRes.adjustments || []);
       if (Array.isArray(adjRes.projectOptions)) {
         setAdjProjectOptions(adjRes.projectOptions);
       }
     } catch (err: any) {
+      if (seq !== adjSeqRef.current) return;
       setPageError(err?.message || '加载候选方案或调整历史失败，请刷新重试');
     }
   };
 
   const load = async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setPageError('');
     try {
@@ -785,16 +817,20 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
         apiFetch(`/api/master-plan?${params.toString()}`),
         apiFetch(`/api/master-plan/demand-by-week?${dParams.toString()}`),
       ]);
+      if (seq !== loadSeqRef.current) return;
       setData(res);
       setDemandData(dRes);
       if (drillBucket && Array.isArray(dRes?.buckets)) {
         const updated = dRes.buckets.find((b: any) => b.weekCode === drillBucket.weekCode);
-        if (updated) setDrillBucket(updated);
+        setDrillBucket(updated || null);
       }
     } catch (err: any) {
+      if (seq !== loadSeqRef.current) return;
       setPageError(err?.message || '加载人力资源主计划数据失败');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -812,6 +848,7 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
   };
 
   const loadTrend = async () => {
+    const seq = ++trendSeqRef.current;
     setTrendLoading(true);
     try {
       const params = new URLSearchParams({
@@ -822,22 +859,27 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
       if (jobRole) params.set('jobRole', jobRole);
       if (lifecycle !== 'all') params.set('lifecycle', lifecycle);
       const res = await apiFetch(`/api/master-plan/trend?${params.toString()}`);
+      if (seq !== trendSeqRef.current) return;
       setTrendData(res);
     } catch (err: any) {
+      if (seq !== trendSeqRef.current) return;
       setPageError(err?.message || '加载全年需求与实际趋势失败');
     } finally {
-      setTrendLoading(false);
+      if (seq === trendSeqRef.current) {
+        setTrendLoading(false);
+      }
     }
   };
 
+  const isValidStartWeek = Boolean(formatWeekCodeRange(startWeek));
+
   useEffect(() => {
-    if (!/^\d{4}-W\d{2}$/i.test(startWeek.trim())) return;
+    if (!isValidStartWeek) return;
     load();
-  }, [granularity, startWeek, horizon, jobRole, lifecycle, seriesFilter, keyRoleFilter, projectIdFilter]);
+  }, [granularity, startWeek, horizon, jobRole, lifecycle, seriesFilter, keyRoleFilter, projectIdFilter, isValidStartWeek]);
 
   useEffect(() => {
     loadSupplyAndEngineers();
-    loadScenariosAndAdjustments();
   }, []);
 
   useEffect(() => {
@@ -845,30 +887,87 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
   }, [adjProjectFilter, adjSourceFilter, adjDecisionFilter]);
 
   useEffect(() => {
-    if (tab !== 'simulate' || !/^\d{4}-W\d{2}$/i.test(startWeek.trim())) return;
+    if (tab !== 'simulate' || !isValidStartWeek) return;
+    if (skipNextSimEffectRef.current) {
+      skipNextSimEffectRef.current = false;
+      return;
+    }
     if (simBusy) {
       pendingSimRef.current = true;
       return;
     }
     pendingSimRef.current = false;
     void runSimulation(simItems);
-  }, [tab, startWeek, horizon, lifecycle, seriesFilter, keyRoleFilter, projectIdFilter]);
+  }, [tab, startWeek, horizon, lifecycle, seriesFilter, keyRoleFilter, projectIdFilter, isValidStartWeek]);
 
   useEffect(() => {
-    if (!simBusy && pendingSimRef.current && tab === 'simulate' && /^\d{4}-W\d{2}$/i.test(startWeek.trim())) {
+    if (!simBusy && pendingSimRef.current && tab === 'simulate' && isValidStartWeek) {
       pendingSimRef.current = false;
       void runSimulation(simItems);
     }
   }, [simBusy]);
 
   useEffect(() => {
+    if (tab !== 'trend') return;
     loadTrend();
-  }, [trendYear, trendPeriod, seniorFilter, jobRole, lifecycle]);
+  }, [tab, trendYear, trendPeriod, seniorFilter, jobRole, lifecycle]);
+
+  useEffect(() => {
+    if (!showSaveScenario && !showApplyModal && !drillBucket) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (showApplyModal && !applySubmitting) setShowApplyModal(false);
+      else if (showSaveScenario && !scenarioSaving) setShowSaveScenario(false);
+      else if (drillBucket) {
+        setDrillBucket(null);
+        setEditingStage(null);
+        setStageSchedErr('');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showSaveScenario, showApplyModal, drillBucket, applySubmitting, scenarioSaving]);
 
   const handleGranularityChange = (next: 'week' | 'month') => {
     setGranularity(next);
     setHorizon(next === 'week' ? 8 : 6);
   };
+
+  const stepStartWeek = (deltaWeeks: number) => {
+    const m = /^(\d{4})-W(\d{2})$/i.exec(startWeek.trim());
+    if (!m) return;
+    const yr = Number(m[1]);
+    const wk = Number(m[2]);
+    const jan4 = new Date(Date.UTC(yr, 0, 4));
+    const jan4Day = jan4.getUTCDay() || 7;
+    const week1Mon = new Date(jan4.getTime() + (1 - jan4Day) * 86400000);
+    const target = new Date(week1Mon.getTime() + (wk - 1 + deltaWeeks) * 7 * 86400000);
+    const thu = new Date(target.getTime() + 3 * 86400000);
+    const isoYear = thu.getUTCFullYear();
+    const yStart = new Date(Date.UTC(isoYear, 0, 1));
+    const weekNo = Math.ceil(((thu.getTime() - yStart.getTime()) / 86400000 + 1) / 7);
+    setStartWeek(`${isoYear}-W${String(weekNo).padStart(2, '0')}`);
+  };
+
+  const handleRecalc = () => {
+    if (!isValidStartWeek) return;
+    void load();
+    if (tab === 'simulate') void runSimulation(simItems);
+    else if (tab === 'trend') void loadTrend();
+    else if (tab === 'supply') void loadSupplyAndEngineers();
+    else if (tab === 'adjustments') void loadScenariosAndAdjustments();
+  };
+
+  const exportMeta: { label: string; supported: boolean; hint?: string } =
+    tab === 'demand'
+      ? { label: '导出需求看板 CSV', supported: true }
+      : tab === 'overtime'
+      ? { label: '导出加班参考 CSV', supported: true }
+      : tab === 'adjustments'
+      ? { label: '导出调整单 CSV', supported: true }
+      : tab === 'matrix' || tab === 'balance' || tab === 'gaps'
+      ? { label: '导出排班指引 CSV', supported: true }
+      : { label: '当前页无 CSV 导出', supported: false, hint: '请切换至需求看板、加班参考、调整单或排班矩阵导出' };
 
   const handleExport = () => {
     if (tab === 'demand') {
@@ -983,7 +1082,7 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
           <div className="flex items-center bg-slate-100 p-1 rounded-lg font-medium">
             <button
               onClick={() => handleGranularityChange('week')}
-              className={`px-3 py-1.5 rounded-md cursor-pointer ${
+              className={`px-2.5 py-1.5 rounded-md cursor-pointer ${
                 granularity === 'week' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
               }`}
             >
@@ -991,7 +1090,7 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
             </button>
             <button
               onClick={() => handleGranularityChange('month')}
-              className={`px-3 py-1.5 rounded-md cursor-pointer ${
+              className={`px-2.5 py-1.5 rounded-md cursor-pointer ${
                 granularity === 'month' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
               }`}
             >
@@ -999,17 +1098,42 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
             </button>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => stepStartWeek(-1)}
+              disabled={!isValidStartWeek}
+              title="上一周"
+              className="px-2 py-1.5 border border-slate-300 rounded-lg bg-white hover:bg-slate-50 text-slate-600 cursor-pointer disabled:opacity-40"
+            >
+              &lt;
+            </button>
             <input
               value={startWeek}
               onChange={(e) => setStartWeek(e.target.value)}
               placeholder="2026-W50"
-              title="起始周次"
-              className="w-28 px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white font-mono"
+              title={granularity === 'month' ? '起始周次（月视角按该周所在月份起算）' : '起始周次'}
+              className={`w-24 px-2 py-1.5 border rounded-lg bg-white font-mono text-center ${
+                isValidStartWeek ? 'border-slate-300' : 'border-rose-400 bg-rose-50 text-rose-700'
+              }`}
             />
-            {formatWeekCodeRange(startWeek) && (
+            <button
+              type="button"
+              onClick={() => stepStartWeek(1)}
+              disabled={!isValidStartWeek}
+              title="下一周"
+              className="px-2 py-1.5 border border-slate-300 rounded-lg bg-white hover:bg-slate-50 text-slate-600 cursor-pointer disabled:opacity-40"
+            >
+              &gt;
+            </button>
+            {formatWeekCodeRange(startWeek) && granularity === 'week' && (
               <span className="text-xs text-slate-600 bg-slate-100 px-2 py-1.5 rounded-lg tabular-nums whitespace-nowrap">
                 {formatWeekCodeRange(startWeek)}
+              </span>
+            )}
+            {granularity === 'month' && Array.isArray(demandData?.buckets) && demandData.buckets[0]?.weekCode && (
+              <span className="text-xs text-indigo-700 bg-indigo-50 px-2 py-1.5 rounded-lg tabular-nums whitespace-nowrap">
+                起月 {demandData.buckets[0].weekCode}
               </span>
             )}
           </div>
@@ -1025,6 +1149,7 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                 <option value={8}>未来 8 周</option>
                 <option value={12}>未来 12 周</option>
                 <option value={16}>未来 16 周</option>
+                <option value={24}>未来 24 周</option>
               </>
             ) : (
               <>
@@ -1045,36 +1170,23 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
             <option value="presales">仅售前项目</option>
           </select>
 
-          {!isV17Tab && (
-            <select
-              value={jobRole}
-              onChange={(e) => setJobRole(e.target.value)}
-              className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
-            >
-              <option value="">全部岗位</option>
-              {JOB_ROLES.map((r) => (
-                <option key={r} value={r}>
-                  {r}
-                </option>
-              ))}
-            </select>
-          )}
-
           <button
-            onClick={load}
-            className="inline-flex items-center gap-1 px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg cursor-pointer"
+            onClick={handleRecalc}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-white hover:bg-slate-50 border border-slate-300 rounded-lg cursor-pointer whitespace-nowrap"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>重算</span>
           </button>
 
-          <button
-            onClick={handleExport}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>导出主计划 CSV</span>
-          </button>
+          {exportMeta.supported && (
+            <button
+              onClick={handleExport}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{exportMeta.label}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -1094,12 +1206,31 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
       )}
 
       {/* 4 张汇总 KPI 卡（按当前视角自动切换 V1.7 供需口径 / 排班口径） */}
-      {isV17Tab && demandData ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      {isV17Tab && demandData ? (() => {
+        const unitLbl = granularity === 'month' ? '均月' : '均周';
+        const otRowsKpi =
+          tab === 'overtime'
+            ? ((demandData.overtimeBySeries || []) as any[])
+            : ((demandData.buckets || []) as any[]);
+        const kpiOtStdHours =
+          Math.round(
+            otRowsKpi.reduce(
+              (s: number, r: any) => s + Number(r.satOtStdHours || 0) + Number(r.sunOtStdHours || 0),
+              0
+            ) * 10
+          ) / 10;
+        const kpiHardGapHours =
+          tab === 'overtime'
+            ? Math.round(
+                otRowsKpi.reduce((s: number, r: any) => s + Number(r.remainingHardGapHours || 0), 0) * 10
+              ) / 10
+            : v17Summary.totalHardGapHours;
+        return (
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
           <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-            <div className="flex items-center justify-between">
-              <span className="text-xs text-slate-500">规划期标准工时需求</span>
-              <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-medium">
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <span className="text-xs text-slate-500 whitespace-nowrap">规划期标准工时需求</span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 font-medium whitespace-nowrap">
                 核算工价口径
               </span>
             </div>
@@ -1107,14 +1238,17 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
               {v17Summary.totalDemandHours}h
             </div>
             <div className="text-xs text-slate-500 mt-1 tabular-nums">
-              核算成本：<strong>{fmtMoney(v17Summary.totalDemandCost)}</strong> · 均周 {v17Summary.avgDemandHeadcount} 人
+              {user.role === 'pm' ? '本人项目成本：' : '核算成本：'}
+              <strong>{fmtMoney(v17Summary.totalDemandCost)}</strong> · {unitLbl} {v17Summary.avgDemandHeadcount} 人
             </div>
           </div>
 
           <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-            <div className="flex items-center justify-between">
-              <span className="text-xs text-slate-500">可用标准产能（含加班口径）</span>
-              <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-medium">
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <span className="text-xs text-slate-500 whitespace-nowrap" title="可用标准产能（含加班口径）">
+                可用标准产能（含加班）
+              </span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-medium whitespace-nowrap">
                 折算利用率
               </span>
             </div>
@@ -1122,45 +1256,52 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
               {v17Summary.totalEffectiveSupplyHours}h
             </div>
             <div className="text-xs text-slate-500 mt-1 tabular-nums">
-              40h 基准：{v17Summary.totalNormalSupplyHours}h · 均周 {v17Summary.avgSupplyHeadcount} 人
+              40h 基准：{v17Summary.totalNormalSupplyHours}h · {unitLbl} {v17Summary.avgSupplyHeadcount} 人
             </div>
           </div>
 
           <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-            <div className="flex items-center justify-between">
-              <span className="text-xs text-slate-500">供需错配周期</span>
-              <span className="text-[10px] text-slate-400">&gt;+15% 紧张 · &lt;-20% 闲置</span>
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <span className="text-xs text-slate-500 whitespace-nowrap">供需错配周期</span>
+              <span className="text-[10px] text-slate-400 whitespace-nowrap">&gt;+15% 紧张 · &lt;-20% 闲置</span>
             </div>
-            <div className="text-2xl font-bold mt-1 tabular-nums flex items-baseline gap-2">
+            <div className="text-2xl font-bold mt-1 tabular-nums flex items-baseline gap-2 whitespace-nowrap">
               <span className="text-rose-600">{v17Summary.tightCount} 紧张</span>
               <span className="text-slate-300 text-base">/</span>
               <span className="text-emerald-600">{v17Summary.idleCount} 闲置</span>
             </div>
             <div className="text-xs text-slate-400 mt-1">
-              建议通过「AI 平衡与拖拽模拟」削峰填谷
+              可在「AI 平衡与拖拽模拟」中错峰调谷
             </div>
           </div>
 
           <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
-            <div className="flex items-center justify-between">
-              <span className="text-xs text-slate-500">周末加班参考 &amp; 硬缺口</span>
-              <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 font-medium">
-                HR 协同
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <span className="text-xs text-slate-500 whitespace-nowrap">周末加班参考 &amp; 硬缺口</span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 font-medium whitespace-nowrap">
+                {tab === 'overtime' ? '按周明细汇总' : 'HR 协同'}
               </span>
             </div>
             <div className="text-2xl font-bold text-amber-700 mt-1 tabular-nums">
-              {v17TotalOtStdHours}h
+              {tab === 'overtime' ? kpiOtStdHours : v17TotalOtStdHours}h
             </div>
             <div className="text-xs text-slate-500 mt-1 tabular-nums">
               超 56h/周 极限硬缺口：
-              <strong className={v17Summary.totalHardGapHours > 0 ? 'text-rose-600' : 'text-emerald-600'}>
-                {v17Summary.totalHardGapHours}h
+              <strong className={kpiHardGapHours > 0 ? 'text-rose-600' : 'text-emerald-600'}>
+                {kpiHardGapHours}h
               </strong>
             </div>
           </div>
         </div>
-      ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        );
+      })() : (
+        <div className="space-y-2">
+          <div className="text-[11px] text-slate-500 px-1 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              当前为 <strong>排班指引口径</strong>（仅统计未派工剩余需求与 40h 常规可派余额，与「需求趋势」标准产能口径不同）
+            </span>
+          </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
           <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-sm">
             <span className="text-xs text-slate-500">规划期剩余需求总工时</span>
             <div className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
@@ -1205,15 +1346,16 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
             </div>
           </div>
         </div>
+        </div>
       )}
 
       {/* 分组工作流导航栏 */}
-      <div className="bg-white rounded-xl border border-slate-200 p-2 shadow-sm flex flex-wrap items-center gap-2 text-xs">
-        <div className="flex flex-wrap items-center gap-1 pr-2 border-r border-slate-200">
-          <span className="text-[10px] font-semibold text-slate-400 px-1.5 uppercase">主计划核心</span>
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <div className="bg-white rounded-xl border border-slate-200 p-1.5 shadow-sm flex flex-wrap items-center gap-1">
+          <span className="text-[10px] font-semibold text-slate-400 px-1.5 uppercase whitespace-nowrap">主计划核心</span>
           <button
             onClick={() => setTab('demand')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium cursor-pointer transition-colors whitespace-nowrap ${
               tab === 'demand'
                 ? 'bg-indigo-600 text-white shadow-sm'
                 : 'text-slate-600 hover:bg-slate-100'
@@ -1224,10 +1366,10 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
           </button>
           <button
             onClick={() => setTab('simulate')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium cursor-pointer transition-colors whitespace-nowrap ${
               tab === 'simulate'
                 ? 'bg-violet-600 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-violet-50 hover:text-violet-700'
+                : 'text-slate-600 hover:bg-slate-100'
             }`}
           >
             <Sparkles className="w-3.5 h-3.5" />
@@ -1235,7 +1377,7 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
           </button>
           <button
             onClick={() => setTab('adjustments')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium cursor-pointer transition-colors whitespace-nowrap ${
               tab === 'adjustments'
                 ? 'bg-indigo-600 text-white shadow-sm'
                 : 'text-slate-600 hover:bg-slate-100'
@@ -1246,14 +1388,14 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 pr-2 border-r border-slate-200">
-          <span className="text-[10px] font-semibold text-slate-400 px-1.5 uppercase">HR 协同</span>
+        <div className="bg-white rounded-xl border border-slate-200 p-1.5 shadow-sm flex flex-wrap items-center gap-1">
+          <span className="text-[10px] font-semibold text-slate-400 px-1.5 uppercase whitespace-nowrap">HR 协同</span>
           <button
             onClick={() => setTab('overtime')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium cursor-pointer transition-colors whitespace-nowrap ${
               tab === 'overtime'
                 ? 'bg-amber-600 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-amber-50 hover:text-amber-700'
+                : 'text-slate-600 hover:bg-slate-100'
             }`}
           >
             <Clock className="w-3.5 h-3.5" />
@@ -1261,10 +1403,10 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
           </button>
           <button
             onClick={() => setTab('supply')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium cursor-pointer transition-colors whitespace-nowrap ${
               tab === 'supply'
                 ? 'bg-emerald-600 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-emerald-50 hover:text-emerald-700'
+                : 'text-slate-600 hover:bg-slate-100'
             }`}
           >
             <UserPlus className="w-3.5 h-3.5" />
@@ -1272,11 +1414,11 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1">
-          <span className="text-[10px] font-semibold text-slate-400 px-1.5 uppercase">排班与预警</span>
+        <div className="bg-white rounded-xl border border-slate-200 p-1.5 shadow-sm flex flex-wrap items-center gap-1">
+          <span className="text-[10px] font-semibold text-slate-400 px-1.5 uppercase whitespace-nowrap">排班与预警</span>
           <button
             onClick={() => setTab('matrix')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium cursor-pointer transition-colors whitespace-nowrap ${
               tab === 'matrix'
                 ? 'bg-slate-800 text-white shadow-sm'
                 : 'text-slate-600 hover:bg-slate-100'
@@ -1287,7 +1429,7 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
           </button>
           <button
             onClick={() => setTab('balance')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium cursor-pointer transition-colors whitespace-nowrap ${
               tab === 'balance'
                 ? 'bg-slate-800 text-white shadow-sm'
                 : 'text-slate-600 hover:bg-slate-100'
@@ -1298,10 +1440,10 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
           </button>
           <button
             onClick={() => setTab('gaps')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium cursor-pointer transition-colors whitespace-nowrap ${
               tab === 'gaps'
                 ? 'bg-rose-600 text-white shadow-sm'
-                : 'text-slate-600 hover:bg-rose-50 hover:text-rose-700'
+                : 'text-slate-600 hover:bg-slate-100'
             }`}
           >
             <AlertTriangle className="w-3.5 h-3.5" />
@@ -1309,7 +1451,7 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
           </button>
           <button
             onClick={() => setTab('trend')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium cursor-pointer transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium cursor-pointer transition-colors whitespace-nowrap ${
               tab === 'trend'
                 ? 'bg-slate-800 text-white shadow-sm'
                 : 'text-slate-600 hover:bg-slate-100'
@@ -1333,14 +1475,14 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
         </div>
       )}
 
-      {loading ? (
+      {loading && !data && !demandData ? (
         <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-sm text-slate-400">
           正在测算人力资源主计划...
         </div>
       ) : (
-        <>
-          {/* V1.7 共享维度筛选条（需求看板与模拟推演联动） */}
-          {(tab === 'demand' || tab === 'simulate') && demandData && (
+        <div className={`space-y-4 transition-opacity ${loading ? 'opacity-65 pointer-events-none' : ''}`}>
+          {/* V1.7 共享维度筛选条（需求看板、模拟推演与周末加班联动） */}
+          {(tab === 'demand' || tab === 'simulate' || tab === 'overtime') && demandData && (
             <div className="bg-white rounded-xl border border-slate-200 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-slate-500 font-medium">维度筛选：</span>
@@ -1401,6 +1543,58 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                   （关键岗位子集：{demandData.seriesVerification?.keyRoleTotalHours ?? 0}h）
                 </span>
               </div>
+            </div>
+          )}
+          {(tab === 'supply' || tab === 'adjustments') && (seriesFilter || keyRoleFilter || projectIdFilter) && (
+            <div className="bg-indigo-50/70 border border-indigo-200 rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-800">
+              <span>
+                当前顶部 KPI 仍受维度筛选影响：
+                {seriesFilter ? ` 系列=${seriesFilter}` : ''}
+                {keyRoleFilter ? ` 关键岗位=${keyRoleFilter === 'ALL_KEY' ? '全部关键岗位' : keyRoleFilter}` : ''}
+                {projectIdFilter ? ` 项目ID=${projectIdFilter}` : ''}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setSeriesFilter('');
+                  setKeyRoleFilter('');
+                  setProjectIdFilter('');
+                }}
+                className="px-2 py-0.5 rounded bg-white border border-indigo-300 hover:bg-indigo-100 cursor-pointer"
+              >
+                清空维度筛选
+              </button>
+            </div>
+          )}
+          {!isV17Tab && (
+            <div className="bg-white rounded-xl border border-slate-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-slate-500 font-medium">岗位筛选：</span>
+                <select
+                  value={jobRole}
+                  onChange={(e) => setJobRole(e.target.value)}
+                  className="px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="">全部岗位</option>
+                  {JOB_ROLES.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+                {jobRole && (
+                  <button
+                    type="button"
+                    onClick={() => setJobRole('')}
+                    className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
+                  >
+                    清空岗位
+                  </button>
+                )}
+              </div>
+              <span className="text-[11px] text-slate-400">
+                当前显示 {buckets.length} 个周期
+              </span>
             </div>
           )}
 
@@ -1648,6 +1842,8 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                   <form
                     onSubmit={async (e) => {
                       e.preventDefault();
+                      if (supplySaving) return;
+                      setSupplySaving(true);
                       setSupplyToast(null);
                       try {
                         await apiFetch('/api/future-supply', {
@@ -1673,9 +1869,11 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                         await Promise.all([loadSupplyAndEngineers(), load()]);
                       } catch (err: any) {
                         setSupplyToast({ type: 'err', text: err?.message || '保存失败' });
+                      } finally {
+                        setSupplySaving(false);
                       }
                     }}
-                    className="grid grid-cols-1 sm:grid-cols-6 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200"
+                    className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-7 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200"
                   >
                     <input
                       required
@@ -1733,14 +1931,16 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                         required
                         value={shortForm.engineerId}
                         onChange={(e) => setShortForm({ ...shortForm, engineerId: e.target.value })}
-                        className="sm:col-span-2 px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                        className="sm:col-span-2 lg:col-span-2 px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
                       >
                         <option value="">选择在职工程师...</option>
-                        {engineers.map((eng) => (
-                          <option key={eng.id} value={eng.id}>
-                            {eng.name} ({eng.job_role}/{eng.exp_level})
-                          </option>
-                        ))}
+                        {engineers
+                          .filter((eng) => Number(eng.is_active ?? 1) === 1)
+                          .map((eng) => (
+                            <option key={eng.id} value={eng.id}>
+                              {eng.name} ({eng.job_role}/{eng.exp_level})
+                            </option>
+                          ))}
                       </select>
                     )}
                     {shortForm.changeType === '请假' && (
@@ -1765,9 +1965,12 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                     />
                     <button
                       type="submit"
-                      className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg cursor-pointer whitespace-nowrap"
+                      disabled={supplySaving}
+                      className={`px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-medium rounded-lg cursor-pointer whitespace-nowrap ${
+                        shortForm.changeType === '调出' ? 'lg:col-span-2' : ''
+                      }`}
                     >
-                      + 添加短期变动
+                      {supplySaving ? '保存中...' : '+ 添加短期变动'}
                     </button>
                   </form>
                 )}
@@ -1786,7 +1989,13 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {supplyList.filter((x) => x.scope_type === 'week_person').map((x) => (
+                      {supplyList.filter((x) => x.scope_type === 'week_person').length === 0 ? (
+                        <tr>
+                          <td colSpan={canEditSupply ? 7 : 6} className="px-4 py-6 text-center text-slate-400">
+                            暂无短期未来供给变动记录
+                          </td>
+                        </tr>
+                      ) : supplyList.filter((x) => x.scope_type === 'week_person').map((x) => (
                         <tr key={x.id}>
                           <td className="px-3 py-2 font-mono">{x.period_key}</td>
                           <td className="px-3 py-2">{x.change_type}</td>
@@ -1837,6 +2046,8 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                   <form
                     onSubmit={async (e) => {
                       e.preventDefault();
+                      if (supplySaving) return;
+                      setSupplySaving(true);
                       setSupplyToast(null);
                       try {
                         await apiFetch('/api/future-supply', {
@@ -1857,6 +2068,8 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                         await Promise.all([loadSupplyAndEngineers(), load()]);
                       } catch (err: any) {
                         setSupplyToast({ type: 'err', text: err?.message || '保存失败' });
+                      } finally {
+                        setSupplySaving(false);
                       }
                     }}
                     className="grid grid-cols-1 sm:grid-cols-4 lg:grid-cols-7 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200"
@@ -1914,9 +2127,10 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                     />
                     <button
                       type="submit"
-                      className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-medium rounded-lg cursor-pointer whitespace-nowrap"
+                      disabled={supplySaving}
+                      className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-medium rounded-lg cursor-pointer whitespace-nowrap"
                     >
-                      + 添加月度规划
+                      {supplySaving ? '保存中...' : '+ 添加月度规划'}
                     </button>
                   </form>
                 )}
@@ -1934,7 +2148,13 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {supplyList.filter((x) => x.scope_type === 'month_role').map((x) => (
+                      {supplyList.filter((x) => x.scope_type === 'month_role').length === 0 ? (
+                        <tr>
+                          <td colSpan={canEditSupply ? 6 : 5} className="px-4 py-6 text-center text-slate-400">
+                            暂无中长期月度供给规划记录
+                          </td>
+                        </tr>
+                      ) : supplyList.filter((x) => x.scope_type === 'month_role').map((x) => (
                         <tr key={x.id}>
                           <td className="px-3 py-2 font-mono">{x.period_key}</td>
                           <td className="px-3 py-2">{x.change_type}</td>
@@ -1974,24 +2194,30 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
           {/* 视图 1：工程师排班负荷矩阵 */}
           {tab === 'matrix' && (
             <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-auto max-h-[65vh]">
-              <table className="w-full min-w-[680px] text-xs text-left">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 sticky top-0 z-20">
+              <table className="w-full min-w-[680px] text-xs text-left border-separate border-spacing-0">
+                <thead className="bg-slate-50 text-slate-600 sticky top-0 z-20">
                   <tr>
-                    <th className="px-3 py-3 min-w-[170px] sticky left-0 bg-slate-50 z-30 border-r border-slate-200">
+                    <th className="px-3 py-3 min-w-[205px] sticky left-0 bg-slate-50 z-30 border-b border-r border-slate-200 whitespace-nowrap">
                       工程师 / 属性 / 岗位职级
                     </th>
                     {buckets.map((b) => (
-                      <th key={b} className="px-3 py-3 min-w-[200px]">
+                      <th key={b} className="px-3 py-3 min-w-[200px] bg-slate-50 border-b border-slate-200 whitespace-nowrap">
                         {b}
                       </th>
                     ))}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {engineerMatrix.map((eng) => (
-                    <tr key={eng.engineerId} className="align-top hover:bg-slate-50/50">
-                      <td className="px-3 py-3 sticky left-0 bg-white z-10 border-r border-slate-100">
-                        <div className="flex items-center gap-1.5">
+                <tbody>
+                  {engineerMatrix.length === 0 ? (
+                    <tr>
+                      <td colSpan={Math.max(1, buckets.length + 1)} className="px-4 py-8 text-center text-slate-400 bg-white">
+                        当前筛选条件下暂无在岗工程师负荷数据
+                      </td>
+                    </tr>
+                  ) : engineerMatrix.map((eng) => (
+                    <tr key={eng.engineerId} className="group align-top hover:bg-slate-50">
+                      <td className="px-3 py-3 sticky left-0 bg-white group-hover:bg-slate-50 z-10 border-b border-r border-slate-200">
+                        <div className="flex items-center gap-1.5 whitespace-nowrap">
                           <span className="font-semibold text-slate-900">{eng.name}</span>
                           <span
                             className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${
@@ -2003,20 +2229,20 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                             {eng.resourceType === 'CORE' ? 'Core' : '浮动'}
                           </span>
                         </div>
-                        <div className="text-[11px] text-slate-500 mt-0.5">
+                        <div className="text-[11px] text-slate-500 mt-0.5 whitespace-nowrap">
                           {eng.jobRole} · {eng.expLevel} · {eng.status}
                         </div>
                         {eng.homeBusiness && (
-                          <div className="text-[10px] text-slate-400">{eng.homeBusiness}</div>
+                          <div className="text-[10px] text-slate-400 whitespace-nowrap">{eng.homeBusiness}</div>
                         )}
                       </td>
 
                       {buckets.map((b) => {
                         const cell = eng.cells[b];
-                        if (!cell) return <td key={b} className="px-3 py-3">-</td>;
+                        if (!cell) return <td key={b} className="px-3 py-3 border-b border-slate-100">-</td>;
                         const pct = Math.min(100, Math.round((cell.totalLoadRate || 0) * 100));
                         return (
-                          <td key={b} className="px-3 py-3 space-y-1.5">
+                          <td key={b} className="px-3 py-3 space-y-1.5 border-b border-slate-100">
                             <div className="flex items-center justify-between text-[11px] tabular-nums">
                               <span>
                                 已派 <strong>{cell.existingDispatchedHours}h</strong> + 建议{' '}
@@ -2085,23 +2311,29 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
           {/* 视图 2：岗位/职级供需平衡热力表 */}
           {tab === 'balance' && (
             <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-auto max-h-[65vh]">
-              <table className="w-full min-w-[680px] text-xs text-left">
-                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 sticky top-0 z-20">
+              <table className="w-full min-w-[680px] text-xs text-left border-separate border-spacing-0">
+                <thead className="bg-slate-50 text-slate-600 sticky top-0 z-20">
                   <tr>
-                    <th className="px-4 py-3 min-w-[150px] sticky left-0 bg-slate-50 z-30 border-r border-slate-200">
+                    <th className="px-4 py-3 min-w-[185px] sticky left-0 bg-slate-50 z-30 border-b border-r border-slate-200 whitespace-nowrap">
                       岗位 × 职级
                     </th>
                     {buckets.map((b) => (
-                      <th key={b} className="px-4 py-3 min-w-[160px]">
+                      <th key={b} className="px-4 py-3 min-w-[165px] bg-slate-50 border-b border-slate-200 whitespace-nowrap">
                         {b}（需 / 剩余产能 / 净余量）
                       </th>
                     ))}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {roleBalanceMatrix.map((row) => (
-                    <tr key={`${row.jobRole}-${row.expLevel}`}>
-                      <td className="px-4 py-3 font-medium text-slate-900 sticky left-0 bg-white z-10 border-r border-slate-100">
+                <tbody>
+                  {roleBalanceMatrix.length === 0 ? (
+                    <tr>
+                      <td colSpan={Math.max(1, buckets.length + 1)} className="px-4 py-8 text-center text-slate-400 bg-white">
+                        当前筛选条件下暂无岗位供需平衡数据
+                      </td>
+                    </tr>
+                  ) : roleBalanceMatrix.map((row) => (
+                    <tr key={`${row.jobRole}-${row.expLevel}`} className="group hover:bg-slate-50">
+                      <td className="px-4 py-3 font-medium text-slate-900 sticky left-0 bg-white group-hover:bg-slate-50 z-10 border-b border-r border-slate-200 whitespace-nowrap">
                         {row.jobRole} ·{' '}
                         <span className="text-slate-500 font-normal">{row.expLevel}</span>
                       </td>
@@ -2114,7 +2346,7 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                               ? 'bg-amber-50 text-amber-800 border-amber-200'
                               : 'bg-emerald-50 text-emerald-800 border-emerald-200';
                         return (
-                          <td key={b} className="px-4 py-2.5">
+                          <td key={b} className="px-4 py-2.5 border-b border-slate-100">
                             <div className={`px-2.5 py-1.5 rounded-lg border tabular-nums ${colorCls}`}>
                               <div className="font-semibold">
                                 需 {c.demandHours}h / 产 {c.capacityHours}h
@@ -2164,32 +2396,32 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                             <span className="text-slate-400 ml-1">({g.weekCode})</span>
                           )}
                         </td>
-                        <td className="px-4 py-3 font-medium text-slate-900">
+                        <td className="px-4 py-3 font-medium text-slate-900 min-w-[180px]">
                           {g.isUrgent && (
-                            <span className="mr-1.5 px-1.5 py-0.5 text-[10px] bg-rose-100 text-rose-700 rounded">
+                            <span className="mr-1.5 px-1.5 py-0.5 text-[10px] bg-rose-100 text-rose-700 rounded whitespace-nowrap">
                               {g.isPresales ? '售前节点紧急' : 'D3紧急'}
                             </span>
                           )}
                           {g.isPresales && (
-                            <span className="mr-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-semibold">
+                            <span className="mr-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[10px] font-semibold whitespace-nowrap">
                               售前
                             </span>
                           )}
                           {g.projectName}
                         </td>
-                        <td className="px-4 py-3 tabular-nums">{g.planD3Date}</td>
-                        <td className="px-4 py-3">
+                        <td className="px-4 py-3 tabular-nums whitespace-nowrap">{g.planD3Date}</td>
+                        <td className="px-4 py-3 whitespace-nowrap">
                           {g.jobRole} · {g.expLevel}
                         </td>
-                        <td className="px-4 py-3 font-bold text-rose-600 tabular-nums">
+                        <td className="px-4 py-3 font-bold text-rose-600 tabular-nums whitespace-nowrap">
                           {g.gapHours}h
                         </td>
                         <td className="px-4 py-3 text-slate-700">{g.suggestion}</td>
                         {(user.role === 'admin' || user.role === 'dispatcher' || user.role === 'pm') && (
-                          <td className="px-4 py-3 text-right">
+                          <td className="px-4 py-3 text-right whitespace-nowrap">
                             <button
                               onClick={() => onNavigate?.('dispatch')}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-md font-medium cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-md font-medium cursor-pointer whitespace-nowrap"
                             >
                               前往派工/借用
                               <ArrowRight className="w-3 h-3" />
@@ -2279,7 +2511,9 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
               ) : (
                 <>
                   <TrendLineChart
-                    title={`全级别岗位：${trendYear} 年人力需求 vs 实际投入折线图`}
+                    title={`全级别岗位：${
+                      trendPeriod === 'year' ? `${trendYear - 1}–${trendYear + 1}` : trendYear
+                    } 年人力需求 vs 实际投入折线图`}
                     subtitle={`汇总口径：总需求 ${trendData.summary.totalDemand}h · 总实际 ${trendData.summary.totalActual}h · 总派工 ${trendData.summary.totalDispatched}h`}
                     points={trendData.points}
                   />
@@ -2287,7 +2521,9 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                   <TrendLineChart
                     title={`高级别岗位（${
                       seniorFilter === 'all_senior' ? '高级工程师 + 资深工程师' : seniorFilter
-                    }）：${trendYear} 年人力需求 vs 实际投入折线图`}
+                    }）：${
+                      trendPeriod === 'year' ? `${trendYear - 1}–${trendYear + 1}` : trendYear
+                    } 年人力需求 vs 实际投入折线图`}
                     subtitle={`高级别汇总：需求 ${trendData.summary.seniorTotalDemand}h · 实际 ${trendData.summary.seniorTotalActual}h · 派工 ${trendData.summary.seniorTotalDispatched}h`}
                     points={trendData.points.map((p: any) => ({
                       label: p.label,
@@ -2353,6 +2589,7 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                       type="button"
                       disabled={simBusy || !simData}
                       onClick={() => {
+                        setModalError('');
                         setScenarioNameInput(`平衡方案_${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`);
                         setShowSaveScenario(true);
                       }}
@@ -2380,6 +2617,11 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                   >
                     <RotateCcw className="w-3.5 h-3.5" /> 重置模拟
                   </button>
+                  {granularity === 'month' && (
+                    <span className="px-2 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-700 text-[11px]">
+                      模拟推演固定按周执行（8 周）
+                    </span>
+                  )}
                 </div>
 
                 {canApplyMasterPlan ? (
@@ -2387,27 +2629,43 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                     type="button"
                     disabled={checkedTotalCount === 0 || simBusy}
                     onClick={() => {
-                      const items = checkedStageItems.map((it: any) => ({
-                        projectId: it.projectId,
-                        projectName: it.projectName,
-                        stageId: it.stageId,
-                        stageName: it.stageName,
-                        beforeStartDate: it.beforeStartDate,
-                        beforeEndDate: it.beforeEndDate,
-                        afterStartDate: it.afterStartDate,
-                        afterEndDate: it.afterEndDate,
-                        deltaWeeks: it.deltaWeeks,
-                        decision: '采纳' as const,
-                        reason: simSourceType === 'AI建议' ? '采纳 AI 错峰平衡建议' : '采纳模拟拖拽调整',
-                      }));
-                      const stItems = checkedStatusItems.map((sc: any) => ({
-                        projectId: sc.projectId,
-                        projectName: sc.projectName,
-                        beforeStatus: sc.beforeStatus,
-                        targetStatus: sc.afterStatus,
-                        decision: '采纳' as const,
-                        reason: `主计划全局平衡：项目${sc.afterStatus}`,
-                      }));
+                      const stageSourceList = activeScenarioId ? simProposalItems : checkedStageItems;
+                      const statusSourceList = activeScenarioId ? simProposalStatus : checkedStatusItems;
+                      const items = stageSourceList.map((it: any) => {
+                        const isChecked = checkedStageSet.has(Number(it.stageId));
+                        return {
+                          projectId: it.projectId,
+                          projectName: it.projectName,
+                          stageId: it.stageId,
+                          stageName: it.stageName,
+                          beforeStartDate: it.beforeStartDate,
+                          beforeEndDate: it.beforeEndDate,
+                          afterStartDate: it.afterStartDate,
+                          afterEndDate: it.afterEndDate,
+                          origAfterStartDate: it.afterStartDate,
+                          origAfterEndDate: it.afterEndDate,
+                          deltaWeeks: it.deltaWeeks,
+                          decision: isChecked ? ('采纳' as const) : ('驳回' as const),
+                          reason: isChecked
+                            ? simSourceType === 'AI建议'
+                              ? '采纳 AI 错峰平衡建议'
+                              : '采纳模拟拖拽调整'
+                            : '手动取消勾选驳回',
+                        };
+                      });
+                      const stItems = statusSourceList.map((sc: any) => {
+                        const isChecked = checkedStatusSet.has(Number(sc.projectId));
+                        return {
+                          projectId: sc.projectId,
+                          projectName: sc.projectName,
+                          beforeStatus: sc.beforeStatus,
+                          targetStatus: sc.afterStatus,
+                          decision: isChecked ? ('采纳' as const) : ('驳回' as const),
+                          reason: isChecked
+                            ? `主计划全局平衡：项目${sc.afterStatus}`
+                            : '手动取消勾选驳回',
+                        };
+                      });
                       setApplyDecisions(items);
                       setApplyStatusDecisions(stItems);
                       setModalError('');
@@ -2419,7 +2677,9 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                   </button>
                 ) : (
                   <span className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1.5 rounded-lg">
-                    模拟与草稿仅限推演，正式回写主计划需由管理员或资源调度岗执行
+                    {user.role === 'hr'
+                      ? '当前为只读推演视图（不可存盘草稿），正式回写需由管理员或资源调度岗执行'
+                      : '模拟与草稿仅限推演，正式回写主计划需由管理员或资源调度岗执行'}
                   </span>
                 )}
               </div>
@@ -2621,6 +2881,12 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                 </div>
               )}
 
+              {!simData && simBusy && (
+                <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-sm text-slate-400">
+                  正在初始化模拟沙盘与甘特时间轴...
+                </div>
+              )}
+
               {simData && (
                 <>
                   {/* 调整前后核心指标对比 */}
@@ -2788,14 +3054,15 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                           )}
                           {aBuckets.length > 1 && (
                             <>
-                              <polyline fill="none" stroke="#cbd5e1" strokeWidth="1.5" strokeDasharray="2 3" points={line(aBuckets, 'normalSupplyHours')} />
                               <polyline fill="none" stroke="#059669" strokeWidth="2" points={line(aBuckets, 'effectiveSupplyHours')} />
+                              <polyline fill="none" stroke="#475569" strokeWidth="1.5" strokeDasharray="6 4" points={line(aBuckets, 'normalSupplyHours')} />
                               <polyline fill="none" stroke="#4f46e5" strokeWidth="2.5" points={line(aBuckets, 'demandHours')} />
                             </>
                           )}
                           {aBuckets.map((b: any, i: number) => {
                             const x0 = padL + i * colW;
                             const isHov = hoveredSimWeek === b.weekCode;
+                            const showTick = aBuckets.length <= 12 || i % 2 === 0 || i === aBuckets.length - 1 || isHov;
                             return (
                               <g
                                 key={b.weekCode}
@@ -2812,14 +3079,16 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                                   stroke="#fff"
                                   strokeWidth={1.5}
                                 />
-                                <text
-                                  x={xAt(i)}
-                                  y={height - 10}
-                                  textAnchor="middle"
-                                  className={`text-[10px] font-mono ${isHov ? 'fill-indigo-700 font-bold' : 'fill-slate-500'}`}
-                                >
-                                  {String(b.weekCode).replace(/^\d{4}-/, '')}
-                                </text>
+                                {showTick && (
+                                  <text
+                                    x={xAt(i)}
+                                    y={height - 10}
+                                    textAnchor="middle"
+                                    className={`text-[10px] font-mono ${isHov ? 'fill-indigo-700 font-bold' : 'fill-slate-500'}`}
+                                  >
+                                    {String(b.weekCode).replace(/^\d{4}-/, '')}
+                                  </text>
+                                )}
                               </g>
                             );
                           })}
@@ -2828,6 +3097,19 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                       </div>
                     );
                   })()}
+
+                  {/* 甘特交互约束拦截提示（就近展示在甘特图上方，无需回翻顶部） */}
+                  {simError && (
+                    <div className="p-3 rounded-xl bg-rose-50 border border-rose-300 text-rose-800 flex items-center justify-between gap-2 shadow-sm">
+                      <div className="flex items-center gap-2 font-medium">
+                        <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+                        <span>{simError}</span>
+                      </div>
+                      <button type="button" onClick={() => setSimError('')} className="underline cursor-pointer shrink-0">
+                        关闭
+                      </button>
+                    </div>
+                  )}
 
                   {/* 交互式横向甘特时间轴拖拽模拟 */}
                   <MasterPlanGanttSim
@@ -2851,8 +3133,9 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                       const others = simStatusChanges.filter((x) => Number(x.projectId) !== Number(projectId));
                       const isRevertToBase = !targetStatus || (gp && targetStatus === gp.baseStatus);
                       const nextSt = isRevertToBase ? others : [...others, { projectId, targetStatus }];
+                      const effectiveTargetStatus = isRevertToBase ? gp?.baseStatus : targetStatus;
                       const nextItems =
-                        !isRevertToBase && targetStatus !== '进行中'
+                        effectiveTargetStatus !== '进行中'
                           ? simItems.filter((x) => Number(x.projectId) !== Number(projectId))
                           : simItems;
                       const nextSrc = simSourceType === 'AI建议' || simSourceType === '混合模拟' ? '混合模拟' : '手工拖拽';
@@ -2912,13 +3195,13 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                         ) : (
                           <div className="overflow-x-auto max-h-56 overflow-y-auto">
                             <table className="w-full text-left">
-                              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 sticky top-0">
+                              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 sticky top-0 z-10">
                                 <tr>
                                   <th className="px-3 py-2">周次</th>
                                   <th className="px-3 py-2">系列</th>
                                   <th className="px-3 py-2">口径</th>
-                                  <th className="px-3 py-2 text-right">周六加班（人 / 基准h / 标准h）</th>
-                                  <th className="px-3 py-2 text-right">周日加班（人 / 基准h / 标准h）</th>
+                                  <th className="px-3 py-2 text-right">周六(标准h / 人次 / 考勤h)</th>
+                                  <th className="px-3 py-2 text-right">周日(标准h / 人次 / 考勤h)</th>
                                   <th className="px-3 py-2 text-right">超56h硬缺口</th>
                                 </tr>
                               </thead>
@@ -2933,10 +3216,10 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                                       </span>
                                     </td>
                                     <td className="px-3 py-1.5 text-right text-amber-700">
-                                      {r.satOtHeadcount}人 / {r.satOtBaseHours}h / {r.satOtStdHours}h
+                                      {r.satOtStdHours}h / {r.satOtHeadcount}人 / {r.satOtBaseHours}h
                                     </td>
                                     <td className="px-3 py-1.5 text-right text-rose-700">
-                                      {r.sunOtHeadcount}人 / {r.sunOtBaseHours}h / {r.sunOtStdHours}h
+                                      {r.sunOtStdHours}h / {r.sunOtHeadcount}人 / {r.sunOtBaseHours}h
                                     </td>
                                     <td className="px-3 py-1.5 text-right font-semibold text-rose-600">
                                       {r.remainingHardGapHours > 0 ? `${r.remainingHardGapHours}h` : '—'}
@@ -2978,16 +3261,28 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                                 </td>
                                 <td className="px-3 py-2">{sc.source_type}</td>
                                 <td className="px-3 py-2">
-                                  {Number(sc.before_sum_abs_gap_rate).toFixed(2)} →{' '}
-                                  <strong className="text-emerald-700">{Number(sc.after_sum_abs_gap_rate).toFixed(2)}</strong>
+                                  {Number.isFinite(Number(sc.before_sum_abs_gap_rate))
+                                    ? Number(sc.before_sum_abs_gap_rate).toFixed(2)
+                                    : '0.00'}{' '}
+                                  →{' '}
+                                  <strong className="text-emerald-700">
+                                    {Number.isFinite(Number(sc.after_sum_abs_gap_rate))
+                                      ? Number(sc.after_sum_abs_gap_rate).toFixed(2)
+                                      : '0.00'}
+                                  </strong>
                                 </td>
                                 <td className="px-3 py-2">
                                   {sc.before_tight_weeks} → {sc.after_tight_weeks} 周
                                 </td>
-                                <td className="px-3 py-2">
+                                <td className="px-3 py-2 space-x-1">
                                   <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[10px]">
                                     {sc.status}
                                   </span>
+                                  {sc.isStale && sc.status === '草稿' && (
+                                    <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px]">
+                                      基线已变更
+                                    </span>
+                                  )}
                                 </td>
                                 <td className="px-3 py-2 text-right space-x-2">
                                   <button
@@ -3005,21 +3300,24 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                                         : [];
                                       const sp = sc.params && typeof sc.params === 'object' ? sc.params : {};
                                       const nextSw = sp.startWeek && /^\d{4}-W\d{2}$/i.test(String(sp.startWeek)) ? String(sp.startWeek) : startWeek;
-                                      const nextHor = Number.isFinite(Number(sp.horizon)) ? Number(sp.horizon) : horizon;
+                                      const nextHor = Number.isFinite(Number(sp.horizon)) ? Number(sp.horizon) : 8;
                                       const nextLc: 'all' | 'formal' | 'presales' =
-                                        sp.lifecycle === 'formal' || sp.lifecycle === 'presales' ? sp.lifecycle : lifecycle;
-                                      const nextSf = sp.series !== undefined ? String(sp.series || '') : seriesFilter;
+                                        sp.lifecycle === 'formal' || sp.lifecycle === 'presales' ? sp.lifecycle : 'all';
+                                      const nextSf = sp.series !== undefined ? String(sp.series || '') : '';
                                       const nextKf = sp.keyRoleType ? String(sp.keyRoleType) : sp.keyRoleOnly ? 'ALL_KEY' : '';
                                       const nextPf = sp.projectId ? String(sp.projectId) : '';
-                                      if (sp.startWeek) setStartWeek(nextSw);
-                                      if (sp.horizon) setHorizon(nextHor);
-                                      if (sp.lifecycle) setLifecycle(nextLc);
-                                      if (sp.series !== undefined) setSeriesFilter(nextSf);
-                                      if (sp.keyRoleOnly !== undefined || sp.keyRoleType !== undefined) setKeyRoleFilter(nextKf);
-                                      if (sp.projectId !== undefined) setProjectIdFilter(nextPf);
+                                      skipNextSimEffectRef.current = true;
+                                      setGranularity('week');
+                                      setStartWeek(nextSw);
+                                      setHorizon(nextHor);
+                                      setLifecycle(nextLc);
+                                      setSeriesFilter(nextSf);
+                                      setKeyRoleFilter(nextKf);
+                                      setProjectIdFilter(nextPf);
                                       prevKnownStageIdsRef.current = new Set();
                                       prevKnownStatusProjIdsRef.current = new Set();
                                       const ok = await runSimulation(loadedItems, sc.source_type, loadedStatus, {
+                                        granularity: 'week',
                                         startWeek: nextSw,
                                         horizon: nextHor,
                                         lifecycle: nextLc,
@@ -3044,10 +3342,12 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                                   >
                                     载入模拟
                                   </button>
-                                  {(canApplyMasterPlan ||
-                                    (user.role === 'pm' &&
-                                      sc.status === '草稿' &&
-                                      sc.created_by === user.displayName)) && (
+                                  {sc.status === '草稿' &&
+                                    (canApplyMasterPlan ||
+                                      (user.role === 'pm' &&
+                                        (sc.created_by_user_id != null
+                                          ? Number(sc.created_by_user_id) === Number(user.id)
+                                          : sc.created_by === user.displayName))) && (
                                     <button
                                       type="button"
                                       onClick={async () => {
@@ -3091,8 +3391,10 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                     <option value="">全部项目</option>
                     {(() => {
                       const merged = new Map<string, { id: number; projectCode: string; name: string }>();
-                      for (const p of demandData?.projectOptions || []) {
-                        merged.set(String(p.id), p);
+                      if (user.role !== 'pm') {
+                        for (const p of demandData?.projectOptions || []) {
+                          merged.set(String(p.id), p);
+                        }
                       }
                       for (const p of adjProjectOptions) {
                         if (!merged.has(String(p.id))) merged.set(String(p.id), p);
@@ -3216,12 +3518,17 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
               </div>
             </div>
           )}
-        </>
+        </div>
       )}
 
       {/* 临时存盘候选方案弹窗 */}
       {showSaveScenario && (
-        <div className="fixed inset-0 z-[60] bg-slate-900/50 flex items-center justify-center p-4">
+        <div
+          className="fixed inset-0 z-[60] bg-slate-900/50 flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !scenarioSaving) setShowSaveScenario(false);
+          }}
+        >
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-5 space-y-3 text-xs">
             <h3 className="text-sm font-semibold text-slate-900">保存候选方案草稿</h3>
             {modalError && (
@@ -3239,23 +3546,37 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
             <div className="flex justify-end gap-2">
               <button
                 type="button"
+                disabled={scenarioSaving}
                 onClick={() => setShowSaveScenario(false)}
-                className="px-3 py-1.5 bg-slate-100 rounded-lg cursor-pointer"
+                className="px-3 py-1.5 bg-slate-100 rounded-lg cursor-pointer disabled:opacity-50"
               >
                 取消
               </button>
               <button
                 type="button"
+                disabled={scenarioSaving}
                 onClick={async () => {
+                  if (scenarioSaving) return;
+                  setScenarioSaving(true);
+                  setModalError('');
                   try {
+                    const saveStages =
+                      checkedStageItems.length > 0 ? checkedStageItems : simProposalItems;
+                    const saveStatuses =
+                      checkedStatusItems.length > 0 || checkedStageItems.length > 0
+                        ? checkedStatusItems.map((c: any) => ({
+                            projectId: Number(c.projectId),
+                            targetStatus: c.afterStatus || c.targetStatus,
+                          }))
+                        : simStatusChanges;
                     const res = await apiFetch('/api/master-plan/scenarios', {
                       method: 'POST',
                       body: JSON.stringify({
                         name: scenarioNameInput,
                         sourceType: simSourceType,
                         params: buildSimParams(),
-                        items: toSimInputItems(simItems),
-                        projectStatusChanges: simStatusChanges,
+                        items: toSimInputItems(saveStages),
+                        projectStatusChanges: saveStatuses,
                         explanation: simExplanation,
                         supplementaryAdvice: simSupplementary,
                       }),
@@ -3267,11 +3588,13 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                     await loadScenariosAndAdjustments();
                   } catch (err: any) {
                     setModalError(err?.message || '存盘失败');
+                  } finally {
+                    setScenarioSaving(false);
                   }
                 }}
-                className="px-3 py-1.5 bg-indigo-600 text-white rounded-lg font-medium cursor-pointer"
+                className="px-3 py-1.5 bg-indigo-600 text-white rounded-lg font-medium cursor-pointer disabled:opacity-50"
               >
-                保存草稿
+                {scenarioSaving ? '保存中...' : '保存草稿'}
               </button>
             </div>
           </div>
@@ -3280,7 +3603,12 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
 
       {/* 阶段三：逐条确认与回写主计划弹窗 */}
       {showApplyModal && (
-        <div className="fixed inset-0 z-[60] bg-slate-900/50 flex items-center justify-center p-4">
+        <div
+          className="fixed inset-0 z-[60] bg-slate-900/50 flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !applySubmitting) setShowApplyModal(false);
+          }}
+        >
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-5 space-y-4 text-xs">
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <div>
@@ -3407,9 +3735,17 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                         type="checkbox"
                         checked={d.decision !== '驳回'}
                         onChange={(e) => {
-                          const nextDec = e.target.checked ? '采纳' : '驳回';
                           setApplyDecisions((prev) =>
-                            prev.map((x, i) => (i === idx ? { ...x, decision: nextDec } : x))
+                            prev.map((x, i) => {
+                              if (i !== idx) return x;
+                              if (!e.target.checked) return { ...x, decision: '驳回' };
+                              const hasCustomDates =
+                                x.origAfterStartDate &&
+                                x.origAfterEndDate &&
+                                (x.afterStartDate !== x.origAfterStartDate ||
+                                  x.afterEndDate !== x.origAfterEndDate);
+                              return { ...x, decision: hasCustomDates ? '修改后采纳' : '采纳' };
+                            })
                           );
                         }}
                         className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
@@ -3517,7 +3853,9 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                     setSimExplanation('');
                     setSimExplainSource('');
                     setSimSupplementary([]);
-                    setSimNotice(`主计划回写完成：采纳 ${res.adoptedCount} 项，驳回 ${res.rejectedCount} 项，已生成调整单！`);
+                    const okMsg = `主计划回写完成：采纳 ${res.adoptedCount} 项，驳回 ${res.rejectedCount} 项，已生成调整单！`;
+                    setSimNotice(okMsg);
+                    setSupplyToast({ type: 'ok', text: okMsg });
                     await Promise.all([load(), loadScenariosAndAdjustments()]);
                     setTab('adjustments');
                   } catch (err: any) {
@@ -3528,7 +3866,13 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                 }}
                 className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-medium rounded-lg cursor-pointer"
               >
-                {applySubmitting ? '正在回写...' : '确认回写并生成调整单'}
+                {applySubmitting
+                  ? '正在回写...'
+                  : applyStatusDecisions.filter((x) => x.decision === '采纳').length +
+                      applyDecisions.filter((x) => x.decision !== '驳回').length ===
+                    0
+                  ? '确认全部驳回并归档'
+                  : '确认回写并生成调整单'}
               </button>
             </div>
           </div>
@@ -3537,7 +3881,16 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
 
       {/* 阶段明细下钻抽屉（支持授权角色快捷微调排期与手工覆盖） */}
       {drillBucket && (
-        <div className="fixed inset-0 z-[60] bg-slate-900/50 flex justify-end">
+        <div
+          className="fixed inset-0 z-[60] bg-slate-900/50 flex justify-end"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !stageSchedSaving) {
+              setDrillBucket(null);
+              setEditingStage(null);
+              setStageSchedErr('');
+            }
+          }}
+        >
           <div className="bg-white w-full max-w-2xl h-full overflow-y-auto shadow-2xl p-5 space-y-4 text-xs">
             <div className="flex items-start justify-between border-b border-slate-200 pb-3">
               <div>
@@ -3566,6 +3919,8 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
+                  if (stageSchedSaving) return;
+                  setStageSchedSaving(true);
                   setStageSchedErr('');
                   try {
                     const overrides: Record<string, number> = {
@@ -3592,6 +3947,8 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                     await load();
                   } catch (err: any) {
                     setStageSchedErr(err?.message || '保存阶段排期失败');
+                  } finally {
+                    setStageSchedSaving(false);
                   }
                 }}
                 className="bg-indigo-50/60 border border-indigo-200 rounded-xl p-3.5 space-y-2.5"
@@ -3606,15 +3963,18 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <div>
-                    <label className="block text-slate-600 mb-1">阶段开始日</label>
+                    <label className="block text-slate-600 mb-1">
+                      阶段开始日{editingStage.startDate < new Date().toISOString().slice(0, 10) ? '（已开工锁定）' : ''}
+                    </label>
                     <input
                       type="date"
                       required
+                      disabled={editingStage.startDate < new Date().toISOString().slice(0, 10)}
                       value={stageSchedForm.planStartDate}
                       onChange={(e) =>
                         setStageSchedForm({ ...stageSchedForm, planStartDate: e.target.value })
                       }
-                      className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white"
+                      className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white disabled:bg-slate-100 disabled:text-slate-500"
                     />
                   </div>
                   <div>
@@ -3708,9 +4068,10 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                   </button>
                   <button
                     type="submit"
-                    className="px-3 py-1 bg-indigo-600 text-white rounded font-medium cursor-pointer"
+                    disabled={stageSchedSaving}
+                    className="px-3 py-1 bg-indigo-600 text-white rounded font-medium cursor-pointer disabled:opacity-50"
                   >
-                    保存并重算看板
+                    {stageSchedSaving ? '保存中...' : '保存并重算看板'}
                   </button>
                 </div>
               </form>
@@ -3771,7 +4132,11 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                       </div>
                       <div className="text-right tabular-nums">
                         <div className="text-sm font-bold text-indigo-700">{st.hours}h</div>
-                        <div className="text-[11px] text-slate-500">核算 {fmtMoney(st.standardCost)}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {user.role === 'pm' && Number(st.pmUserId) !== Number(user.id)
+                            ? '核算 已脱敏'
+                            : `核算 ${fmtMoney(st.standardCost)}`}
+                        </div>
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-200/80 text-[11px] text-slate-600 tabular-nums">
@@ -3779,7 +4144,9 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                         机械 {st.seriesHours?.机械系列 || 0}h · 电气 {st.seriesHours?.电气系列 || 0}h · 软件{' '}
                         {st.seriesHours?.软件系列 || 0}h · 其他 {st.seriesHours?.其他系列 || 0}h · 关键岗位 {st.keyRoleHours || 0}h
                       </span>
-                      {st.stageId > 0 && canEditStageSchedule(st.pmUserId) && (
+                      {st.stageId > 0 &&
+                        canEditStageSchedule(st.pmUserId) &&
+                        st.endDate >= new Date().toISOString().slice(0, 10) && (
                         <button
                           type="button"
                           onClick={() => {

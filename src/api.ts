@@ -191,7 +191,8 @@ export async function readCsvFileWithEncoding(file: File): Promise<string> {
 }
 
 export function fmtMoney(val: number | null | undefined): string {
-  const n = Number(val || 0);
+  const raw = Number(val ?? 0);
+  const n = Number.isFinite(raw) ? raw : 0;
   const sign = n < 0 ? '-' : '';
   return `${sign}¥${Math.abs(n).toLocaleString('zh-CN', {
     minimumFractionDigits: 0,
@@ -200,6 +201,7 @@ export function fmtMoney(val: number | null | undefined): string {
 }
 
 export function fmtPct(val: number | null | undefined): string {
-  const n = Number(val || 0) * 100;
+  const raw = Number(val ?? 0) * 100;
+  const n = Number.isFinite(raw) ? raw : 0;
   return `${n.toFixed(1)}%`;
 }

@@ -276,10 +276,11 @@ export function validateStageAdjustments(
       // 硬约束⑤：不改写已派工 / 已报工历史周期（双向校验起止边界）
       const dispRange = db
         .prepare(
-          `SELECT MIN(plan_start_date) as min_d,
-                  MAX(CASE WHEN due_date != '' THEN due_date ELSE plan_start_date END) as max_d
+          `SELECT MIN(COALESCE(NULLIF(TRIM(plan_start_date), ''), due_date)) as min_d,
+                  MAX(CASE WHEN TRIM(COALESCE(due_date, '')) != '' THEN due_date ELSE plan_start_date END) as max_d
            FROM dispatches
-           WHERE project_id = ? AND stage_name = ? AND dispatch_status != '已撤销' AND plan_start_date != ''`
+           WHERE project_id = ? AND stage_name = ? AND dispatch_status NOT IN ('已撤销', '已顺延')
+             AND COALESCE(NULLIF(TRIM(plan_start_date), ''), due_date) != ''`
         )
         .get(projectId, st.stage_name) as { min_d: string | null; max_d: string | null } | undefined;
       const tsRange = db
@@ -328,10 +329,7 @@ export function validateStageAdjustments(
         beforeEndDate: curWin.endDate,
         afterStartDate: nextStart,
         afterEndDate: nextEnd,
-        deltaWeeks:
-          it.deltaWeeks !== undefined
-            ? Number(it.deltaWeeks)
-            : computedDeltaWeeks,
+        deltaWeeks: computedDeltaWeeks,
       });
     }
 
@@ -732,7 +730,6 @@ export async function generateBalanceAdvice(params: DemandSupplyPlanParams) {
 
         for (const deltaW of shiftCandidates) {
           if (evalCount >= 40) break;
-          evalCount += 1;
           const newStartDate = addDaysIso(bw.startDate, deltaW * 7);
           const newEndDate = addDaysIso(bw.endDate, deltaW * 7);
           const candidateItems: StageAdjustmentInput[] = [
@@ -820,6 +817,7 @@ export async function generateBalanceAdvice(params: DemandSupplyPlanParams) {
           for (const ci of candidateItems) {
             trialOverrides[ci.stageId] = { planStartDate: ci.newStartDate, planEndDate: ci.newEndDate };
           }
+          evalCount += 1;
           const trialPlan = buildDemandSupplyPlan({
             ...weekParams,
             virtualStageOverrides: trialOverrides,
@@ -857,7 +855,7 @@ export async function generateBalanceAdvice(params: DemandSupplyPlanParams) {
     .filter((b: any) => b.tensionStatus === '紧张')
     .map((b: any) => b.weekCode);
   const urgentProjects = candidateProjects
-    .filter((p) => p.cycle_tag === '紧急' || p.importance_tag === '重要')
+    .filter((p) => p.cycle_tag === '紧急')
     .map((p) => p.name);
 
   if (afterMetrics.totalOtStdHours > 0) {
@@ -1064,8 +1062,145 @@ export function applyMasterPlanAdjustments(
     throw new Error(validation.errors.join('；'));
   }
 
+  const nowStr = getLocalDateTimeStr();
+  const todayDateStr = nowStr.slice(0, 10);
+  let scenarioCode = '';
+  let scenarioDefaultParams: DemandSupplyPlanParams = {};
+  if (payload.scenarioId) {
+    const sc = db
+      .prepare(
+        `SELECT id, scenario_code, status, params_json, items_json, project_status_changes_json
+         FROM master_plan_scenarios WHERE id = ?`
+      )
+      .get(Number(payload.scenarioId)) as
+      | {
+          id: number;
+          scenario_code: string;
+          status: string;
+          params_json: string;
+          items_json: string;
+          project_status_changes_json: string;
+        }
+      | undefined;
+    if (!sc) {
+      throw new Error(`候选方案 #${payload.scenarioId} 不存在`);
+    }
+    if (sc.status !== '草稿') {
+      throw new Error(`候选方案 ${sc.scenario_code} 当前状态为「${sc.status}」，不可重复回写`);
+    }
+    scenarioCode = sc.scenario_code;
+    try {
+      const parsedP = JSON.parse(sc.params_json || '{}');
+      if (parsedP && typeof parsedP === 'object') scenarioDefaultParams = parsedP;
+    } catch {
+      scenarioDefaultParams = {};
+    }
+
+    let savedStages: any[] = [];
+    let savedStatuses: any[] = [];
+    try {
+      const parsedItems = JSON.parse(sc.items_json || '[]');
+      if (Array.isArray(parsedItems)) savedStages = parsedItems;
+    } catch {
+      savedStages = [];
+    }
+    try {
+      const parsedStatuses = JSON.parse(sc.project_status_changes_json || '[]');
+      if (Array.isArray(parsedStatuses)) savedStatuses = parsedStatuses;
+    } catch {
+      savedStatuses = [];
+    }
+
+    const expectedStageMap = new Map<
+      number,
+      { afterStartDate: string; afterEndDate: string; beforeStartDate: string; beforeEndDate: string }
+    >();
+    for (const sItem of savedStages) {
+      const sid = Number(sItem?.stageId);
+      if (sid > 0) {
+        expectedStageMap.set(sid, {
+          afterStartDate: String(sItem.afterStartDate || sItem.newStartDate || '').trim(),
+          afterEndDate: String(sItem.afterEndDate || sItem.newEndDate || '').trim(),
+          beforeStartDate: String(sItem.beforeStartDate || '').trim(),
+          beforeEndDate: String(sItem.beforeEndDate || '').trim(),
+        });
+      }
+    }
+    const expectedStatusMap = new Map<number, { targetStatus: string; beforeStatus: string }>();
+    for (const stItem of savedStatuses) {
+      const pid = Number(stItem?.projectId);
+      const tgt = String(stItem?.targetStatus || stItem?.afterStatus || '').trim();
+      if (pid > 0 && tgt) {
+        expectedStatusMap.set(pid, {
+          targetStatus: tgt,
+          beforeStatus: String(stItem?.beforeStatus || '').trim(),
+        });
+      }
+    }
+
+    const mismatchErr = () =>
+      new Error(`提交的调整项与候选方案 ${sc.scenario_code} 不一致，请重新载入该方案后再回写`);
+    const staleErr = () =>
+      new Error(`候选方案 ${sc.scenario_code} 对应的底层项目排期或状态在保存草稿后已发生变化，请重新载入方案确认后再回写`);
+
+    const submittedStageIds = new Set<number>();
+    for (const it of items) {
+      const sid = Number(it.stageId);
+      submittedStageIds.add(sid);
+      const expected = expectedStageMap.get(sid);
+      if (it.decision === '采纳' || it.decision === '修改后采纳') {
+        if (!expected) throw mismatchErr();
+        if (
+          it.decision === '采纳' &&
+          (String(it.afterStartDate || '').trim() !== expected.afterStartDate ||
+            String(it.afterEndDate || '').trim() !== expected.afterEndDate)
+        ) {
+          throw mismatchErr();
+        }
+        if (expected.beforeStartDate && expected.beforeEndDate) {
+          const curProj = db.prepare(`SELECT * FROM projects WHERE id = ?`).get(Number(it.projectId)) as Record<string, any> | undefined;
+          if (curProj) {
+            const curStages = db
+              .prepare(`SELECT * FROM project_stages WHERE project_id = ? ORDER BY stage_order ASC, id ASC`)
+              .all(Number(it.projectId)) as Record<string, any>[];
+            const curWins = resolveProjectStageWindows(curProj, curStages);
+            const curWin = curWins.find((w) => w.stageId === sid);
+            if (!curWin || curWin.startDate !== expected.beforeStartDate || curWin.endDate !== expected.beforeEndDate) {
+              throw staleErr();
+            }
+          }
+        }
+      }
+    }
+    for (const sid of expectedStageMap.keys()) {
+      if (!submittedStageIds.has(sid)) throw mismatchErr();
+    }
+
+    const submittedStatusProjIds = new Set<number>();
+    for (const scItem of statusChanges) {
+      const pid = Number(scItem.projectId);
+      submittedStatusProjIds.add(pid);
+      const expectedSt = expectedStatusMap.get(pid);
+      if (scItem.decision === '采纳') {
+        if (!expectedSt || String(scItem.targetStatus) !== expectedSt.targetStatus) {
+          throw mismatchErr();
+        }
+        if (expectedSt.beforeStatus) {
+          const curProj = db.prepare(`SELECT status FROM projects WHERE id = ?`).get(pid) as { status: string } | undefined;
+          if (!curProj || curProj.status !== expectedSt.beforeStatus) {
+            throw staleErr();
+          }
+        }
+      }
+    }
+    for (const pid of expectedStatusMap.keys()) {
+      if (!submittedStatusProjIds.has(pid)) throw mismatchErr();
+    }
+  }
+
   const evalParams: DemandSupplyPlanParams = {
-    ...(payload.params || {}),
+    ...scenarioDefaultParams,
+    ...(payload.params && Object.keys(payload.params).length > 0 ? payload.params : {}),
     granularity: 'week',
   };
   const beforeMetric = computePlanMetrics(buildDemandSupplyPlan(evalParams)).sumAbsGapRate;
@@ -1083,105 +1218,6 @@ export function applyMasterPlanAdjustments(
       virtualProjectStatusOverrides,
     })
   ).sumAbsGapRate;
-
-  const nowStr = getLocalDateTimeStr();
-  const todayDateStr = nowStr.slice(0, 10);
-  let scenarioCode = '';
-  if (payload.scenarioId) {
-    const sc = db
-      .prepare(
-        `SELECT id, scenario_code, status, items_json, project_status_changes_json
-         FROM master_plan_scenarios WHERE id = ?`
-      )
-      .get(Number(payload.scenarioId)) as
-      | {
-          id: number;
-          scenario_code: string;
-          status: string;
-          items_json: string;
-          project_status_changes_json: string;
-        }
-      | undefined;
-    if (!sc) {
-      throw new Error(`候选方案 #${payload.scenarioId} 不存在`);
-    }
-    if (sc.status !== '草稿') {
-      throw new Error(`候选方案 ${sc.scenario_code} 当前状态为「${sc.status}」，不可重复回写`);
-    }
-    scenarioCode = sc.scenario_code;
-
-    let savedStages: any[] = [];
-    let savedStatuses: any[] = [];
-    try {
-      const parsedItems = JSON.parse(sc.items_json || '[]');
-      if (Array.isArray(parsedItems)) savedStages = parsedItems;
-    } catch {
-      savedStages = [];
-    }
-    try {
-      const parsedStatuses = JSON.parse(sc.project_status_changes_json || '[]');
-      if (Array.isArray(parsedStatuses)) savedStatuses = parsedStatuses;
-    } catch {
-      savedStatuses = [];
-    }
-
-    const expectedStageMap = new Map<number, { afterStartDate: string; afterEndDate: string }>();
-    for (const sItem of savedStages) {
-      const sid = Number(sItem?.stageId);
-      if (sid > 0) {
-        expectedStageMap.set(sid, {
-          afterStartDate: String(sItem.afterStartDate || sItem.newStartDate || '').trim(),
-          afterEndDate: String(sItem.afterEndDate || sItem.newEndDate || '').trim(),
-        });
-      }
-    }
-    const expectedStatusMap = new Map<number, string>();
-    for (const stItem of savedStatuses) {
-      const pid = Number(stItem?.projectId);
-      const tgt = String(stItem?.targetStatus || stItem?.afterStatus || '').trim();
-      if (pid > 0 && tgt) {
-        expectedStatusMap.set(pid, tgt);
-      }
-    }
-
-    const mismatchErr = () =>
-      new Error(`提交的调整项与候选方案 ${sc.scenario_code} 不一致，请重新载入该方案后再回写`);
-
-    const submittedStageIds = new Set<number>();
-    for (const it of items) {
-      const sid = Number(it.stageId);
-      submittedStageIds.add(sid);
-      const expected = expectedStageMap.get(sid);
-      if (it.decision === '采纳' || it.decision === '修改后采纳') {
-        if (!expected) throw mismatchErr();
-        if (
-          it.decision === '采纳' &&
-          (String(it.afterStartDate || '').trim() !== expected.afterStartDate ||
-            String(it.afterEndDate || '').trim() !== expected.afterEndDate)
-        ) {
-          throw mismatchErr();
-        }
-      }
-    }
-    for (const sid of expectedStageMap.keys()) {
-      if (!submittedStageIds.has(sid)) throw mismatchErr();
-    }
-
-    const submittedStatusProjIds = new Set<number>();
-    for (const scItem of statusChanges) {
-      const pid = Number(scItem.projectId);
-      submittedStatusProjIds.add(pid);
-      if (scItem.decision === '采纳') {
-        const expectedTgt = expectedStatusMap.get(pid);
-        if (!expectedTgt || String(scItem.targetStatus) !== expectedTgt) {
-          throw mismatchErr();
-        }
-      }
-    }
-    for (const pid of expectedStatusMap.keys()) {
-      if (!submittedStatusProjIds.has(pid)) throw mismatchErr();
-    }
-  }
 
   // Snapshot all project/stage baselines BEFORE any UPDATE so before_start/end never collapse
   const projRowMap = new Map<number, Record<string, any>>();

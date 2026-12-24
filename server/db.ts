@@ -778,6 +778,7 @@ export function initSchema(targetDb: DatabaseSync = db): void {
       explanation TEXT NOT NULL DEFAULT '',
       supplementary_json TEXT NOT NULL DEFAULT '[]',
       created_by TEXT NOT NULL DEFAULT '',
+      created_by_user_id INTEGER DEFAULT NULL,
       created_role TEXT NOT NULL DEFAULT '',
       applied_by TEXT NOT NULL DEFAULT '',
       applied_at TEXT NOT NULL DEFAULT '',
@@ -819,6 +820,9 @@ export function initSchema(targetDb: DatabaseSync = db): void {
   const scnCols = targetDb.prepare(`PRAGMA table_info(master_plan_scenarios)`).all() as { name: string }[];
   if (!scnCols.some((c) => c.name === 'project_status_changes_json')) {
     targetDb.exec(`ALTER TABLE master_plan_scenarios ADD COLUMN project_status_changes_json TEXT NOT NULL DEFAULT '[]';`);
+  }
+  if (!scnCols.some((c) => c.name === 'created_by_user_id')) {
+    targetDb.exec(`ALTER TABLE master_plan_scenarios ADD COLUMN created_by_user_id INTEGER DEFAULT NULL;`);
   }
   const adjCols = targetDb.prepare(`PRAGMA table_info(master_plan_adjustments)`).all() as { name: string }[];
   if (!adjCols.some((c) => c.name === 'change_type')) {

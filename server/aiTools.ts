@@ -1192,15 +1192,36 @@ export function executeAiTool(
       .sort((a, b) => b[1].totalGapHours - a[1].totalGapHours)
       .slice(0, 3)
       .map(([jobRole, stat]) => ({ jobRole, ...stat }));
-    const scenarioCnt = (db.prepare(`SELECT COUNT(*) as c FROM master_plan_scenarios`).get() as { c: number }).c;
-    const adjCnt = (db.prepare(`SELECT COUNT(*) as c FROM master_plan_adjustments`).get() as { c: number }).c;
+    const scenarioCnt =
+      role === 'pm'
+        ? (
+            db
+              .prepare(
+                `SELECT COUNT(*) as c FROM master_plan_scenarios
+                 WHERE created_by_user_id = ? OR (created_by_user_id IS NULL AND created_by = ?)`
+              )
+              .get(user.userId, user.displayName) as { c: number }
+          ).c
+        : (db.prepare(`SELECT COUNT(*) as c FROM master_plan_scenarios`).get() as { c: number }).c;
+    const adjCnt =
+      role === 'pm'
+        ? (
+            db
+              .prepare(
+                `SELECT COUNT(*) as c FROM master_plan_adjustments a
+                 JOIN projects p ON p.id = a.project_id
+                 WHERE p.pm_user_id = ?`
+              )
+              .get(user.userId) as { c: number }
+          ).c
+        : (db.prepare(`SELECT COUNT(*) as c FROM master_plan_adjustments`).get() as { c: number }).c;
 
     return {
       toolName,
-      summaryLabel: `已实时测算 ${sw} 起未来 6 周主计划负荷`,
+      summaryLabel: `已实时测算 ${plan.startWeek} 起未来 6 周主计划负荷`,
       citations: [{ id: 'master-plan', title: '10-人力资源主计划与派工指引使用说明' }],
       data: {
-        startWeek: sw,
+        startWeek: plan.startWeek,
         kpis,
         tenseWeeks,
         bottleneckRoles,

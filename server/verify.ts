@@ -15227,7 +15227,9 @@ async function run() {
 
     console.log('✅ Test 63 (Suite 62 终验 7 项收尾：横向防自审 role !== admin + 改名级联/CSV容错/工作台去重 63a-63c) 验证通过');
 
-    console.log('✅ 全部 63 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
+    await runTest64({ db, req, adminToken, pmToken, dispToken });
+
+    console.log('✅ 全部 64 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
   } finally {
     server.close();
     try {
@@ -15252,6 +15254,360 @@ async function run() {
       }
     }
   }
+}
+
+async function runTest64(ctx: {
+  db: DatabaseSync;
+  req: (url: string, init?: RequestInit, token?: string) => Promise<{ status: number; data: any }>;
+  adminToken: string;
+  pmToken: string;
+  dispToken: string;
+}) {
+  const { db, req, adminToken, pmToken, dispToken } = ctx;
+  // =========================================================================
+  // Test 64: 人力资源主计划全栈深修回归验证 (64a-64e)
+  // =========================================================================
+  // 64a: 正常周期 (+0%~+15%) remainingHardGapHours 恒为 0；按月汇总 satOtBaseHours >= satOtStdHours
+  const p64a = await req(
+    '/api/projects',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        projectCode: 'P64-HARDGAP',
+        name: 'Test64硬缺口与加班人次口径',
+        customerBusiness: '新能源锂电产线(升级)',
+        projectCategory: '技术研发类',
+        templateCategory: '自定义',
+        leadEngineerId: 1,
+        pmUserId: 3,
+        applyTemplate: false,
+        planStartDate: '2030-01-07',
+        planD3Date: '2030-02-01',
+        budgetHours: 160,
+        cycleTag: '标准',
+        importanceTag: '标准',
+        stages: [
+          { stageName: '阶段一', hoursRatio: 100, plannedHours: 160, planStartDate: '2030-01-07', planEndDate: '2030-01-25' },
+        ],
+      }),
+    },
+    adminToken
+  );
+  assert.equal(p64a.status, 201);
+  const mp64aWeek = await req(
+    `/api/master-plan/demand-by-week?granularity=week&startWeek=2030-W02&horizon=4&projectId=${p64a.data.id}`,
+    {},
+    adminToken
+  );
+  assert.equal(mp64aWeek.status, 200);
+  for (const b of mp64aWeek.data.buckets || []) {
+    if (b.tensionStatus !== '紧张' && Number(b.normalSupplyHours || 0) > 0) {
+      assert.equal(
+        Number(b.remainingHardGapHours || 0),
+        0,
+        `64a: 正常/闲置周 ${b.weekCode} 不得误报超56h极限硬缺口，实际 ${b.remainingHardGapHours}`
+      );
+    }
+  }
+  const mp64aMonth = await req(
+    '/api/master-plan/demand-by-week?granularity=month&startWeek=2030-W02&horizon=2',
+    {},
+    adminToken
+  );
+  assert.equal(mp64aMonth.status, 200);
+  for (const b of mp64aMonth.data.buckets || []) {
+    if (Number(b.satOtStdHours || 0) > 0) {
+      assert.ok(
+        Number(b.satOtBaseHours || 0) >= Number(b.satOtStdHours || 0),
+        `64a: 月视角周六考勤加班工时 (${b.satOtBaseHours}) 不可小于标准工时 (${b.satOtStdHours})`
+      );
+    }
+  }
+
+  // 64b: 独立起止日显式需求在模拟中保持固定（与回写一致）且按月拆分采用需求自身起止日
+  const p64b = await req(
+    '/api/projects',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        projectCode: 'P64-INDEP',
+        name: 'Test64独立日期需求不漂移',
+        customerBusiness: '新能源锂电产线(升级)',
+        projectCategory: '技术研发类',
+        templateCategory: '自定义',
+        leadEngineerId: 1,
+        pmUserId: 3,
+        applyTemplate: false,
+        planStartDate: '2030-03-04',
+        planD3Date: '2030-06-28',
+        budgetHours: 120,
+        cycleTag: '标准',
+        importanceTag: '标准',
+        stages: [
+          { stageName: '研发设计', hoursRatio: 50, plannedHours: 80, planStartDate: '2030-04-01', planEndDate: '2030-04-26' },
+          { stageName: '集成测试', hoursRatio: 50, plannedHours: 40, planStartDate: '2030-05-20', planEndDate: '2030-06-14' },
+        ],
+      }),
+    },
+    adminToken
+  );
+  assert.equal(p64b.status, 201);
+  db.prepare(`DELETE FROM project_stages WHERE project_id = ?`).run(p64b.data.id);
+  db.prepare(
+    `INSERT INTO project_stages (project_id, stage_order, stage_name, hours_ratio, planned_hours, plan_start_date, plan_end_date, stage_status)
+     VALUES (?, 1, '研发设计', 60, 80, '2030-04-01', '2030-04-26', '未开始'),
+            (?, 2, '集成测试', 40, 40, '2030-05-20', '2030-06-14', '未开始')`
+  ).run(p64b.data.id, p64b.data.id);
+  const p64bDetail = (await req(`/api/projects/${p64b.data.id}`, {}, adminToken)).data;
+  const p64bStages = p64bDetail.stages;
+  const p64bBaseSim = await req(
+    '/api/master-plan/simulate',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        params: { granularity: 'week', startWeek: '2030-W14', horizon: 12, projectId: p64b.data.id },
+        items: [],
+      }),
+    },
+    adminToken
+  );
+  assert.equal(p64bBaseSim.status, 200);
+  const p64bGanttStages = (p64bBaseSim.data.ganttProjects || [])[0]?.stages || [];
+  const addDays64 = (iso: string, d: number) => {
+    const dt = new Date(`${iso}T00:00:00Z`);
+    dt.setUTCDate(dt.getUTCDate() + d);
+    return dt.toISOString().slice(0, 10);
+  };
+  // 在阶段0下挂载一条仅在 4 月 (2030-04-01 ~ 2030-04-30) 的独立日期需求 (40h)
+  db.prepare(
+    `INSERT INTO project_role_demands (project_id, stage_name, job_role, exp_level, demand_hours, plan_start_date, plan_end_date, fulfill_status)
+     VALUES (?, ?, '机械', '工程师', 40, '2030-04-01', '2030-04-30', '待定')`
+  ).run(p64b.data.id, p64bStages[0].stage_name);
+  // 模拟将阶段0前拉 1 周至 2030-03-25 ~ 2030-04-08：4月独立需求不得随虚拟阶段前移到 W13 (3月)
+  const firstGStg64 = p64bGanttStages[0];
+  const sim64b = await req(
+    '/api/master-plan/simulate',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        params: { granularity: 'week', startWeek: '2030-W13', horizon: 12, projectId: p64b.data.id },
+        items: [
+          {
+            projectId: p64b.data.id,
+            stageId: firstGStg64.stageId,
+            newStartDate: addDays64(firstGStg64.baseStartDate, -7),
+            newEndDate: addDays64(firstGStg64.baseEndDate, -7),
+          },
+        ],
+      }),
+    },
+    adminToken
+  );
+  assert.equal(sim64b.status, 200, `sim64b failed: ${JSON.stringify(sim64b.data)}`);
+  const w14Sim64b = (sim64b.data.simulated?.buckets || []).find((b: any) => b.weekCode === '2030-W14');
+  assert.ok(Number(w14Sim64b?.demandHours || 0) >= 8, `64b: 独立日期4月需求应留在W14，实际 ${w14Sim64b?.demandHours}`);
+  const mp64bMonth = await req(
+    `/api/master-plan/demand-by-week?granularity=month&startWeek=2030-W14&horizon=2&projectId=${p64b.data.id}`,
+    {},
+    adminToken
+  );
+  assert.equal(mp64bMonth.status, 200);
+  const apr64b = (mp64bMonth.data.buckets || []).find((b: any) => b.weekCode === '2030-04');
+  assert.ok(Number(apr64b?.demandHours || 0) >= 40, `64b: 4月独立需求不得跨月漏到5月，实际4月 ${apr64b?.demandHours}`);
+
+  // 64c: 月度减员按岗位先归零截断，不倒扣其他岗位
+  const negRoleRes = await req(
+    '/api/future-supply',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        scopeType: 'month_role',
+        periodKey: '2030-07',
+        changeType: '减员',
+        jobRole: '维保调试',
+        expLevel: '工程师',
+        deltaHeadcount: 99,
+        notes: '64c 超额减员按岗位截断验证',
+      }),
+    },
+    adminToken
+  );
+  assert.equal(negRoleRes.status, 201);
+  const mp64cAll = await req('/api/master-plan/demand-by-week?granularity=month&startWeek=2030-W27&horizon=1', {}, adminToken);
+  const mp64cMech = await req('/api/master-plan/demand-by-week?granularity=month&startWeek=2030-W27&horizon=1&series=机械系列', {}, adminToken);
+  const mp64cElec = await req('/api/master-plan/demand-by-week?granularity=month&startWeek=2030-W27&horizon=1&series=电气系列', {}, adminToken);
+  const mp64cSoft = await req('/api/master-plan/demand-by-week?granularity=month&startWeek=2030-W27&horizon=1&series=软件系列', {}, adminToken);
+  const mp64cOther = await req('/api/master-plan/demand-by-week?granularity=month&startWeek=2030-W27&horizon=1&series=其他系列', {}, adminToken);
+  const julAll = Number(mp64cAll.data.buckets?.[0]?.normalSupplyHours || 0);
+  const julSumSeries =
+    Number(mp64cMech.data.buckets?.[0]?.normalSupplyHours || 0) +
+    Number(mp64cElec.data.buckets?.[0]?.normalSupplyHours || 0) +
+    Number(mp64cSoft.data.buckets?.[0]?.normalSupplyHours || 0) +
+    Number(mp64cOther.data.buckets?.[0]?.normalSupplyHours || 0);
+  assert.ok(Math.abs(julAll - julSumSeries) <= 1.0, `64c: 超额减员不得倒扣其他岗位，全员=${julAll}, 四系列和=${julSumSeries}`);
+  await req(`/api/future-supply/${negRoleRes.data.id}`, { method: 'DELETE' }, adminToken);
+
+  // 64d: 草稿过期冲突检测 + 非方案条目采纳拦截 + PM 草稿按 userId 隔离
+  const scn64d = await req(
+    '/api/master-plan/scenarios',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        name: '64d过期冲突检测草稿',
+        sourceType: '手工拖拽',
+        params: { startWeek: '2030-W13', horizon: 12, projectId: p64b.data.id },
+        items: [
+          {
+            projectId: p64b.data.id,
+            stageId: firstGStg64.stageId,
+            newStartDate: addDays64(firstGStg64.baseStartDate, -7),
+            newEndDate: addDays64(firstGStg64.baseEndDate, -7),
+          },
+        ],
+      }),
+    },
+    pmToken
+  );
+  assert.equal(scn64d.status, 201, `scn64d failed: ${JSON.stringify(scn64d.data)}`);
+  const foreignAdopt64d = await req(
+    '/api/master-plan/apply',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        scenarioId: scn64d.data.id,
+        sourceType: '手工拖拽',
+        params: { startWeek: '2030-W13', horizon: 12, projectId: p64b.data.id },
+        items: [
+          {
+            projectId: p64b.data.id,
+            stageId: firstGStg64.stageId,
+            decision: '驳回',
+            afterStartDate: addDays64(firstGStg64.baseStartDate, -7),
+            afterEndDate: addDays64(firstGStg64.baseEndDate, -7),
+            reason: '驳回原项',
+          },
+          {
+            projectId: p64b.data.id,
+            stageId: p64bGanttStages[1].stageId,
+            decision: '采纳',
+            afterStartDate: p64bGanttStages[1].baseStartDate,
+            afterEndDate: p64bGanttStages[1].baseEndDate,
+            reason: '伪造非方案内采纳项',
+          },
+        ],
+      }),
+    },
+    dispToken
+  );
+  assert.equal(foreignAdopt64d.status, 400, '64d: 方案外采纳条目不得混入 scenarioId 回写');
+
+  const modStg64d = await req(
+    `/api/projects/${p64b.data.id}/stages/${firstGStg64.stageId}/schedule`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({
+        planStartDate: addDays64(firstGStg64.baseStartDate, -2),
+        planEndDate: addDays64(firstGStg64.baseEndDate, -2),
+      }),
+    },
+    adminToken
+  );
+  assert.equal(modStg64d.status, 200);
+  const staleApply64d = await req(
+    '/api/master-plan/apply',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        scenarioId: scn64d.data.id,
+        sourceType: '手工拖拽',
+        params: { startWeek: '2030-W13', horizon: 12, projectId: p64b.data.id },
+        items: [
+          {
+            projectId: p64b.data.id,
+            stageId: firstGStg64.stageId,
+            decision: '采纳',
+            afterStartDate: addDays64(firstGStg64.baseStartDate, -7),
+            afterEndDate: addDays64(firstGStg64.baseEndDate, -7),
+            reason: '尝试回写过期草稿',
+          },
+        ],
+      }),
+    },
+    dispToken
+  );
+  assert.equal(staleApply64d.status, 400, '64d: 底层阶段排期已变更后，回写过期草稿必须拦截');
+
+  const pmUserObj64 = db.prepare(`SELECT display_name FROM users WHERE username = 'pm_chen'`).get() as { display_name: string };
+  const dupPm64 = await req(
+    '/api/users',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        username: 'pm_dup_64',
+        password: 'password123',
+        displayName: pmUserObj64.display_name,
+        role: 'pm',
+      }),
+    },
+    adminToken
+  );
+  assert.equal(dupPm64.status, 201);
+  const dupPmLogin64 = await req('/api/auth/login', { method: 'POST', body: JSON.stringify({ username: 'pm_dup_64', password: 'password123' }) }, '');
+  assert.equal(dupPmLogin64.status, 200);
+  const dupList64 = await req('/api/master-plan/scenarios', {}, dupPmLogin64.data.token);
+  assert.equal(
+    (dupList64.data.scenarios || []).some((s: any) => Number(s.id) === Number(scn64d.data.id)),
+    false,
+    '64d: 同名其他 PM 不得看到本人草稿'
+  );
+  const dupDel64 = await req(`/api/master-plan/scenarios/${scn64d.data.id}`, { method: 'DELETE' }, dupPmLogin64.data.token);
+  assert.equal(dupDel64.status, 403, '64d: 同名其他 PM 不得删除本人草稿');
+
+  // 64e: 旧主计划长周期不压缩进短窗口 + 支持 16 周/12 月 + 全年折线图保留全周期需求
+  const p64e = await req(
+    '/api/projects',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        projectCode: 'P64-SPREAD',
+        name: 'Test64长周期均摊与全周期趋势',
+        customerBusiness: '新能源锂电产线(升级)',
+        projectCategory: '技术研发类',
+        templateCategory: '自定义',
+        leadEngineerId: 1,
+        pmUserId: 3,
+        applyTemplate: false,
+        planStartDate: '2031-01-06',
+        planD3Date: '2031-06-27',
+        budgetHours: 500,
+        cycleTag: '标准',
+        importanceTag: '标准',
+        stages: [
+          { stageName: '已完成阶段', hoursRatio: 20, plannedHours: 100, planStartDate: '2031-01-06', planEndDate: '2031-01-31' },
+          { stageName: '后续阶段', hoursRatio: 80, plannedHours: 400, planStartDate: '2031-02-03', planEndDate: '2031-06-27' },
+        ],
+      }),
+    },
+    adminToken
+  );
+  assert.equal(p64e.status, 201);
+  db.prepare(`UPDATE project_stages SET stage_status = '已完成' WHERE project_id = ? AND stage_name = '已完成阶段'`).run(p64e.data.id);
+  db.prepare(
+    `INSERT INTO project_role_demands (project_id, stage_name, job_role, exp_level, demand_hours)
+     VALUES (?, '全周期', '软件', '工程师', 200), (?, '已完成阶段', '机械', '工程师', 100)`
+  ).run(p64e.data.id, p64e.data.id);
+  const mp64e4w = await req('/api/master-plan?granularity=week&startWeek=2031-W02&horizon=4&jobRole=软件', {}, adminToken);
+  const mp64e16w = await req('/api/master-plan?granularity=week&startWeek=2031-W02&horizon=16&jobRole=软件', {}, adminToken);
+  assert.equal(mp64e16w.data.buckets.length, 16, '64e: 主计划 /api/master-plan 应完整支持 16 周');
+  const mp64e12m = await req('/api/master-plan?granularity=month&startWeek=2031-W02&horizon=12', {}, adminToken);
+  assert.equal(mp64e12m.data.buckets.length, 12, '64e: 主计划 /api/master-plan 应完整支持 12 个月');
+  const w02Demand4 = Number(mp64e4w.data.roleBalanceMatrix?.find((r: any) => r.jobRole === '软件')?.cells?.['2031-W02']?.demandHours || 0);
+  const w02Demand16 = Number(mp64e16w.data.roleBalanceMatrix?.find((r: any) => r.jobRole === '软件')?.cells?.['2031-W02']?.demandHours || 0);
+  assert.ok(Math.abs(w02Demand4 - w02Demand16) <= 0.5, `64e: 切换规划周期 4w->16w 不得改变首周摊分需求 (${w02Demand4} vs ${w02Demand16})`);
+  const tr64e = await req('/api/master-plan/trend?year=2031&period=month&jobRole=软件', {}, adminToken);
+  assert.ok(Number(tr64e.data.summary?.totalDemand || 0) >= 190, `64e: 全年折线图不得丢弃全周期软件需求，实际 ${tr64e.data.summary?.totalDemand}`);
+
+  console.log('✅ Test 64 (人力资源主计划全栈深修回归：硬缺口/加班人次/独立需求/按岗截断/过期草稿/userId鉴权/长周期摊分 64a-64e) 验证通过');
 }
 
 run().catch((err) => {

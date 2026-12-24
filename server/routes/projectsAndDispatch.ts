@@ -7920,42 +7920,95 @@ projectsAndDispatchRouter.get(
     const rows = (
       req.user!.role === 'pm'
         ? db
-            .prepare(`SELECT * FROM master_plan_scenarios WHERE created_by = ? ORDER BY id DESC LIMIT 30`)
-            .all(req.user!.displayName)
+            .prepare(
+              `SELECT * FROM master_plan_scenarios
+               WHERE created_by_user_id = ? OR (created_by_user_id IS NULL AND created_by = ?)
+               ORDER BY id DESC LIMIT 30`
+            )
+            .all(req.user!.userId, req.user!.displayName)
         : db.prepare(`SELECT * FROM master_plan_scenarios ORDER BY id DESC LIMIT 30`).all()
     ) as Record<string, any>[];
     res.json({
-      scenarios: rows.map((r) => ({
-        ...r,
-        params: (() => {
-          try {
-            return JSON.parse(r.params_json || '{}');
-          } catch {
-            return {};
+      scenarios: rows.map((r) => {
+        let parsedItems: any[] = [];
+        try {
+          const p = JSON.parse(r.items_json || '[]');
+          if (Array.isArray(p)) parsedItems = p;
+        } catch {
+          parsedItems = [];
+        }
+        let parsedStatuses: any[] = [];
+        try {
+          const s = JSON.parse(r.project_status_changes_json || '[]');
+          if (Array.isArray(s)) parsedStatuses = s;
+        } catch {
+          parsedStatuses = [];
+        }
+        let isStale = false;
+        if (r.status === '草稿') {
+          const projCache = new Map<number, { proj: any; wins: any[] }>();
+          const getProjWins = (pid: number) => {
+            if (!projCache.has(pid)) {
+              const proj = db.prepare(`SELECT * FROM projects WHERE id = ?`).get(pid) as Record<string, any> | undefined;
+              const stages = proj
+                ? (db
+                    .prepare(`SELECT * FROM project_stages WHERE project_id = ? ORDER BY stage_order ASC, id ASC`)
+                    .all(pid) as Record<string, any>[])
+                : [];
+              const wins = proj ? resolveProjectStageWindows(proj, stages) : [];
+              projCache.set(pid, { proj, wins });
+            }
+            return projCache.get(pid)!;
+          };
+          for (const it of parsedItems) {
+            const pid = Number(it?.projectId);
+            const sid = Number(it?.stageId);
+            const bs = String(it?.beforeStartDate || '').trim();
+            const be = String(it?.beforeEndDate || '').trim();
+            if (pid > 0 && sid > 0 && bs && be) {
+              const { wins } = getProjWins(pid);
+              const cur = wins.find((w) => w.stageId === sid);
+              if (!cur || cur.startDate !== bs || cur.endDate !== be) {
+                isStale = true;
+                break;
+              }
+            }
           }
-        })(),
-        items: (() => {
-          try {
-            return JSON.parse(r.items_json || '[]');
-          } catch {
-            return [];
+          if (!isStale) {
+            for (const st of parsedStatuses) {
+              const pid = Number(st?.projectId);
+              const bst = String(st?.beforeStatus || '').trim();
+              if (pid > 0 && bst) {
+                const { proj } = getProjWins(pid);
+                if (!proj || proj.status !== bst) {
+                  isStale = true;
+                  break;
+                }
+              }
+            }
           }
-        })(),
-        projectStatusChanges: (() => {
-          try {
-            return JSON.parse(r.project_status_changes_json || '[]');
-          } catch {
-            return [];
-          }
-        })(),
-        supplementary: (() => {
-          try {
-            return JSON.parse(r.supplementary_json || '[]');
-          } catch {
-            return [];
-          }
-        })(),
-      })),
+        }
+        return {
+          ...r,
+          isStale,
+          params: (() => {
+            try {
+              return JSON.parse(r.params_json || '{}');
+            } catch {
+              return {};
+            }
+          })(),
+          items: parsedItems,
+          projectStatusChanges: parsedStatuses,
+          supplementary: (() => {
+            try {
+              return JSON.parse(r.supplementary_json || '[]');
+            } catch {
+              return [];
+            }
+          })(),
+        };
+      }),
     });
   }
 );
@@ -8010,7 +8063,25 @@ projectsAndDispatchRouter.post(
     const cleanSource = ['AI建议', '手工拖拽', '混合模拟'].includes(String(sourceType))
       ? String(sourceType)
       : '混合模拟';
-    const sim = simulateMasterPlan(params || {}, itemsArr, statusArr);
+    const rawParams = params && typeof params === 'object' ? params : {};
+    const cleanStartWeek = rawParams.startWeek ? normalizeWeekCode(String(rawParams.startWeek)) : '';
+    if (cleanStartWeek && !isValidWeekCode(cleanStartWeek)) {
+      res.status(400).json({ error: `无效起始周次：${rawParams.startWeek}` });
+      return;
+    }
+    const cleanParams: Record<string, any> = {
+      granularity: 'week',
+      horizon: Math.max(1, Math.min(24, Number(rawParams.horizon || 8) || 8)),
+      lifecycle:
+        rawParams.lifecycle === 'formal' || rawParams.lifecycle === 'presales' ? rawParams.lifecycle : 'all',
+    };
+    if (cleanStartWeek) cleanParams.startWeek = cleanStartWeek;
+    if (rawParams.series) cleanParams.series = String(rawParams.series);
+    if (rawParams.keyRoleOnly) cleanParams.keyRoleOnly = true;
+    if (rawParams.keyRoleType) cleanParams.keyRoleType = String(rawParams.keyRoleType);
+    if (rawParams.projectId) cleanParams.projectId = Number(rawParams.projectId);
+
+    const sim = simulateMasterPlan(cleanParams, itemsArr, statusArr);
     if (!sim.valid) {
       res.status(400).json({ error: sim.errors.join('；'), errors: sim.errors });
       return;
@@ -8025,18 +8096,19 @@ projectsAndDispatchRouter.post(
            before_tight_weeks, after_tight_weeks,
            before_ot_hours, after_ot_hours,
            before_hard_gap_hours, after_hard_gap_hours,
-           explanation, supplementary_json, created_by, created_role)
-         VALUES (?, ?, ?, '草稿', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           explanation, supplementary_json, created_by, created_by_user_id, created_role)
+         VALUES (?, ?, ?, '草稿', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         code,
         cleanName,
         cleanSource,
-        JSON.stringify(params || {}),
+        JSON.stringify(cleanParams),
         JSON.stringify(sim.items || []),
         JSON.stringify(
           (sim.projectStatusChanges || []).map((c: any) => ({
             projectId: c.projectId,
+            beforeStatus: c.beforeStatus,
             targetStatus: c.afterStatus,
           }))
         ),
@@ -8051,6 +8123,7 @@ projectsAndDispatchRouter.post(
         String(explanation || ''),
         JSON.stringify(Array.isArray(supplementaryAdvice) ? supplementaryAdvice : []),
         req.user!.displayName,
+        req.user!.userId,
         req.user!.role
       );
 
@@ -8073,13 +8146,28 @@ projectsAndDispatchRouter.delete(
   (req, res) => {
     const id = Number(req.params.id);
     const existing = db
-      .prepare(`SELECT scenario_code, name, status, created_by, created_role FROM master_plan_scenarios WHERE id = ?`)
-      .get(id) as { scenario_code: string; name: string; status: string; created_by: string; created_role: string } | undefined;
+      .prepare(
+        `SELECT scenario_code, name, status, created_by, created_by_user_id, created_role FROM master_plan_scenarios WHERE id = ?`
+      )
+      .get(id) as
+      | {
+          scenario_code: string;
+          name: string;
+          status: string;
+          created_by: string;
+          created_by_user_id: number | null;
+          created_role: string;
+        }
+      | undefined;
     if (!existing) {
       res.status(404).json({ error: '候选方案不存在' });
       return;
     }
-    if (req.user!.role === 'pm' && existing.created_by !== req.user!.displayName) {
+    const isOwnerPm =
+      existing.created_by_user_id != null
+        ? Number(existing.created_by_user_id) === Number(req.user!.userId)
+        : existing.created_by === req.user!.displayName;
+    if (req.user!.role === 'pm' && !isOwnerPm) {
       res.status(403).json({ error: '权限不足：PM 仅可删除本人保存的主计划草稿方案' });
       return;
     }

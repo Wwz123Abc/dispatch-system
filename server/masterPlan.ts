@@ -48,10 +48,10 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
 
   const horizon =
     granularity === 'week'
-      ? Math.max(1, Math.min(12, Number(params.horizon || 4)))
-      : Math.max(1, Math.min(6, Number(params.horizon || 3)));
+      ? Math.max(1, Math.min(24, Number(params.horizon || 4)))
+      : Math.max(1, Math.min(12, Number(params.horizon || 3)));
 
-  // 生成周次时间槽；月视图下覆盖对应月份范围内的全部周次，再按月聚合
+  // 生成周次时间槽；月视图下覆盖对应月份范围内的全部周次，再按工作日比例聚合
   let weekBuckets: string[] = [];
   let monthBuckets: string[] = [];
 
@@ -66,11 +66,11 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
     }
     const endMonth = monthBuckets[monthBuckets.length - 1];
     let cursor = weekCodeToDateRange(dateToWeekCode(`${startMonth}-01`)).start;
-    for (let i = 0; i < 32; i++) {
+    for (let i = 0; i < 64; i++) {
       const wc = dateToWeekCode(cursor);
       const mon = weekCodeToDateRange(wc).start.slice(0, 7);
       if (mon > endMonth) break;
-      if (monthBuckets.includes(mon) && !weekBuckets.includes(wc)) {
+      if (monthBuckets.some((mb) => getWeekMonthOverlapRatio(wc, mb) > 0) && !weekBuckets.includes(wc)) {
         weekBuckets.push(wc);
       }
       cursor = addDays(cursor, 7);
@@ -83,6 +83,10 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
   const weekToBucket = (wc: string): string => {
     if (granularity === 'week') return wc;
     return weekCodeToDateRange(wc).start.slice(0, 7);
+  };
+  const getBucketWeight = (wc: string, bucket: string): number => {
+    if (granularity === 'week') return wc === bucket ? 1 : 0;
+    return getWeekMonthOverlapRatio(wc, bucket);
   };
   const buckets = granularity === 'week' ? weekBuckets : monthBuckets;
 
@@ -132,9 +136,21 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
   const weeklySlices: WeeklyDemandSlice[] = [];
 
   for (const proj of activeProjects) {
-    const demands = db
-      .prepare(`SELECT * FROM project_role_demands WHERE project_id = ? ORDER BY id ASC`)
-      .all(proj.id) as Record<string, any>[];
+    const completedStages = new Set(
+      (
+        db
+          .prepare(`SELECT stage_name FROM project_stages WHERE project_id = ? AND stage_status = '已完成'`)
+          .all(proj.id) as { stage_name: string }[]
+      ).map((s) => String(s.stage_name || '').trim())
+    );
+    const demands = (
+      db
+        .prepare(`SELECT * FROM project_role_demands WHERE project_id = ? ORDER BY id ASC`)
+        .all(proj.id) as Record<string, any>[]
+    ).filter((d) => {
+      const stName = String(d.stage_name || '').trim();
+      return !stName || stName === '全周期' || !completedStages.has(stName);
+    });
 
     // 按 (岗位, 等级) 统计已承诺工时（取派工工时与已通过报工的较大值，再加上无派工关联的已通过报工，避免已派工未报工被重复排班）
     const committedByRoleLevelRows = db
@@ -163,27 +179,45 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
     let totalReportedAll = 0;
     for (const r of [...committedByRoleLevelRows, ...unlinkedRepRows]) {
       const h = Number(r.sum_h || 0);
-      const key = `${r.job_role}|${r.exp_level}`;
+      const normLvl = normalizeExpLevel(r.exp_level) || '工程师';
+      const key = `${r.job_role}|${normLvl}`;
       remainingByRoleLevel[key] = Number(((remainingByRoleLevel[key] || 0) + h).toFixed(2));
       totalReportedAll += h;
     }
 
+    const rawStart = String(proj.plan_start_date || '').slice(0, 10);
+    const startWeek = isValidIsoDate(rawStart) ? dateToWeekCode(rawStart) : weekBuckets[0];
     const rawD3 = String(proj.plan_d3_date || '').slice(0, 10);
     const d3Week = isValidIsoDate(rawD3) ? dateToWeekCode(rawD3) : weekBuckets[weekBuckets.length - 1];
     const isUrgent = d3Week < weekBuckets[0];
-    let targetWeeks = weekBuckets.filter((w) => w <= d3Week);
-    if (targetWeeks.length === 0) {
-      targetWeeks = [weekBuckets[0]];
+    if (startWeek > weekBuckets[weekBuckets.length - 1]) {
+      continue;
     }
+    const spanStartWeek = startWeek > weekBuckets[0] ? startWeek : weekBuckets[0];
+    const fullRemainingWeeks: string[] = [];
+    if (isUrgent || d3Week < spanStartWeek) {
+      fullRemainingWeeks.push(weekBuckets[0]);
+    } else {
+      let curMon = weekCodeToDateRange(spanStartWeek).start;
+      for (let g = 0; g < 160; g++) {
+        const wc = dateToWeekCode(curMon);
+        fullRemainingWeeks.push(wc);
+        if (wc >= d3Week) break;
+        curMon = addDays(curMon, 7);
+      }
+    }
+    const weekBucketSet = new Set(weekBuckets);
 
     const pushSpreadSlices = (jobRole: string, expLevel: string, remainH: number, isFallback: boolean) => {
       if (remainH <= 0.01) return;
       if (filterRole && jobRole !== filterRole) return;
-      const perWeek = Number((remainH / targetWeeks.length).toFixed(2));
-      targetWeeks.forEach((wc, idx) => {
+      const normLvl = normalizeExpLevel(expLevel) || '工程师';
+      const perWeek = Number((remainH / fullRemainingWeeks.length).toFixed(2));
+      fullRemainingWeeks.forEach((wc, idx) => {
+        if (!weekBucketSet.has(wc)) return;
         const h =
-          idx === targetWeeks.length - 1
-            ? Number(Math.max(0, remainH - perWeek * (targetWeeks.length - 1)).toFixed(2))
+          idx === fullRemainingWeeks.length - 1
+            ? Number(Math.max(0, remainH - perWeek * (fullRemainingWeeks.length - 1)).toFixed(2))
             : perWeek;
         if (h > 0) {
           weeklySlices.push({
@@ -196,7 +230,7 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
             isOpenPool: Number(proj.is_open_pool || 0),
             weekCode: wc,
             jobRole,
-            expLevel,
+            expLevel: normLvl,
             hours: h,
             isUrgent,
             isFallback,
@@ -210,7 +244,9 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
       const sortedDemands = [...demands].sort((a, b) => {
         const roleCmp = String(a.job_role).localeCompare(String(b.job_role));
         if (roleCmp !== 0) return roleCmp;
-        const rankCmp = (EXP_RANK[b.exp_level] || 0) - (EXP_RANK[a.exp_level] || 0);
+        const rankCmp =
+          (EXP_RANK[normalizeExpLevel(b.exp_level) || '工程师'] || 0) -
+          (EXP_RANK[normalizeExpLevel(a.exp_level) || '工程师'] || 0);
         if (rankCmp !== 0) return rankCmp;
         return Number(a.id) - Number(b.id);
       });
@@ -218,7 +254,8 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
 
       // Pass 1: 同 (岗位, 等级) 精确抵扣
       sortedDemands.forEach((dem, idx) => {
-        const key = `${dem.job_role}|${dem.exp_level}`;
+        const normLvl = normalizeExpLevel(dem.exp_level) || '工程师';
+        const key = `${dem.job_role}|${normLvl}`;
         const avail = remainingByRoleLevel[key] || 0;
         const used = Math.min(remainPerDemand[idx], avail);
         remainingByRoleLevel[key] = Number((avail - used).toFixed(2));
@@ -230,10 +267,11 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
       for (const [k, v] of Object.entries(remainingByRoleLevel)) {
         if (v <= 0) continue;
         const [role, lvl] = k.split('|');
+        const normLvl = normalizeExpLevel(lvl) || '工程师';
         if (!remainingByRoleEntries[role]) remainingByRoleEntries[role] = [];
         remainingByRoleEntries[role].push({
-          level: lvl,
-          rank: EXP_RANK[lvl] || 0,
+          level: normLvl,
+          rank: EXP_RANK[normLvl] || 0,
           avail: v,
         });
       }
@@ -242,12 +280,13 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
         arr.sort((a, b) => a.rank - b.rank);
       }
       sortedDemands.forEach((dem, idx) => {
+        const normLvl = normalizeExpLevel(dem.exp_level) || '工程师';
         let rem = remainPerDemand[idx];
         if (rem <= 0) {
-          pushSpreadSlices(dem.job_role, dem.exp_level, 0, false);
+          pushSpreadSlices(dem.job_role, normLvl, 0, false);
           return;
         }
-        const reqRank = EXP_RANK[dem.exp_level] || 0;
+        const reqRank = EXP_RANK[normLvl] || 0;
         const pool = remainingByRoleEntries[dem.job_role] || [];
         for (const slot of pool) {
           if (rem <= 0) break;
@@ -411,14 +450,14 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
 
   for (const slice of weeklySlices) {
     let needed = slice.hours;
-    const reqRank = EXP_RANK[slice.expLevel] || 2;
+    const reqRank = EXP_RANK[normalizeExpLevel(slice.expLevel) || '工程师'] || 2;
 
     const candidates = engineers
       .filter((e) => {
         if (e.job_role !== slice.jobRole || e.status === '休假') return false;
         const st = engWeekMap[`${e.id}:${slice.weekCode}`];
         if (!st || st.remainingCapacity <= 0.01) return false;
-        const engRank = EXP_RANK[e.exp_level] || 2;
+        const engRank = EXP_RANK[normalizeExpLevel(e.exp_level) || '工程师'] || 2;
         if (engRank < reqRank) return false; // 不低配充数
         if (e.resource_type === 'CORE') {
           const sameBiz = String(e.home_business || '').trim() === slice.customerBusiness.trim();
@@ -441,8 +480,8 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
             : 1;
         if (aSameCore !== bSameCore) return aSameCore - bSameCore;
 
-        const aRankDiff = (EXP_RANK[a.exp_level] || 2) - reqRank;
-        const bRankDiff = (EXP_RANK[b.exp_level] || 2) - reqRank;
+        const aRankDiff = (EXP_RANK[normalizeExpLevel(a.exp_level) || '工程师'] || 2) - reqRank;
+        const bRankDiff = (EXP_RANK[normalizeExpLevel(b.exp_level) || '工程师'] || 2) - reqRank;
         if (aRankDiff !== bRankDiff) return aRankDiff - bRankDiff;
 
         const aCap = engWeekMap[`${a.id}:${slice.weekCode}`].remainingCapacity;
@@ -455,7 +494,7 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
       const st = engWeekMap[`${cand.id}:${slice.weekCode}`];
       const take = Number(Math.min(needed, st.remainingCapacity).toFixed(2));
       if (take <= 0) continue;
-      const isOverqualified = (EXP_RANK[cand.exp_level] || 2) > reqRank;
+      const isOverqualified = (EXP_RANK[normalizeExpLevel(cand.exp_level) || '工程师'] || 2) > reqRank;
       if (isOverqualified) overqualifiedCount++;
 
       st.remainingCapacity = Number((st.remainingCapacity - take).toFixed(2));
@@ -496,7 +535,7 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
         const sameBiz = String(e.home_business || '').trim() === slice.customerBusiness.trim();
         if (sameBiz) return false;
         const st = engWeekMap[`${e.id}:${slice.weekCode}`];
-        return st && st.remainingCapacity >= 2 && (EXP_RANK[e.exp_level] || 2) >= reqRank;
+        return st && st.remainingCapacity >= 2 && (EXP_RANK[normalizeExpLevel(e.exp_level) || '工程师'] || 2) >= reqRank;
       });
       let suggestion = '建议跨周顺延、安排周末加班或协调外部补员';
       if (borrowableCore.length > 0) {
@@ -527,8 +566,8 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
 
   // 6. 构建「岗位 × 等级」供需平衡热力表
   const roleKeys = new Set<string>();
-  for (const s of weeklySlices) roleKeys.add(`${s.jobRole}::${s.expLevel}`);
-  for (const e of engineers) roleKeys.add(`${e.job_role}::${e.exp_level}`);
+  for (const s of weeklySlices) roleKeys.add(`${s.jobRole}::${normalizeExpLevel(s.expLevel) || '工程师'}`);
+  for (const e of engineers) roleKeys.add(`${e.job_role}::${normalizeExpLevel(e.exp_level) || '工程师'}`);
 
   const roleBalanceMatrix = Array.from(roleKeys)
     .sort()
@@ -539,22 +578,28 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
         { demandHours: number; capacityHours: number; netHours: number; loadRate: number }
       > = {};
       for (const b of buckets) {
-        const bWeeks = weekBuckets.filter((wc) => weekToBucket(wc) === b);
         const demandHours = Number(
           weeklySlices
-            .filter((s) => s.jobRole === jobRole && s.expLevel === expLevel && bWeeks.includes(s.weekCode))
-            .reduce((sum, s) => sum + s.hours, 0)
+            .filter(
+              (s) =>
+                s.jobRole === jobRole &&
+                (normalizeExpLevel(s.expLevel) || '工程师') === expLevel &&
+                getBucketWeight(s.weekCode, b) > 0
+            )
+            .reduce((sum, s) => sum + s.hours * getBucketWeight(s.weekCode, b), 0)
             .toFixed(1)
         );
         const capacityHours = Number(
           engineers
-            .filter((e) => e.job_role === jobRole && e.exp_level === expLevel)
+            .filter((e) => e.job_role === jobRole && (normalizeExpLevel(e.exp_level) || '工程师') === expLevel)
             .reduce((sum, e) => {
               return (
                 sum +
-                bWeeks.reduce((ws, wc) => {
+                weekBuckets.reduce((ws, wc) => {
+                  const wRatio = getBucketWeight(wc, b);
+                  if (wRatio <= 0) return ws;
                   const st = engWeekMap[`${e.id}:${wc}`];
-                  return ws + (st ? Math.max(0, st.capacityHours - st.existingDispatchedHours) : 0);
+                  return ws + (st ? Math.max(0, st.capacityHours - st.existingDispatchedHours) * wRatio : 0);
                 }, 0)
               );
             }, 0)
@@ -593,56 +638,59 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
       }
     > = {};
 
-    for (const b of buckets) {
-      const bWeeks = weekBuckets.filter((wc) => weekToBucket(wc) === b);
-      let cap = 0;
-      let existing = 0;
-      let planned = 0;
-      const existMap: Record<string, { projectCode: string; projectName: string; isPresales: boolean; hours: number }> = {};
-      const planMap: Record<
-        string,
-        { projectCode: string; projectName: string; isPresales: boolean; hours: number; isOverqualified: boolean; isUrgent: boolean }
-      > = {};
+      for (const b of buckets) {
+        const bWeeks = weekBuckets.filter((wc) => weekToBucket(wc) === b);
+        let cap = 0;
+        let existing = 0;
+        let planned = 0;
+        const existMap: Record<string, { projectCode: string; projectName: string; isPresales: boolean; hours: number }> = {};
+        const planMap: Record<
+          string,
+          { projectCode: string; projectName: string; isPresales: boolean; hours: number; isOverqualified: boolean; isUrgent: boolean }
+        > = {};
 
-      for (const wc of bWeeks) {
-        const st = engWeekMap[`${eng.id}:${wc}`];
-        if (!st) continue;
-        cap += st.capacityHours;
-        existing += st.existingDispatchedHours;
-        for (const ep of st.existingProjects) {
-          if (!existMap[ep.projectCode]) {
-            existMap[ep.projectCode] = { ...ep };
-          } else {
-            existMap[ep.projectCode].hours = Number((existMap[ep.projectCode].hours + ep.hours).toFixed(1));
+        for (const wc of weekBuckets) {
+          const wRatio = getBucketWeight(wc, b);
+          if (wRatio <= 0) continue;
+          const st = engWeekMap[`${eng.id}:${wc}`];
+          if (!st) continue;
+          cap += st.capacityHours * wRatio;
+          existing += st.existingDispatchedHours * wRatio;
+          for (const ep of st.existingProjects) {
+            if (!existMap[ep.projectCode]) {
+              existMap[ep.projectCode] = { ...ep, hours: Number((ep.hours * wRatio).toFixed(1)) };
+            } else {
+              existMap[ep.projectCode].hours = Number((existMap[ep.projectCode].hours + ep.hours * wRatio).toFixed(1));
+            }
+          }
+          for (const pa of st.plannedAllocations) {
+            planned += pa.hours * wRatio;
+            if (!planMap[pa.projectCode]) {
+              planMap[pa.projectCode] = {
+                projectCode: pa.projectCode,
+                projectName: pa.projectName,
+                isPresales: pa.isPresales,
+                hours: Number((pa.hours * wRatio).toFixed(1)),
+                isOverqualified: pa.isOverqualified,
+                isUrgent: pa.isUrgent,
+              };
+            } else {
+              planMap[pa.projectCode].hours = Number((planMap[pa.projectCode].hours + pa.hours * wRatio).toFixed(1));
+              planMap[pa.projectCode].isOverqualified =
+                planMap[pa.projectCode].isOverqualified || pa.isOverqualified;
+              planMap[pa.projectCode].isUrgent = planMap[pa.projectCode].isUrgent || pa.isUrgent;
+            }
           }
         }
-        for (const pa of st.plannedAllocations) {
-          planned += pa.hours;
-          if (!planMap[pa.projectCode]) {
-            planMap[pa.projectCode] = {
-              projectCode: pa.projectCode,
-              projectName: pa.projectName,
-              isPresales: pa.isPresales,
-              hours: pa.hours,
-              isOverqualified: pa.isOverqualified,
-              isUrgent: pa.isUrgent,
-            };
-          } else {
-            planMap[pa.projectCode].hours = Number((planMap[pa.projectCode].hours + pa.hours).toFixed(1));
-            planMap[pa.projectCode].isOverqualified =
-              planMap[pa.projectCode].isOverqualified || pa.isOverqualified;
-            planMap[pa.projectCode].isUrgent = planMap[pa.projectCode].isUrgent || pa.isUrgent;
-          }
-        }
-      }
+        void bWeeks;
 
-      const capRound = Number(cap.toFixed(1));
-      const totalUsed = existing + planned;
-      cells[b] = {
-        capacityHours: capRound,
-        existingDispatchedHours: Number(existing.toFixed(1)),
-        plannedHours: Number(planned.toFixed(1)),
-        totalLoadRate: capRound > 0 ? Number((totalUsed / capRound).toFixed(3)) : 0,
+        const capRound = Number(cap.toFixed(1));
+        const totalUsed = existing + planned;
+        cells[b] = {
+          capacityHours: capRound,
+          existingDispatchedHours: Number(existing.toFixed(1)),
+          plannedHours: Number(planned.toFixed(1)),
+          totalLoadRate: capRound > 0 ? Number((totalUsed / capRound).toFixed(3)) : totalUsed > 0 ? 9.99 : 0,
         existingProjects: Object.values(existMap),
         plannedAllocations: Object.values(planMap),
       };
@@ -812,7 +860,7 @@ export function buildAnnualDemandActualTrend(params: AnnualTrendParams) {
 
     const spanWeeks: string[] = [];
     let cur = startMonday;
-    for (let i = 0; i < 104; i++) {
+    for (let i = 0; i < 260; i++) {
       const wc = dateToWeekCode(cur);
       spanWeeks.push(wc);
       if (wc >= endWeek) break;
@@ -824,8 +872,7 @@ export function buildAnnualDemandActualTrend(params: AnnualTrendParams) {
       .prepare(`SELECT job_role, exp_level, demand_hours, stage_name FROM project_role_demands WHERE project_id = ?`)
       .all(proj.id) as { job_role: string; exp_level: string; demand_hours: number; stage_name?: string }[];
 
-    const stageBoundDemands = demands.filter((d) => d.stage_name && d.stage_name !== '全周期');
-    const effectiveDemands = stageBoundDemands.length > 0 ? stageBoundDemands : demands;
+    const effectiveDemands = demands;
 
     const rows =
       effectiveDemands.length > 0
@@ -845,10 +892,28 @@ export function buildAnnualDemandActualTrend(params: AnnualTrendParams) {
       const perWeek = totalH / spanWeeks.length;
       const isSenior = matchesSenior(r.exp_level);
       for (const wc of spanWeeks) {
-        const b = period === 'week' ? wc : dateToBucket(weekCodeToDateRange(wc).start);
-        if (bucketSet.has(b)) {
-          accMap[b].demand += perWeek;
-          if (isSenior) accMap[b].seniorDemand += perWeek;
+        if (period === 'week') {
+          if (bucketSet.has(wc)) {
+            accMap[wc].demand += perWeek;
+            if (isSenior) accMap[wc].seniorDemand += perWeek;
+          }
+        } else if (period === 'month') {
+          for (const b of bucketSet) {
+            const ratio = getWeekMonthOverlapRatio(wc, b);
+            if (ratio > 0) {
+              accMap[b].demand += perWeek * ratio;
+              if (isSenior) accMap[b].seniorDemand += perWeek * ratio;
+            }
+          }
+        } else {
+          const wDays = getIsoWeekDays(wc).slice(0, 5);
+          for (const wd of wDays) {
+            const wb = dateToBucket(wd);
+            if (bucketSet.has(wb)) {
+              accMap[wb].demand += perWeek * 0.2;
+              if (isSenior) accMap[wb].seniorDemand += perWeek * 0.2;
+            }
+          }
         }
       }
     }
@@ -857,7 +922,7 @@ export function buildAnnualDemandActualTrend(params: AnnualTrendParams) {
   // 2. 实际有效报工工时（已终审通过的项目有效工时，按派工岗位归集以与派工趋势口径一致）
   const tsRows = db
     .prepare(
-      `SELECT t.work_date, t.hours, t.report_cycle_type, t.week_code, COALESCE(d.job_role, e.job_role) as job_role, COALESCE(d.exp_level, e.exp_level) as exp_level
+      `SELECT t.work_date, t.hours, t.report_cycle_type, t.week_code, COALESCE(d.job_role, e.job_role) as job_role, COALESCE(NULLIF(TRIM(d.exp_level), ''), e.exp_level) as exp_level
        FROM timesheets t
        JOIN engineers e ON e.id = t.engineer_id
        LEFT JOIN dispatches d ON d.id = t.dispatch_id
@@ -951,11 +1016,30 @@ export function buildAnnualDemandActualTrend(params: AnnualTrendParams) {
   for (const d of dspRows) {
     const wc = normalizeWeekCode(d.week_code);
     if (!isValidWeekCode(wc)) continue;
-    const b = period === 'week' ? wc : dateToBucket(weekCodeToDateRange(wc).start);
-    if (!bucketSet.has(b)) continue;
     const h = Number(d.dispatch_hours || 0);
-    accMap[b].dispatched += h;
-    if (matchesSenior(d.exp_level || d.eng_exp_level)) accMap[b].seniorDispatched += h;
+    const isSen = matchesSenior(d.exp_level || d.eng_exp_level);
+    if (period === 'week') {
+      if (!bucketSet.has(wc)) continue;
+      accMap[wc].dispatched += h;
+      if (isSen) accMap[wc].seniorDispatched += h;
+    } else if (period === 'month') {
+      for (const b of bucketSet) {
+        const ratio = getWeekMonthOverlapRatio(wc, b);
+        if (ratio > 0) {
+          accMap[b].dispatched += h * ratio;
+          if (isSen) accMap[b].seniorDispatched += h * ratio;
+        }
+      }
+    } else {
+      const wDays = getIsoWeekDays(wc).slice(0, 5);
+      for (const wd of wDays) {
+        const wb = dateToBucket(wd);
+        if (bucketSet.has(wb)) {
+          accMap[wb].dispatched += h * 0.2;
+          if (isSen) accMap[wb].seniorDispatched += h * 0.2;
+        }
+      }
+    }
   }
 
   const points = bucketKeys.map((label) => {

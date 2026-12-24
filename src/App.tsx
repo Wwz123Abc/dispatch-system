@@ -536,10 +536,10 @@ export default function App() {
         <div className={`pb-safe border-t border-slate-800 space-y-2.5 ${sidebarCollapsed ? 'lg:p-2 p-3.5' : 'p-3.5'}`}>
           {sidebarCollapsed && (
             <div
-              className="hidden lg:flex w-8 h-8 mx-auto rounded-full bg-indigo-500/20 border border-indigo-400/30 text-indigo-200 text-xs font-semibold items-center justify-center select-none"
+              className="hidden lg:flex w-9 h-9 mx-auto rounded-full bg-indigo-500/20 border border-indigo-400/30 text-indigo-200 text-[11px] font-semibold items-center justify-center select-none"
               title={`${user.displayName} · ${ROLE_LABELS[user.role]} (${user.username})`}
             >
-              {(user.displayName || user.username || '?').slice(0, 1)}
+              {(user.displayName || user.username || '?').slice(0, 2)}
             </div>
           )}
           <div className={`text-xs ${sidebarCollapsed ? 'lg:hidden' : ''}`}>
@@ -579,7 +579,7 @@ export default function App() {
       </aside>
 
       {/* 主内容区 */}
-      <main className="flex-1 min-w-0 overflow-y-auto p-3.5 pb-24 sm:p-5 sm:pb-24 lg:p-5 xl:p-6 lg:pb-6">
+      <main className="flex-1 min-w-0 overflow-y-auto p-3.5 pb-24 sm:p-5 sm:pb-24 lg:p-5 xl:px-6 xl:pt-6 lg:pb-24 xl:pb-24">
         <div className={`${sidebarCollapsed ? 'max-w-[1680px]' : 'max-w-[1520px]'} mx-auto transition-all duration-200`}>
           {user.isWeakDefaultPassword && (
             <div className="mb-4 px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 flex flex-wrap items-center justify-between gap-2 text-xs shadow-sm">
