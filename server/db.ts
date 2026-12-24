@@ -1515,6 +1515,19 @@ export function initSchema(targetDb: DatabaseSync = db): void {
   dropProjectCategoryCheck('stage_templates');
   dropProjectCategoryCheck('projects');
 
+  // 清理历史同项目同工程师重复「在组」脏记录（保留最新 id），并强制部分唯一约束
+  targetDb.exec(`
+    UPDATE project_members
+    SET member_status = '已退出',
+        exit_date = CASE WHEN exit_date = '' THEN date('now', '+8 hours') ELSE exit_date END,
+        change_reason = CASE WHEN change_reason != '' THEN change_reason || '（系统去重清理）' ELSE '系统去重清理' END
+    WHERE member_status = '在组'
+      AND id NOT IN (
+        SELECT MAX(id) FROM project_members WHERE member_status = '在组' GROUP BY project_id, engineer_id
+      );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_project_members_active_uniq ON project_members(project_id, engineer_id) WHERE member_status = '在组';
+  `);
+
   // 高频查询辅助索引
   targetDb.exec(`
     CREATE INDEX IF NOT EXISTS idx_timesheets_eng_date ON timesheets(engineer_id, work_date);
@@ -1536,6 +1549,63 @@ export function initSchema(targetDb: DatabaseSync = db): void {
     );
   } catch (err) {
     console.warn('[ERS DB] 创建 idx_users_username_lower 跳过（历史库可能存在大小写重名账号）:', err);
+  }
+
+  backfillZeroStageCosts(targetDb);
+}
+
+export function backfillZeroStageCosts(targetDb: DatabaseSync = db): void {
+  // 回填历史/种子项目阶段 planned_cost=0 且 planned_hours>0 的记录，确保阶段预算表与总需求一致
+  try {
+    const zeroCostProjects = targetDb
+      .prepare(
+        `SELECT project_id
+         FROM project_stages
+         GROUP BY project_id
+         HAVING COALESCE(SUM(planned_hours), 0) > 0 AND COALESCE(SUM(planned_cost), 0) = 0`
+      )
+      .all() as { project_id: number }[];
+    if (zeroCostProjects.length > 0) {
+      const bmRows = targetDb
+        .prepare(`SELECT exp_level, benchmark_rate, target_utilization FROM level_benchmarks`)
+        .all() as { exp_level: string; benchmark_rate: number; target_utilization: number }[];
+      const rateByLvl = new Map<string, number>();
+      for (const b of bmRows) {
+        const raw = Number(b.benchmark_rate || 0);
+        const util = Number(b.target_utilization || 1) || 1;
+        if (raw > 0) rateByLvl.set(b.exp_level, Math.round((raw / util) * 100) / 100);
+      }
+      const fallbackRate = rateByLvl.get('工程师') || 312.5;
+      const updStageCost = targetDb.prepare(
+        `UPDATE project_stages SET planned_cost = ?, cost_ratio = ? WHERE id = ?`
+      );
+      for (const zp of zeroCostProjects) {
+        const dems = targetDb
+          .prepare(`SELECT exp_level, demand_hours FROM project_role_demands WHERE project_id = ?`)
+          .all(zp.project_id) as { exp_level: string; demand_hours: number }[];
+        let demH = 0;
+        let demC = 0;
+        for (const d of dems) {
+          const h = Math.max(0, Number(d.demand_hours || 0));
+          const r = rateByLvl.get(d.exp_level) || fallbackRate;
+          demH += h;
+          demC += h * r;
+        }
+        const avgRate = demH > 0 ? demC / demH : fallbackRate;
+        const stRows = targetDb
+          .prepare(`SELECT id, planned_hours, hours_ratio FROM project_stages WHERE project_id = ?`)
+          .all(zp.project_id) as { id: number; planned_hours: number; hours_ratio: number }[];
+        const computedCosts = stRows.map((s) => Math.round(Math.max(0, Number(s.planned_hours || 0)) * avgRate));
+        const totalC = computedCosts.reduce((a, b) => a + b, 0);
+        stRows.forEach((s, idx) => {
+          const c = computedCosts[idx];
+          const cr = totalC > 0 ? Math.round((c / totalC) * 1000) / 10 : Number(s.hours_ratio || 0);
+          updStageCost.run(c, cr, s.id);
+        });
+      }
+    }
+  } catch (err) {
+    console.warn('[ERS DB] 回填阶段 planned_cost 跳过:', err);
   }
 }
 

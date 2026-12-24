@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { db, initSchema } from './db.js';
+import { db, initSchema, backfillZeroStageCosts } from './db.js';
 import { hashPassword } from './auth.js';
 import { syncEngineerWeekOverDispatchStatus } from './helpers.js';
 import { calculateMonthlySettlements } from './routes/timesheetsAndSettlement.js';
@@ -503,6 +503,8 @@ export function seedDatabase(forceReset = false): void {
     `INSERT INTO dingtalk_reconciliations (engineer_id, month_code, verify_status, verify_note, verified_by, verified_at)
      VALUES (?, '2026-12', '已核实一致', '钉钉加班审批单与项目报工核对无误', 'HR·人事绩效', '2026-12-10 18:00:00')`
   ).run(eng1);
+
+  backfillZeroStageCosts(db);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

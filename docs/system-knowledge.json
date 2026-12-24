@@ -1,6 +1,6 @@
 {
   "version": "v2.6.3",
-  "generatedAt": "2026-12-24 05:13:33",
+  "generatedAt": "2026-12-24 09:03:16",
   "menus": [
     {
       "key": "dashboard",
@@ -2440,8 +2440,14 @@
       "摊分权重曲线",
       "新增自定义阶段名称 *",
       "计划工时 (h)",
+      "所属阶段",
+      "岗位 *",
+      "职级 *",
+      "人数 *",
+      "人均工时 (h) *",
+      "独立开始日（选填，成对填写）",
+      "独立结束日（选填，成对填写）",
       "项目状态",
-      "实际验收日期",
       "客户验收评分 (1–10)",
       "计划交付日（D3 上限）",
       "标准预算工时 (h)",
@@ -2689,12 +2695,17 @@
     {
       "module": "authAndMaster",
       "status": 400,
+      "message": "无效的岗位名称：<...>"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
       "message": "职级必须为：助理工程师 / 工程师 / 高级工程师 / 资深工程师"
     },
     {
       "module": "authAndMaster",
       "status": 400,
-      "message": "标准人数必须为大于等于 1 的数字"
+      "message": "标准人数必须为大于等于 1 的整数"
     },
     {
       "module": "authAndMaster",
@@ -2714,7 +2725,7 @@
     {
       "module": "authAndMaster",
       "status": 400,
-      "message": "岗位不能为空，且职级必须为：助理工程师 / 工程师 / 高级工程师 / 资深工程师"
+      "message": "岗位名称无效，且职级必须为：助理工程师 / 工程师 / 高级工程师 / 资深工程师"
     },
     {
       "module": "authAndMaster",
@@ -3133,8 +3144,13 @@
     },
     {
       "module": "projectsAndDispatch",
-      "status": 403,
-      "message": "权限不足：您不在该项目组内"
+      "status": 400,
+      "message": "阶段节点名称不能为空"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段节点「<...>」存在重复分配条目"
     },
     {
       "module": "projectsAndDispatch",
@@ -3174,12 +3190,17 @@
     {
       "module": "projectsAndDispatch",
       "status": 400,
+      "message": "岗位配置明细中的岗位无效：<...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
       "message": "岗位配置明细中的职级无效：<...>"
     },
     {
       "module": "projectsAndDispatch",
       "status": 400,
-      "message": "岗位配置明细的人数须 >= 1，工时须 >= 0"
+      "message": "岗位配置明细的人数须为 >= 1 的整数，工时须 >= 0"
     },
     {
       "module": "projectsAndDispatch",
@@ -3218,6 +3239,11 @@
     },
     {
       "module": "projectsAndDispatch",
+      "status": 403,
+      "message": "权限不足：PM 立项仅可归属本人，不可指定其他项目经理"
+    },
+    {
+      "module": "projectsAndDispatch",
       "status": 400,
       "message": "所选负责项目经理无效或未启用（需为 PM 或管理员账号）"
     },
@@ -3249,6 +3275,21 @@
     {
       "module": "projectsAndDispatch",
       "status": 400,
+      "message": "模板分类「<...>」不存在或未配置岗位需求明细"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "概览需求人数必须为大于等于 1 的整数"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效的概览职级：<...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
       "message": "无效的项目状态：<...>"
     },
     {
@@ -3259,12 +3300,12 @@
     {
       "module": "projectsAndDispatch",
       "status": 400,
-      "message": "已终止项目请使用「重新启动」功能恢复"
+      "message": "已终止项目不可修改配置，请先使用「重新启动」功能恢复"
     },
     {
       "module": "projectsAndDispatch",
       "status": 400,
-      "message": "已归档项目为终态档案，不可直接恢复为活动状态"
+      "message": "已归档项目为终态档案，不可再修改配置或恢复活动状态"
     },
     {
       "module": "projectsAndDispatch",
@@ -3294,7 +3335,7 @@
     {
       "module": "projectsAndDispatch",
       "status": 400,
-      "message": "<...>必须为非负数字"
+      "message": "<...>必须为非负数字（不可为空）"
     },
     {
       "module": "projectsAndDispatch",
@@ -3305,6 +3346,11 @@
       "module": "projectsAndDispatch",
       "status": 400,
       "message": "售前项目不可填写实际验收日期或验收评分，请先「转为正式项目」"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "售前项目不可填写基准报价或物料/CBB金额，请先「转为正式项目」"
     },
     {
       "module": "projectsAndDispatch",
@@ -3345,6 +3391,11 @@
       "module": "projectsAndDispatch",
       "status": 400,
       "message": "项目当前状态为「<...>」，仅「进行中」或「暂停」项目可执行中止"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "原主责工程师「<...>」档案已停用，不可直接重启，请先联系管理员调整主责人"
     },
     {
       "module": "projectsAndDispatch",
@@ -3394,11 +3445,6 @@
     {
       "module": "projectsAndDispatch",
       "status": 400,
-      "message": "项目「<...>」当前状态为「<...>」，不可修改配置或排期"
-    },
-    {
-      "module": "projectsAndDispatch",
-      "status": 400,
       "message": "项目「<...>」当前状态为「<...>」，不可推进阶段"
     },
     {
@@ -3410,6 +3456,11 @@
       "module": "projectsAndDispatch",
       "status": 400,
       "message": "阶段 <...> 不属于本项目自定义阶段列表"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段「<...>」已完成并锁定，不可逆向流转回该阶段"
     },
     {
       "module": "projectsAndDispatch",
@@ -3444,7 +3495,27 @@
     {
       "module": "projectsAndDispatch",
       "status": 400,
+      "message": "项目「<...>」当前状态为「<...>」，不可修改配置或排期"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
       "message": "阶段排序 ID 列表不完整或包含无效/重复阶段 ID"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "已完成阶段「<...>」不可排在未完成阶段之后"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "进行中阶段「<...>」不可排在未开始阶段之后"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段「<...>」计划开始日（<...>）早于前一阶段结束日（<...>），不可倒置排期顺序"
     },
     {
       "module": "projectsAndDispatch",
@@ -3459,12 +3530,32 @@
     {
       "module": "projectsAndDispatch",
       "status": 400,
+      "message": "阶段「<...>」不属于当前项目"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段「<...>」存在重复分配条目"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
       "message": "阶段预计工时与预计成本必须为非负数字"
     },
     {
       "module": "projectsAndDispatch",
       "status": 400,
+      "message": "阶段「<...>」已完成，不可修改预计工时或成本"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
       "message": "阶段占比须在 0% ~ 100% 之间"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段「<...>」已完成，不可调整其占比"
     },
     {
       "module": "projectsAndDispatch",
@@ -3593,8 +3684,23 @@
     },
     {
       "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "手工周工时覆盖周次 <...> 超出阶段/项目时间窗口（<...> ~ <...>）"
+    },
+    {
+      "module": "projectsAndDispatch",
       "status": 404,
       "message": "项目或阶段不存在"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段「<...>」已完成并锁定，不可修改名称或计划工时"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段计划工时必须为非负数字（不可为空）"
     },
     {
       "module": "projectsAndDispatch",
@@ -3699,6 +3805,11 @@
     {
       "module": "projectsAndDispatch",
       "status": 400,
+      "message": "单次 CSV 导入最多支持 200 条明细行（当前 <...> 行），请分批导入"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
       "message": "CSV 缺少必填表头「工程师工号」，请先下载最新模板"
     },
     {
@@ -3744,7 +3855,7 @@
     {
       "module": "projectsAndDispatch",
       "status": 400,
-      "message": "已终止项目不可套用岗位模板，请先重新启动项目"
+      "message": "项目「<...>」当前状态为「<...>」，不可套用岗位模板"
     },
     {
       "module": "projectsAndDispatch",
@@ -3769,6 +3880,11 @@
     {
       "module": "projectsAndDispatch",
       "status": 400,
+      "message": "岗位需求独立起止日期必须成对填写或同时留空"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
       "message": "岗位需求计划起止日期格式无效"
     },
     {
@@ -3779,12 +3895,22 @@
     {
       "module": "projectsAndDispatch",
       "status": 400,
+      "message": "岗位需求计划到岗日期格式无效"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效的到位状态：<...>（仅允许：待到位 / 部分到位 / 已到位）"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
       "message": "无效的职级：<...>"
     },
     {
       "module": "projectsAndDispatch",
       "status": 400,
-      "message": "需求人数必须为大于等于 1 的数字"
+      "message": "需求人数必须为大于等于 1 的整数"
     },
     {
       "module": "projectsAndDispatch",
@@ -3795,6 +3921,16 @@
       "module": "projectsAndDispatch",
       "status": 400,
       "message": "已终止或已归档项目不可新增岗位需求"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段「<...>」不属于当前项目，无法绑定岗位需求"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "阶段「<...>」已完成，不可新增需求"
     },
     {
       "module": "projectsAndDispatch",
@@ -3814,7 +3950,7 @@
     {
       "module": "projectsAndDispatch",
       "status": 400,
-      "message": "无效的到位状态：<...>（仅允许：待到位 / 部分到位 / 已到位）"
+      "message": "阶段「<...>」已完成，不可归属岗位需求"
     },
     {
       "module": "projectsAndDispatch",
@@ -3889,6 +4025,11 @@
     {
       "module": "projectsAndDispatch",
       "status": 400,
+      "message": "项目「<...>」已关闭开放认领池，不可同意认领入组"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
       "message": "项目「<...>」当前状态为「<...>」，不可同意入组"
     },
     {
@@ -3945,6 +4086,11 @@
       "module": "projectsAndDispatch",
       "status": 400,
       "message": "该工程师在本项目已存在状态为「<...>」的借用单，不可重复发起"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "无效的借用承担岗位：<...>"
     },
     {
       "module": "projectsAndDispatch",

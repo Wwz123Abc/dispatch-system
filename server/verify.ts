@@ -15228,8 +15228,9 @@ async function run() {
     console.log('✅ Test 63 (Suite 62 终验 7 项收尾：横向防自审 role !== admin + 改名级联/CSV容错/工作台去重 63a-63c) 验证通过');
 
     await runTest64({ db, req, adminToken, pmToken, dispToken });
+    await runTest65({ db, req, adminToken, pmToken, pm2Token, dispToken, engToken });
 
-    console.log('✅ 全部 64 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
+    console.log('✅ 全部 65 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
   } finally {
     server.close();
     try {
@@ -15608,6 +15609,286 @@ async function runTest64(ctx: {
   assert.ok(Number(tr64e.data.summary?.totalDemand || 0) >= 190, `64e: 全年折线图不得丢弃全周期软件需求，实际 ${tr64e.data.summary?.totalDemand}`);
 
   console.log('✅ Test 64 (人力资源主计划全栈深修回归：硬缺口/加班人次/独立需求/按岗截断/过期草稿/userId鉴权/长周期摊分 64a-64e) 验证通过');
+}
+
+async function runTest65(ctx: {
+  db: DatabaseSync;
+  req: (url: string, init?: RequestInit, token?: string) => Promise<{ status: number; data: any }>;
+  adminToken: string;
+  pmToken: string;
+  pm2Token: string;
+  dispToken: string;
+  engToken: string;
+}) {
+  const { db, req, adminToken, pmToken, pm2Token, dispToken, engToken } = ctx;
+  console.log('65. [v2.6.3] 测试「项目与项目组」全栈深修与严格跨PM隔离回归 (65a-65g)...');
+
+  // 65a: 严格跨 PM 隔离 + 禁指定他人 PM + 禁冒充认领 + 禁 PM 修改全局业务线
+  const pm2User = db.prepare(`SELECT id, display_name FROM users WHERE username = 'pm_li'`).get() as {
+    id: number;
+    display_name: string;
+  };
+  const blRow = db.prepare(`SELECT id, name FROM business_lines WHERE is_active = 1 LIMIT 1`).get() as {
+    id: number;
+    name: string;
+  };
+  const leadEngRow = db
+    .prepare(
+      `SELECT id FROM engineers WHERE is_active = 1 AND (resource_type != 'CORE' OR home_business = ?) LIMIT 1`
+    )
+    .get(blRow.name) as { id: number };
+  const pm2PrivProj = await req(
+    '/api/projects',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        projectCode: 'P65-PM2-PRIV',
+        name: 'Test65_PM2私有项目',
+        customerBusiness: blRow.name,
+        projectCategory: '技术研发类',
+        templateCategory: '自定义',
+        leadEngineerId: leadEngRow.id,
+        planStartDate: '2031-03-01',
+        planD3Date: '2031-05-01',
+        baselineQuote: 980000,
+        applyTemplate: false,
+      }),
+    },
+    pm2Token
+  );
+  assert.equal(pm2PrivProj.status, 201);
+  const pm2ProjId = pm2PrivProj.data.id;
+
+  const pm1List65 = await req('/api/projects', {}, pmToken);
+  assert.equal(
+    pm1List65.data.projects.some((p: any) => p.id === pm2ProjId),
+    false,
+    '65a: 严格隔离下 pm1 列表中不得出现 pm2 私有项目'
+  );
+  assert.equal((await req(`/api/projects/${pm2ProjId}`, {}, pmToken)).status, 403, '65a: pm1 查看 pm2 私有项目详情应 403');
+  assert.equal((await req(`/api/projects/${pm2ProjId}/members`, {}, pmToken)).status, 403, '65a: pm1 查看 pm2 私有成员应 403');
+
+  // pm2 开放池项目：pm1 在 /open-pool 可见但必须脱敏财务字段
+  await req(`/api/projects/${pm2ProjId}`, { method: 'PATCH', body: JSON.stringify({ isOpenPool: true }) }, pm2Token);
+  const poolForPm1 = await req('/api/open-pool', {}, pmToken);
+  const poolPm2Item = poolForPm1.data.projects.find((p: any) => p.id === pm2ProjId);
+  assert.ok(poolPm2Item, '65a: 开放池项目应对其他 PM 可见基础信息');
+  assert.equal(poolPm2Item.baseline_quote, undefined, '65a: 非本人开放池项目对其他 PM 必须脱敏报价');
+  assert.equal(poolPm2Item.cbb_ratio, undefined, '65a: 非本人开放池项目对其他 PM 必须脱敏 cbb_ratio');
+
+  // pm1 不可指定 pm2 为 PM 立项，不可冒充 FLOAT 认领，不可 PATCH business-lines
+  const pmForgeCreate = await req(
+    '/api/projects',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'Test65_越权指定PM',
+        customerBusiness: blRow.name,
+        projectCategory: '技术研发类',
+        templateCategory: '自定义',
+        leadEngineerId: leadEngRow.id,
+        pmUserId: pm2User.id,
+        planStartDate: '2031-03-01',
+        planD3Date: '2031-04-01',
+        applyTemplate: false,
+      }),
+    },
+    pmToken
+  );
+  assert.equal(pmForgeCreate.status, 403, '65a: PM 不可指定他人为负责 PM');
+
+  const floatEng65 = db
+    .prepare(`SELECT id FROM engineers WHERE resource_type = 'FLOAT' AND is_active = 1 LIMIT 1`)
+    .get() as { id: number };
+  assert.equal(
+    (
+      await req(
+        `/api/open-pool/${pm2ProjId}/claim`,
+        { method: 'POST', body: JSON.stringify({ engineerId: floatEng65.id, applyJobRole: '软件' }) },
+        pmToken
+      )
+    ).status,
+    400,
+    '65a: 未绑定工程师档案的 PM 不得冒充他人 engineerId 认领开放池'
+  );
+  assert.equal(
+    (await req(`/api/business-lines/${blRow.id}`, { method: 'PATCH', body: JSON.stringify({ name: blRow.name }) }, pmToken)).status,
+    403,
+    '65a: PM 不可修改全局业务线字典'
+  );
+
+  // 65g (part 1): 关闭开放池自动拒绝待审认领 + 工程师 cbb_ratio 脱敏
+  const claim65 = await req(
+    `/api/open-pool/${pm2ProjId}/claim`,
+    { method: 'POST', body: JSON.stringify({ applyJobRole: '软件', availableHoursPerWeek: 16 }) },
+    engToken
+  );
+  assert.equal(claim65.status, 201);
+  const engProjDetail65 = await req(`/api/projects/${pm2ProjId}`, {}, engToken);
+  assert.equal(engProjDetail65.data.project.cbb_ratio, undefined, '65g: 工程师不可见 cbb_ratio');
+  await req(`/api/projects/${pm2ProjId}`, { method: 'PATCH', body: JSON.stringify({ isOpenPool: false }) }, pm2Token);
+  const claimAfterClose = db.prepare(`SELECT status FROM project_claims WHERE id = ?`).get(claim65.data.id) as { status: string };
+  assert.equal(claimAfterClose.status, '已拒绝', '65g: 关闭开放池应自动拒绝待确认认领单');
+
+  // 65b: 主责移交防双「在组」脏行 + 部分唯一索引约束
+  const p65b = await req(
+    '/api/projects',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        projectCode: 'P65-DEDUP',
+        name: 'Test65_主责防重与阶段成本',
+        customerBusiness: blRow.name,
+        projectCategory: '技术研发类',
+        templateCategory: '自定义',
+        leadEngineerId: leadEngRow.id,
+        planStartDate: '2031-03-01',
+        planD3Date: '2031-06-30',
+        budgetHours: 100,
+        applyTemplate: false,
+        demands: [{ jobRole: '软件', expLevel: '工程师', demandHeadcount: 1, demandHours: 100 }],
+      }),
+    },
+    adminToken
+  );
+  assert.equal(p65b.status, 201);
+  const p65bId = p65b.data.id;
+  // 为 floatEng65 插入一条历史已退出记录 + 一条在组记录，然后移交主责给 floatEng65，验证不会复活旧行产生双在组
+  db.prepare(
+    `INSERT INTO project_members (member_code, project_id, engineer_id, member_role, assigned_job_role, exp_level, join_date, exit_date, member_status, change_reason)
+     VALUES ('MEM-T65-OLD', ?, ?, '协助工程师', '软件', '工程师', '2031-03-01', '2031-03-05', '已退出', '历史退出')`
+  ).run(p65bId, floatEng65.id);
+  await req(
+    `/api/projects/${p65bId}/members`,
+    { method: 'POST', body: JSON.stringify({ engineerId: floatEng65.id, memberRole: '协助工程师', assignedJobRole: '软件' }) },
+    adminToken
+  );
+  const handover65 = await req(`/api/projects/${p65bId}`, { method: 'PATCH', body: JSON.stringify({ leadEngineerId: floatEng65.id }) }, adminToken);
+  assert.equal(handover65.status, 200);
+  const activeDupCnt = (
+    db.prepare(`SELECT COUNT(*) as c FROM project_members WHERE project_id = ? AND engineer_id = ? AND member_status = '在组'`).get(p65bId, floatEng65.id) as { c: number }
+  ).c;
+  assert.equal(activeDupCnt, 1, '65b: 主责移交后同一工程师仅允许 1 条在组记录');
+
+  // 65d: 退出成员后重算 demand fulfill_status，再恢复入组刷新 join_date
+  const leadMemRow65 = db
+    .prepare(`SELECT id FROM project_members WHERE project_id = ? AND engineer_id = ? AND member_status = '在组'`)
+    .get(p65bId, floatEng65.id) as { id: number };
+  assert.equal(
+    (
+      await req(
+        `/api/projects/${p65bId}/members/${leadMemRow65.id}`,
+        { method: 'PATCH', body: JSON.stringify({ memberStatus: '已退出', changeReason: '测试退出并重算槽位' }) },
+        adminToken
+      )
+    ).status,
+    200,
+    '65d: 成员退出应成功并刷新槽位状态'
+  );
+  assert.equal(
+    (
+      await req(
+        `/api/projects/${p65bId}/members/${leadMemRow65.id}`,
+        { method: 'PATCH', body: JSON.stringify({ memberStatus: '在组', changeReason: '测试恢复入组' }) },
+        adminToken
+      )
+    ).status,
+    200,
+    '65d: 已退出成员应可恢复入组'
+  );
+
+  // 65e: 阶段排期修改保留独立自定义需求日期 + 修改 plannedHours 同步 planned_cost
+  const p65bDetail = await req(`/api/projects/${p65bId}`, {}, adminToken);
+  const st1 = p65bDetail.data.stages[0];
+  const st2 = p65bDetail.data.stages[1];
+  const indepDem = await req(
+    `/api/projects/${p65bId}/demands`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        stageName: st2.stage_name,
+        jobRole: '机械',
+        expLevel: '工程师',
+        demandHeadcount: 1,
+        demandHours: 20,
+        planStartDate: '2031-04-10',
+        planEndDate: '2031-04-20',
+      }),
+    },
+    adminToken
+  );
+  assert.equal(indepDem.status, 201);
+  await req(
+    `/api/projects/${p65bId}/stages/${st2.id}/schedule`,
+    { method: 'PATCH', body: JSON.stringify({ planStartDate: '2031-04-01', planEndDate: '2031-04-30', distributionCurve: '均布' }) },
+    adminToken
+  );
+  const demAfterSched = db.prepare(`SELECT plan_start_date, plan_end_date FROM project_role_demands WHERE id = ?`).get(indepDem.data.id) as {
+    plan_start_date: string;
+    plan_end_date: string;
+  };
+  assert.equal(demAfterSched.plan_start_date, '2031-04-10', '65e: 修改阶段排期不得覆盖已有独立日期需求');
+  assert.equal(demAfterSched.plan_end_date, '2031-04-20');
+
+  await req(`/api/projects/${p65bId}/stages/${st2.id}`, { method: 'PATCH', body: JSON.stringify({ plannedHours: 50 }) }, adminToken);
+  const st2AfterHrs = db.prepare(`SELECT planned_cost FROM project_stages WHERE id = ?`).get(st2.id) as { planned_cost: number };
+  assert.ok(st2AfterHrs.planned_cost > 0, '65e: 修改阶段 plannedHours 应同步更新 planned_cost');
+
+  // 65f: 空字符串清零/售前财务/排序倒置/重复分配/单边日期/非整数人数校验
+  assert.equal((await req(`/api/projects/${p65bId}`, { method: 'PATCH', body: JSON.stringify({ baselineQuote: '' }) }, adminToken)).status, 400, '65f: 空字符串不得清零报价');
+  assert.equal(
+    (
+      await req(
+        `/api/projects/${p65bId}/stages/reorder`,
+        { method: 'PUT', body: JSON.stringify({ stageIds: [st2.id, st1.id, ...p65bDetail.data.stages.slice(2).map((x: any) => x.id)] }) },
+        adminToken
+      )
+    ).status,
+    400,
+    '65f: 不得将未开始阶段排在进行中阶段之前'
+  );
+  assert.equal(
+    (
+      await req(
+        `/api/projects/${p65bId}/demands`,
+        { method: 'POST', body: JSON.stringify({ jobRole: '机械', expLevel: '工程师', demandHeadcount: 1.5, demandHours: 10 }) },
+        adminToken
+      )
+    ).status,
+    400,
+    '65f: 需求人数必须为整数'
+  );
+  assert.equal(
+    (
+      await req(
+        `/api/projects/${p65bId}/demands`,
+        { method: 'POST', body: JSON.stringify({ jobRole: '机械', expLevel: '工程师', demandHeadcount: 1, demandHours: 10, planStartDate: '2031-04-01' }) },
+        adminToken
+      )
+    ).status,
+    400,
+    '65f: 独立日期不可只填单边'
+  );
+
+  // 65c: 推进至新阶段后，已完成阶段不可修改/逆流转；归档阶段流转标记自身已完成且终态不可 PATCH
+  await req(`/api/projects/${p65bId}/transition-stage`, { method: 'POST', body: JSON.stringify({ toStage: st2.stage_name }) }, adminToken);
+  assert.equal((await req(`/api/projects/${p65bId}/stages/${st1.id}`, { method: 'PATCH', body: JSON.stringify({ stageName: '改已完成' }) }, adminToken)).status, 400, '65c: 已完成阶段不可 PATCH');
+  assert.equal((await req(`/api/projects/${p65bId}/transition-stage`, { method: 'POST', body: JSON.stringify({ toStage: st1.stage_name }) }, adminToken)).status, 400, '65c: 不可逆向流转回已完成阶段');
+  const archiveStage = p65bDetail.data.stages.find((s: any) => s.stage_name.includes('归档'));
+  await req(`/api/projects/${p65bId}/transition-stage`, { method: 'POST', body: JSON.stringify({ toStage: archiveStage.stage_name }) }, adminToken);
+  const archStRow = db.prepare(`SELECT stage_status FROM project_stages WHERE id = ?`).get(archiveStage.id) as { stage_status: string };
+  assert.equal(archStRow.stage_status, '已完成', '65c: 流转至归档阶段应将其自身标为已完成');
+  assert.equal((await req(`/api/projects/${p65bId}`, { method: 'PATCH', body: JSON.stringify({ notes: '终态偷改' }) }, adminToken)).status, 400, '65c: 已归档项目不可修改配置');
+
+  // 65g (part 2): CSV > 200 行上限拦截
+  const bigCsv = ['工程师工号*,姓名,组内角色,承担岗位,入组原因', ...Array.from({ length: 201 }, (_, i) => `E${i},测试,协助工程师,软件,批量`)].join('\n');
+  assert.equal(
+    (await req(`/api/projects/${pm2ProjId}/members/import-csv`, { method: 'POST', body: JSON.stringify({ csvText: bigCsv }) }, dispToken)).status,
+    400,
+    '65g: CSV 导入超过 200 行应返回 400'
+  );
+
+  console.log('✅ Test 65 (「项目与项目组」全栈深修与严格跨PM隔离回归 65a-65g) 验证通过');
 }
 
 run().catch((err) => {

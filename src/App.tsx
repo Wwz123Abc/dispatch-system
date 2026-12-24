@@ -456,7 +456,7 @@ export default function App() {
       <aside
         className={`fixed inset-y-0 left-0 z-50 w-64 ${
           sidebarCollapsed ? 'lg:w-16' : 'lg:w-52'
-        } lg:static bg-slate-900 text-slate-200 flex flex-col shrink-0 transition-all duration-200 ${
+        } lg:sticky lg:top-0 lg:h-screen bg-slate-900 text-slate-200 flex flex-col shrink-0 transition-all duration-200 ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
         }`}
       >

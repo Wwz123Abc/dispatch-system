@@ -47,6 +47,7 @@ export interface EngineerTreePickerProps {
   refreshingOrg?: boolean;
   orgSource?: string;
   showRate?: boolean;
+  rateFormatter?: (eng: any) => number;
   required?: boolean;
   className?: string;
 }
@@ -97,6 +98,7 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
   refreshingOrg = false,
   orgSource,
   showRate = true,
+  rateFormatter,
   required = false,
   className = '',
 }) => {
@@ -107,7 +109,9 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
   const [roleFilter, setRoleFilter] = useState('');
   const [typeFilter, setTypeFilter] = useState<'ALL' | 'CORE' | 'FLOAT'>(onlyResourceType || 'ALL');
   const [expandedIds, setExpandedIds] = useState<Set<number>>(new Set());
+  const [manualCollapsedIds, setManualCollapsedIds] = useState<Set<number>>(new Set());
   const [draftIds, setDraftIds] = useState<Set<number>>(() => new Set(selectedIds.map(Number)));
+  const [batchSelectHint, setBatchSelectHint] = useState('');
 
   useEffect(() => {
     if (open && multiple) {
@@ -340,8 +344,13 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
   }, [criteriaFiltered, selectedDeptKey, engDeptLookup, nodeMap, existingSet, projectBusiness]);
 
   const selectedEngineer = useMemo(
-    () => (!multiple ? activeEngineers.find((e) => String(e.id) === String(value)) || null : null),
-    [activeEngineers, value, multiple]
+    () =>
+      !multiple
+        ? activeEngineers.find((e) => String(e.id) === String(value)) ||
+          (engineers || []).find((e) => String(e.id) === String(value)) ||
+          null
+        : null,
+    [activeEngineers, engineers, value, multiple]
   );
 
   const selectedEngineersList = useMemo(() => {
@@ -356,6 +365,15 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
   }, [activeEngineers, draftIds, multiple]);
 
   const toggleExpand = (id: number) => {
+    if (search.trim()) {
+      setManualCollapsedIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+      return;
+    }
     setExpandedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -364,10 +382,16 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
     });
   };
 
+  useEffect(() => {
+    if (!search.trim()) setManualCollapsedIds(new Set());
+  }, [search]);
+
   const renderDeptNode = (node: DeptNode): React.ReactNode => {
     const cnt = deptCounts.get(node.id) || 0;
     const hasChildren = node.children.length > 0;
-    const isExpanded = search.trim() ? cnt > 0 : expandedIds.has(node.id);
+    const isExpanded = search.trim()
+      ? cnt > 0 && !manualCollapsedIds.has(node.id)
+      : expandedIds.has(node.id);
     const isSelected = selectedDeptKey === node.id;
 
     return (
@@ -424,30 +448,26 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
 
   return (
     <div className={className}>
-      {/* Hidden input for native form required validation when needed */}
-      {required && (
-        <input
-          tabIndex={-1}
-          required
-          value={multiple ? (selectedIds.length > 0 ? String(selectedIds.length) : '') : value}
-          onChange={() => {}}
-          className="sr-only"
-          aria-hidden="true"
-        />
-      )}
-
       {/* Trigger button */}
       <div
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          setBatchSelectHint('');
+          setOpen(true);
+        }}
         role="button"
         tabIndex={0}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
+            setBatchSelectHint('');
             setOpen(true);
           }
         }}
-        className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white hover:border-indigo-400 transition-colors cursor-pointer flex items-center justify-between gap-2 text-xs min-h-[36px]"
+        className={`w-full px-2.5 py-2 border rounded-lg bg-white hover:border-indigo-400 transition-colors cursor-pointer flex items-center justify-between gap-2 text-xs min-h-[36px] ${
+          required && !(multiple ? selectedIds.length > 0 : Boolean(value))
+            ? 'border-amber-300'
+            : 'border-slate-300'
+        }`}
       >
         {multiple ? (
           selectedEngineersList.length > 0 ? (
@@ -484,9 +504,14 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
                 ? `Core·${selectedEngineer.home_business}`
                 : '浮动'}
             </span>
+            {Number(selectedEngineer.is_active ?? 1) === 0 && (
+              <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 text-[10px]">
+                已停用
+              </span>
+            )}
             {showRate && selectedEngineer.standard_rate && (
               <span className="text-[11px] text-slate-500 tabular-nums">
-                ¥{selectedEngineer.standard_rate}/h
+                ¥{rateFormatter ? rateFormatter(selectedEngineer) : selectedEngineer.standard_rate}/h
               </span>
             )}
           </div>
@@ -725,19 +750,41 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
                       <button
                         type="button"
                         onClick={() => {
+                          let skippedCross = 0;
+                          let skippedLeave = 0;
                           setDraftIds((prev) => {
                             const next = new Set(prev);
                             for (const eng of displayedEngineers) {
                               const eid = Number(eng.id);
-                              if (!existingSet.has(eid)) next.add(eid);
+                              if (existingSet.has(eid)) continue;
+                              const isCrossCore =
+                                Boolean(projectBusiness) &&
+                                eng.resource_type === 'CORE' &&
+                                (eng.home_business || '').trim() !== (projectBusiness || '').trim();
+                              if (isCrossCore) {
+                                skippedCross += 1;
+                                continue;
+                              }
+                              if (eng.status === '休假') {
+                                skippedLeave += 1;
+                                continue;
+                              }
+                              next.add(eid);
                             }
                             return next;
                           });
+                          const parts: string[] = [];
+                          if (skippedCross > 0) parts.push(`${skippedCross} 名跨业务 Core 需先借用审批`);
+                          if (skippedLeave > 0) parts.push(`${skippedLeave} 名休假人员`);
+                          setBatchSelectHint(parts.length > 0 ? `已跳过 ${parts.join('、')}` : '');
                         }}
                         className="text-indigo-600 hover:underline font-medium cursor-pointer"
                       >
-                        全选当前筛选（排除已在组）
+                        全选当前筛选（自动跳过跨业务Core/休假）
                       </button>
+                      {batchSelectHint && (
+                        <span className="text-[10px] text-amber-700">{batchSelectHint}</span>
+                      )}
                       {draftIds.size > 0 && (
                         <button
                           type="button"
@@ -850,7 +897,9 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
                                 {eng.job_role} · {eng.exp_level}
                               </span>
                               {showRate && eng.standard_rate && (
-                                <span className="tabular-nums">¥{eng.standard_rate}/h</span>
+                                <span className="tabular-nums">
+                                  ¥{rateFormatter ? rateFormatter(eng) : eng.standard_rate}/h
+                                </span>
                               )}
                               {dInfo?.deptPath && (
                                 <span className="text-slate-400 truncate max-w-[280px]">
@@ -904,7 +953,7 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
               </div>
             </div>
 
-            {multiple && (
+            {multiple ? (
               <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-1.5 flex-wrap min-w-0 flex-1 text-xs">
                   <span className="font-semibold text-slate-700 shrink-0">
@@ -965,6 +1014,16 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
                     确认选择 ({draftEngineersList.length} 人)
                   </button>
                 </div>
+              </div>
+            ) : (
+              <div className="px-5 py-2.5 border-t border-slate-200 bg-slate-50 flex items-center justify-end text-xs">
+                <button
+                  type="button"
+                  onClick={() => setOpen(false)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 cursor-pointer"
+                >
+                  取消
+                </button>
               </div>
             )}
           </div>

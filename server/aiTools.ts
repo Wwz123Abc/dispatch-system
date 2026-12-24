@@ -571,8 +571,9 @@ export function executeAiTool(
     const conds: string[] = [];
     const sqlParams: any[] = [];
     if (kw) {
-      const like = `%${kw}%`;
-      conds.push(`(p.project_code LIKE ? OR p.name LIKE ?)`);
+      const escapedKw = kw.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+      const like = `%${escapedKw}%`;
+      conds.push(`(p.project_code LIKE ? ESCAPE '\\' OR p.name LIKE ? ESCAPE '\\')`);
       sqlParams.push(like, like);
     }
     if (role === 'engineer') {

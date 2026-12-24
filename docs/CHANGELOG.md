@@ -6,6 +6,9 @@
 
 ## 2026-12-24
 
+- **项目与项目组全栈深修与严格跨 PM 隔离（Suite 65）**：
+  - **严格跨 PM 隔离与后端强防线（`projectsAndDispatch.ts` / `authAndMaster.ts` / `db.ts`）**：`GET /api/projects`、`GET /api/projects/:id`、`/members`、`/open-pool`、`/borrow-requests` 全面执行严格 PM 归属隔离（PM 仅可查看本人负责、本人参与及开放认领池公开基础信息，非本人项目自动脱敏报价/成本/`cbb_ratio` 且越权访问返回 `403`）；封堵 PM 立项指定他人 PM、冒充他人认领开放池及修改全局业务线；新增 `project_members` 同项目同工程师仅 1 条「在组」部分唯一索引及主责移交防重；锁定「已完成」阶段与「归档 / 已终止」终态项目不可修改或逆流转；修复阶段排期覆盖独立需求、修改阶段工时漏算阶段成本、终态归档阶段状态留存及多表原子事务与 CSV 200 行/多行引号解析。
+  - **前端交互闭环与排版重塑（`ProjectsPage.tsx` / `EngineerTreePicker.tsx` / `ActionDialog.tsx` / `App.tsx`）**：修复详情抽屉内点「转为正式项目」被遮挡、批量/CSV 导入明细被瞬间清空及全失败丢失明细、`load()` 缺失 `catch` 与快速切换竞态、缺失「恢复入组」入口及删除阶段/需求无确认问题；抽屉升级为全高吸顶双栏、成员表零横向溢出不裁切「退出项目组」、卡片 4 列指标与泳道看板底部避让悬浮 AI 球、全局左侧导航栏吸顶锁屏，并补齐工程师看板防泄露与全弹窗 `Escape`/遮罩关闭。
 - **人力资源主计划全栈深修与布局排版重构（Suite 64）**：
   - **后端测算与引擎修复（`masterPlanDemand.ts` / `masterPlan.ts` / `masterPlanBalance.ts` / `projectsAndDispatch.ts`）**：修复正常周期（`+0%~+15%`）误报超 56h 极限硬缺口、按月周末加班考勤工时漏乘周数、独立起止日显式需求在模拟中漂移与手工覆盖双倍放大、月度 `减员` 超额倒扣其他岗位、虚拟平移静默偏移后续自动窗口阶段及边界 0 工作日周漏入加班表等口径漏洞；升级旧引擎 `buildMasterResourcePlan` 支持 `24 周 / 12 个月`、按全剩余跨度均摊并剔除已完成阶段、补全 `normalizeExpLevel` 与按工作日跨月拆分，修复 `buildAnnualDemandActualTrend` 丢弃 `全周期` 需求；新增草稿 `created_by_user_id` 鉴权隔离、过期草稿基线冲突检测与全量 `驳回` 成员校验，修正 AI 文案 `urgentProjects` 误标与搜索预算提前消耗。
   - **前端交互逻辑、RBAC 与视觉排版重构（`MasterPlanPage.tsx` / `MasterPlanGanttSim.tsx` / `App.tsx`）**：修复载入草稿取消勾选后回写必报 400、载入草稿保留旧筛选/月视角破损/双发请求、暂停项目撤销恢复卡死、`simNotice` 跳转后不可见与 `修改后采纳` 重勾失真；消除负荷矩阵/岗位平衡表/甘特图冻结列与表头透字、悬浮 AI 按钮遮挡底部操作、9 页签换行孤立竖线、双轴图阈值标签压柱与卡片单字折行；增加 `<` / `>` 周次步进、24 周选项、上下文敏感 CSV 导出、非破坏性加载态、甘特图就近拦截提示及弹窗 `Esc`/点击遮罩关闭。

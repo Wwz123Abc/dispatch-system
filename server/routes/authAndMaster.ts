@@ -1128,6 +1128,11 @@ authAndMasterRouter.post(
       res.status(400).json({ error: '模板类别、岗位、等级为必填项' });
       return;
     }
+    const cleanRole = String(jobRole).trim();
+    if (!(JOB_ROLES as readonly string[]).includes(cleanRole)) {
+      res.status(400).json({ error: `无效的岗位名称：${cleanRole}` });
+      return;
+    }
     const normLevel = normalizeExpLevel(expLevel);
     if (!normLevel) {
       res.status(400).json({ error: '职级必须为：助理工程师 / 工程师 / 高级工程师 / 资深工程师' });
@@ -1137,8 +1142,8 @@ authAndMasterRouter.post(
     const cleanStage = '全周期';
     const hcVal = standardHeadcount !== undefined ? Number(standardHeadcount) : 1;
     const hrVal = standardHours !== undefined ? Number(standardHours) : 0;
-    if (!Number.isFinite(hcVal) || hcVal < 1) {
-      res.status(400).json({ error: '标准人数必须为大于等于 1 的数字' });
+    if (!Number.isFinite(hcVal) || !Number.isInteger(hcVal) || hcVal < 1) {
+      res.status(400).json({ error: '标准人数必须为大于等于 1 的整数' });
       return;
     }
     if (!Number.isFinite(hrVal) || hrVal < 0) {
@@ -1149,44 +1154,57 @@ authAndMasterRouter.post(
       .prepare(
         `SELECT id FROM role_templates WHERE template_category = ? AND job_role = ? AND exp_level = ?`
       )
-      .get(cleanCat, String(jobRole).trim(), normLevel);
+      .get(cleanCat, cleanRole, normLevel);
     if (dupRow) {
-      res.status(400).json({ error: `模板「${cleanCat}」已存在 ${jobRole}-${normLevel}，请直接修改原行` });
+      res.status(400).json({ error: `模板「${cleanCat}」已存在 ${cleanRole}-${normLevel}，请直接修改原行` });
       return;
     }
     const tplSet = db
       .prepare(`SELECT default_project_category FROM template_sets WHERE name = ?`)
       .get(cleanCat) as { default_project_category: string } | undefined;
     const resolvedProjCat = projectCategory || tplSet?.default_project_category || '技术研发类';
-    db.prepare(
-      `INSERT OR IGNORE INTO template_sets (name, default_project_category) VALUES (?, ?)`
-    ).run(cleanCat, resolvedProjCat);
+    let insertedId = 0;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare(
+        `INSERT OR IGNORE INTO template_sets (name, default_project_category) VALUES (?, ?)`
+      ).run(cleanCat, resolvedProjCat);
 
-    const r = db
-      .prepare(
-        `INSERT INTO role_templates
-          (template_category, project_category, stage_name, job_role, exp_level, standard_headcount, standard_hours, notes)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        cleanCat,
-        resolvedProjCat,
-        cleanStage,
-        String(jobRole).trim(),
-        normLevel,
-        hcVal,
-        hrVal,
-        notes || ''
-      );
+      const r = db
+        .prepare(
+          `INSERT INTO role_templates
+            (template_category, project_category, stage_name, job_role, exp_level, standard_headcount, standard_hours, notes)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          cleanCat,
+          resolvedProjCat,
+          cleanStage,
+          cleanRole,
+          normLevel,
+          hcVal,
+          hrVal,
+          notes || ''
+        );
+      insertedId = Number(r.lastInsertRowid);
+      db.exec('COMMIT');
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
     writeAuditLog({
       module: '岗位模板库',
       action: '新增模板明细行',
       targetCode: cleanCat,
-      detail: `模板「${cleanCat}」新增明细：${jobRole}-${normLevel} (${hcVal}人, ${hrVal}h)`,
+      detail: `模板「${cleanCat}」新增明细：${cleanRole}-${normLevel} (${hcVal}人, ${hrVal}h)`,
       operatorName: req.user!.displayName,
       operatorRole: req.user!.role,
     });
-    res.status(201).json({ id: Number(r.lastInsertRowid) });
+    res.status(201).json({ id: insertedId });
   }
 );
 
@@ -1214,12 +1232,12 @@ authAndMasterRouter.patch(
         ? Number(req.body.standardHours)
         : Number(existing.standard_hours);
     const nextNotes = req.body?.notes !== undefined ? String(req.body.notes) : existing.notes || '';
-    if (!nextJobRole || !nextExpLevel) {
-      res.status(400).json({ error: '岗位不能为空，且职级必须为：助理工程师 / 工程师 / 高级工程师 / 资深工程师' });
+    if (!nextJobRole || !(JOB_ROLES as readonly string[]).includes(nextJobRole) || !nextExpLevel) {
+      res.status(400).json({ error: '岗位名称无效，且职级必须为：助理工程师 / 工程师 / 高级工程师 / 资深工程师' });
       return;
     }
-    if (!Number.isFinite(hcVal) || hcVal < 1) {
-      res.status(400).json({ error: '标准人数必须为大于等于 1 的数字' });
+    if (!Number.isFinite(hcVal) || !Number.isInteger(hcVal) || hcVal < 1) {
+      res.status(400).json({ error: '标准人数必须为大于等于 1 的整数' });
       return;
     }
     if (!Number.isFinite(hrVal) || hrVal < 0) {
@@ -3332,7 +3350,7 @@ authAndMasterRouter.post(
 authAndMasterRouter.patch(
   '/business-lines/:id',
   requireAuth,
-  requireRoles('admin', 'dispatcher', 'pm'),
+  requireRoles('admin', 'dispatcher'),
   (req, res) => {
     const id = Number(req.params.id);
     const existing = db
