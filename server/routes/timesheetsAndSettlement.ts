@@ -2131,13 +2131,6 @@ timesheetsAndSettlementRouter.post(
     let skippedSettled = 0;
     const errors: string[] = [];
     const seenKeys = new Set<string>();
-    const settledMonths = new Set(
-      (
-        db.prepare(`SELECT DISTINCT month_code FROM attendance_snapshots WHERE is_settled = 1 AND is_latest = 1`).all() as {
-          month_code: string;
-        }[]
-      ).map((r) => r.month_code)
-    );
     const checkConfirmedSettlementStmt = db.prepare(
       `SELECT 1 FROM monthly_settlements WHERE engineer_id = ? AND month_code = ? AND is_confirmed = 1 LIMIT 1`
     );
@@ -2264,7 +2257,6 @@ timesheetsAndSettlementRouter.post(
 
         if (
           (existing && existing.is_settled) ||
-          (!existing && settledMonths.has(targetMonth)) ||
           Boolean(checkConfirmedSettlementStmt.get(eng.id, targetMonth))
         ) {
           skippedSettled++;

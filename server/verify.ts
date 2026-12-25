@@ -15229,8 +15229,9 @@ async function run() {
 
     await runTest64({ db, req, adminToken, pmToken, dispToken });
     await runTest65({ db, req, adminToken, pmToken, pm2Token, dispToken, engToken });
+    await runTest66({ db, req, adminToken, hrToken });
 
-    console.log('✅ 全部 65 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
+    console.log('✅ 全部 66 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
   } finally {
     server.close();
     try {
@@ -15889,6 +15890,131 @@ async function runTest65(ctx: {
   );
 
   console.log('✅ Test 65 (「项目与项目组」全栈深修与严格跨PM隔离回归 65a-65g) 验证通过');
+}
+
+async function runTest66(ctx: { db: DatabaseSync; req: any; adminToken: string; hrToken: string }) {
+  const { db, req, hrToken } = ctx;
+  console.log('66. [v2.6.3] 测试锁月后漏导人员 HR 补导（CSV + 钉钉同步）与双侧加班时长不等标记加班不一致 (66a-66b)...');
+
+  // 66a: 2032-08 锁定后，允许 HR 补导漏导人员，已锁定人员继续跳过保护
+  const initAtt = await req(
+    '/api/attendance-snapshots/import-csv',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        monthCode: '2032-08',
+        csvText: '工程师编号,姓名,考勤月份,应出勤工时,实际出勤工时,请假工时,导入来源\nENG-001,林致远,2032-08,168,168,0,人事考勤系统',
+      }),
+    },
+    hrToken
+  );
+  assert.equal(initAtt.status, 200);
+  assert.equal(initAtt.data.imported, 1);
+
+  const lock66 = await req(
+    '/api/attendance-snapshots/settle-month',
+    { method: 'POST', body: JSON.stringify({ monthCode: '2032-08' }) },
+    hrToken
+  );
+  assert.equal(lock66.status, 200);
+  assert.equal(lock66.data.lockedCount, 1);
+
+  const suppAtt = await req(
+    '/api/attendance-snapshots/import-csv',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        monthCode: '2032-08',
+        csvText: [
+          '工程师编号,姓名,考勤月份,应出勤工时,实际出勤工时,请假工时,导入来源',
+          'ENG-001,林致远,2032-08,176,176,0,人事考勤系统',
+          'ENG-002,苏婉清,2032-08,160,152,8,人事考勤补导',
+        ].join('\n'),
+      }),
+    },
+    hrToken
+  );
+  assert.equal(suppAtt.status, 200);
+  assert.equal(suppAtt.data.imported, 1, '66a: 锁月后漏导人员 ENG-002 应允许补导');
+  assert.equal(suppAtt.data.skippedSettled, 1, '66a: 已锁人员 ENG-001 应继续跳过保护');
+
+  const eng1Snap66 = db
+    .prepare(`SELECT actual_attend_hours, is_settled FROM attendance_snapshots WHERE engineer_id = 1 AND month_code = '2032-08' AND is_latest = 1`)
+    .get() as { actual_attend_hours: number; is_settled: number };
+  const eng2Snap66 = db
+    .prepare(`SELECT available_cost_hours, is_settled FROM attendance_snapshots WHERE engineer_id = 2 AND month_code = '2032-08' AND is_latest = 1`)
+    .get() as { available_cost_hours: number; is_settled: number };
+  assert.equal(eng1Snap66.actual_attend_hours, 168, '66a: 已锁人员工时不可被覆盖');
+  assert.equal(eng1Snap66.is_settled, 1);
+  assert.equal(eng2Snap66.available_cost_hours, 144, '66a: 漏导补导可用工时应为 152 - 8 = 144');
+  assert.equal(eng2Snap66.is_settled, 0, '66a: 补导快照初始应为未锁定，待再次锁月');
+
+  // 钉钉同步亦支持锁月后补导漏导人员 ENG-003，跳过已锁 ENG-001
+  const dtSupp = await req(
+    '/api/dingtalk/import-csv',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        monthCode: '2032-08',
+        csvText: [
+          '工号,姓名,日期,应出勤工时,实际出勤工时,加班工时,请假工时,上班打卡,下班打卡,考勤状态',
+          'ENG-001,林致远,2032-08-14,0,0,4,0,09:00,13:00,加班',
+          'ENG-003,顾明轩,2032-08-12,8,8,0,0,09:00,18:00,正常',
+        ].join('\n'),
+      }),
+    },
+    hrToken
+  );
+  assert.equal(dtSupp.status, 200);
+  assert.equal(dtSupp.data.imported, 1, '66a: 钉钉 CSV 应允许导入漏导人员 ENG-003');
+  assert.ok(
+    (dtSupp.data.errors || []).some((e: string) => e.includes('已锁定归档')),
+    '66a: 钉钉 CSV 应拦截已锁人员 ENG-001 并记录于 errors'
+  );
+  const dtSync66 = await req(
+    '/api/dingtalk/sync-to-snapshots',
+    { method: 'POST', body: JSON.stringify({ monthCode: '2032-08' }) },
+    hrToken
+  );
+  assert.equal(dtSync66.status, 200);
+  assert.equal(dtSync66.data.synced, 1, '66a: 钉钉同步应允许补导漏导人员 ENG-003');
+
+  const relock66 = await req(
+    '/api/attendance-snapshots/settle-month',
+    { method: 'POST', body: JSON.stringify({ monthCode: '2032-08' }) },
+    hrToken
+  );
+  assert.equal(relock66.status, 200);
+  assert.equal(relock66.data.lockedCount, 2, '66a: 补导的 2 名人员应可再次执行月末锁定');
+
+  // 66b: 双侧均有加班但小时数差异 > 0.5h 时，亦应附加「加班不一致」标签（在未锁定月份 2032-09 验证）
+  const dt66b = await req(
+    '/api/dingtalk/import-csv',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        monthCode: '2032-09',
+        csvText: '工号,姓名,日期,应出勤工时,实际出勤工时,加班工时,请假工时,上班打卡,下班打卡,考勤状态\nENG-001,林致远,2032-09-11,0,0,4,0,09:00,13:00,加班',
+      }),
+    },
+    hrToken
+  );
+  assert.equal(dt66b.status, 200);
+  db.prepare(
+    `INSERT INTO timesheets
+      (timesheet_code, engineer_id, project_id, work_date, week_code, report_cycle_type, work_category, hours, is_overtime, status, work_content)
+     VALUES ('TS-66B-001', 1, NULL, '2032-09-11', '2032-W37', '每日报工', '内部支持', 8, 1, '通过', '66b双侧加班时长不等验证')`
+  ).run();
+  const rec66 = await req('/api/dingtalk/reconcile?monthCode=2032-09', {}, hrToken);
+  assert.equal(rec66.status, 200);
+  const eng1Rec66 = (rec66.data.rows || []).find((r: any) => Number(r.engineerId) === 1);
+  assert.ok(eng1Rec66, '66b: 应存在 ENG-001 对账行');
+  assert.ok(
+    eng1Rec66.anomalyTypes.includes('超报') && eng1Rec66.anomalyTypes.includes('加班不一致'),
+    `66b: 系统加班8h vs 钉钉加班4h 应同时识别超报与加班不一致，实际=${JSON.stringify(eng1Rec66.anomalyTypes)}`
+  );
+
+  console.log('✅ Test 66 (锁月后漏导人员补导 + 双侧加班时长不等标记加班不一致 66a-66b) 验证通过');
 }
 
 run().catch((err) => {

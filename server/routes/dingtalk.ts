@@ -432,7 +432,11 @@ export function buildDingtalkReconciliation(
           } else if (wkDtTotal > 0 && wkSysTotal < wkDtTotal - 0.5) {
             dayAnomalies.push('漏报');
           }
-          if ((wkSysOt > 0 && wkDtOt <= 0) || (wkDtOt > 0.5 && wkSysOt <= 0)) {
+          if (
+            (wkSysOt > 0 && wkDtOt <= 0) ||
+            (wkDtOt > 0.5 && wkSysOt <= 0) ||
+            (wkSysOt > 0 && wkDtOt > 0 && Math.abs(wkSysOt - wkDtOt) > 0.5)
+          ) {
             dayAnomalies.push('加班不一致');
           }
         }
@@ -450,7 +454,11 @@ export function buildDingtalkReconciliation(
           dayAnomalies.push('漏报');
         }
         // 3. 加班不一致
-        if ((daySysOt > 0 && dtOt <= 0) || (dtOt > 0.5 && daySysOt <= 0)) {
+        if (
+          (daySysOt > 0 && dtOt <= 0) ||
+          (dtOt > 0.5 && daySysOt <= 0) ||
+          (daySysOt > 0 && dtOt > 0 && Math.abs(daySysOt - dtOt) > 0.5)
+        ) {
           dayAnomalies.push('加班不一致');
         }
       } else if (daySysTotal > 0) {
@@ -1303,11 +1311,6 @@ dingtalkRouter.post(
           .all(monthCode) as { engineer_id: number }[]
       ).map((x) => Number(x.engineer_id))
     );
-    const monthHasSettled = Boolean(
-      db
-        .prepare(`SELECT 1 FROM attendance_snapshots WHERE month_code = ? AND is_latest = 1 AND is_settled = 1 LIMIT 1`)
-        .get(monthCode)
-    );
 
     let synced = 0;
     let skippedSettled = 0;
@@ -1327,7 +1330,7 @@ dingtalkRouter.post(
           )
           .get(r.engineer_id, monthCode) as Record<string, any> | undefined;
 
-        if ((existing && existing.is_settled) || (!existing && monthHasSettled) || confirmedSet.has(r.engineer_id)) {
+        if ((existing && existing.is_settled) || confirmedSet.has(r.engineer_id)) {
           skippedSettled++;
           continue;
         }
