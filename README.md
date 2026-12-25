@@ -59,10 +59,10 @@ npm start
 5. **工程师 (`engineer`)**：严格隔离仅看本人项目/派工/报工/绩效；其中浮动资源可在开放项目池自主报名认领项目。
 
 ## 6. 全套文档与操作手册
-- 角色操作手册与系统口径详见 `docs/00` ~ `docs/10`、`docs/12-HR录入与导入工程师操作手册.md` 及 `docs/13-工程师标签库与模板导入操作说明.md`（含 `docs/word/` Word 版本与 `docs/操作手册.zip`）
+- 角色操作手册与系统口径详见 `docs/00` ~ `docs/10`、`docs/12-HR录入与导入工程师操作手册.md`、`docs/13-工程师标签库与模板导入操作说明.md`、`docs/CHANGELOG.md` 及 `docs/更新日志-2026-12-25.md`（含 `docs/word/` Word 版本与 `docs/操作手册.zip`；可通过 `npm run docs:sync` 与 `npm run docs:check` 同步校验）
 - 项目技术说明手册（架构、数据表、算法口径与 API 清单）详见 `docs/11-项目技术说明手册.md`
 
-## 7. 自动化测试（49 项 E2E 全流程回归）
+## 7. 自动化测试（66 项 E2E 全流程回归）
 ```bash
 npm run test:e2e
 ```

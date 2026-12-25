@@ -1,6 +1,6 @@
 {
   "version": "v2.6.3",
-  "syncedAt": "2026-12-25 14:29:16",
+  "syncedAt": "2026-12-25 14:44:04",
   "count": 14,
   "items": [
     {
@@ -43,10 +43,10 @@
       "id": "hr",
       "mdFile": "04-HR操作手册.md",
       "docxFile": "04-HR操作手册.docx",
-      "mdSha256": "ace213113886ebfd01ddd0304bbde57245e01b4c116b75c2b37f03877b6d3e01",
-      "mdBytes": 12272,
-      "docxBytes": 44555,
-      "updatedAt": "2026-12-23 17:36"
+      "mdSha256": "91c5b824e365ac63d1163f4ced1101c4a99e4aff26c0b0f89d41f24e08f07d47",
+      "mdBytes": 12573,
+      "docxBytes": 44713,
+      "updatedAt": "2026-12-25 14:41"
     },
     {
       "id": "admin",
@@ -106,10 +106,10 @@
       "id": "tech",
       "mdFile": "11-项目技术说明手册.md",
       "docxFile": "11-项目技术说明手册.docx",
-      "mdSha256": "797a90beb9a2f0502b5d20ef9ed8773fe8cc7b42ea83a19e007c9386dad1593b",
-      "mdBytes": 31512,
-      "docxBytes": 59833,
-      "updatedAt": "2026-12-25 13:32"
+      "mdSha256": "83705eae1b02deae3dd5e1c875819a3a61b9a2d65ea9e984de5ae416432627d8",
+      "mdBytes": 31516,
+      "docxBytes": 59838,
+      "updatedAt": "2026-12-25 14:41"
     },
     {
       "id": "changelog",
