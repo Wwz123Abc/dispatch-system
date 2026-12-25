@@ -1,6 +1,6 @@
 {
   "version": "v2.6.3",
-  "syncedAt": "2026-12-25 14:44:04",
+  "syncedAt": "2026-12-25 16:05:12",
   "count": 14,
   "items": [
     {
@@ -115,19 +115,19 @@
       "id": "changelog",
       "mdFile": "CHANGELOG.md",
       "docxFile": "CHANGELOG.docx",
-      "mdSha256": "f672c11adc4698b02c3ea30e1986c5ebc70fc7d8fae1be66578f3dbb76b0f30e",
-      "mdBytes": 32838,
-      "docxBytes": 56904,
-      "updatedAt": "2026-12-25 13:32"
+      "mdSha256": "8da02e0e83c5c6f4811ad7ad9107bca5ba7814000bd355d109a65d3baf4aa5d7",
+      "mdBytes": 33337,
+      "docxBytes": 57268,
+      "updatedAt": "2026-12-25 15:56"
     },
     {
       "id": "changelog-report",
       "mdFile": "更新日志-2026-12-25.md",
       "docxFile": "更新日志-2026-12-25.docx",
-      "mdSha256": "3d4f05e2fdfa33d976f45d7dc16870644ef75b20b04d48854586b19f527f2ea8",
-      "mdBytes": 14261,
-      "docxBytes": 44592,
-      "updatedAt": "2026-12-25 13:32"
+      "mdSha256": "88fd7f019032882f078cd7acc924fc3047e3fee0494f32f9f4f4ef9477063979",
+      "mdBytes": 14538,
+      "docxBytes": 44758,
+      "updatedAt": "2026-12-25 15:56"
     }
   ]
 }

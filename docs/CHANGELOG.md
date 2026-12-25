@@ -6,6 +6,8 @@
 
 ## 2026-12-25
 
+- **登录页文案与双栏视觉排版优化（`LoginPage.tsx` / `LoginPage.css`）**：
+  - 移除主标题中的 `· 实景驾驶舱` 文案，调整为「`COLIBRI · SMART MANUFACTURING`」眉标 +「成就智造典范」主标题 + 平台定位副标题的三段式层级结构；同步收束宽屏双栏最大宽度与间距、固定左侧能力卡片最小高度防止切换跳动、统一右侧表单控件圆角与高度并增加企微登录分隔线及 `prefers-reduced-motion` 支持。
 - **全流程端到端实测与三项业务口径收口（Suite 66）**：
   - **锁月后漏导人员补导放开（`timesheetsAndSettlement.ts` / `dingtalk.ts`）**：`POST /api/attendance-snapshots/import-csv` 与 `POST /api/dingtalk/sync-to-snapshots` 移除整月一刀切拦截，允许 HR 在月度锁月后继续补导该月尚未建档的漏导人员（初始未锁状态，待再次执行锁月），同时严格保护已锁定快照（`is_settled = 1`）与已确认归档月结（`is_confirmed = 1`）不被覆盖。
   - **钉钉双侧加班时长不等标记（`dingtalk.ts`）**：每日与每周核对同步支持当钉钉打卡加班与系统加班工时均 `> 0` 且差值 `> 0.5h` 时，除超报/漏报外同步附加「加班不一致」异常标签。

@@ -242,7 +242,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       <div className="login-holo-scan-beam" aria-hidden="true" />
 
       <main className="login-holo-scene-shell">
-        {/* 左侧：全息实景驾驶舱 HUD 舞台 */}
+        {/* 左侧：品牌视觉与核心能力展示 */}
         <section className="login-holo-left">
           <div className="login-holo-logo-ring" aria-hidden="true">
             <div className="login-holo-ring-spin" />
@@ -251,7 +251,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             </div>
           </div>
 
-          <h1 className="login-holo-hero-h1">成就智造典范 · 实景驾驶舱</h1>
+          <div className="login-holo-hero-head">
+            <div className="login-holo-hero-eyebrow">COLIBRI · SMART MANUFACTURING</div>
+            <h1 className="login-holo-hero-h1">成就智造典范</h1>
+            <p className="login-holo-hero-sub">
+              工程师资源调度 · 工时核算 · 月度绩效结算一体化平台
+            </p>
+          </div>
 
           <div className="login-holo-reticles">
             {HUD_TOPICS.map((topic, idx) => {
@@ -461,14 +467,19 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 </button>
 
                 {wecomReady && (
-                  <button
-                    type="button"
-                    disabled={wecomLoading}
-                    onClick={handleWecomLogin}
-                    className="login-holo-wecom-btn"
-                  >
-                    <span>{wecomLoading ? '正在跳转企业微信...' : '企业微信扫码 / 免登'}</span>
-                  </button>
+                  <>
+                    <div className="login-holo-auth-divider" aria-hidden="true">
+                      <span>或</span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={wecomLoading}
+                      onClick={handleWecomLogin}
+                      className="login-holo-wecom-btn"
+                    >
+                      <span>{wecomLoading ? '正在跳转企业微信...' : '企业微信扫码 / 免登'}</span>
+                    </button>
+                  </>
                 )}
 
                 {demoMode && (
