@@ -216,7 +216,7 @@ export const WecomDeptTreePicker: React.FC<WecomDeptTreePickerProps> = ({
       const next = new Set(prev);
       for (const vid of visibleSet) {
         const node = nodeMap.get(vid);
-        if (node && node.children.length > 0) {
+        if (node) {
           for (const aid of node.ancestorIds) next.add(aid);
         }
       }

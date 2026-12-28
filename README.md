@@ -31,7 +31,7 @@ $env:PORT="3080"
 $env:HOST="0.0.0.0"
 npm start
 ```
-启动后，企业同事即可通过公网 HTTPS 域名 `https://dispatch.colibri.com.cn:15081`（或内网 `http://<服务器内网IP>:3080`）直接访问（前端静态产物与后端 API 同端口托管，生产环境前置 Nginx 终止 TLS）。
+启动后，企业同事即可通过公网 HTTPS 域名 `https://dispatch.colibri.com.cn:15081` 直接访问（前端静态产物与后端 API 同端口托管，生产容器仅监听 `127.0.0.1:3080`，由前置 Nginx 终止 TLS 并限流反代）。
 
 ## 3. 环境变量说明
 | 变量名 | 默认值 | 说明 |
@@ -48,7 +48,7 @@ npm start
 
 ## 4. 数据库备份与恢复
 - **在线一键热备份**：系统管理员登录后台 → 进入 **RBAC 与系统配置** → 点击 **“一键备份数据库 (.sqlite)”**，系统会自动执行 WAL 检查点并导出一致性 `.sqlite` 备份文件。
-- **自动双备份**：容器内置每日 `02:30` 自动热备 + 宿主机 `03:00` cron 备份，默认保留 30 天。
+- **自动双备份**：容器内置每日 `02:30` 自动热备 + 宿主机 `cron` 每日 `03:00`、`12:30` 双目录热备至主目录（30 天）与 `/home/ehr/backups/dispatch-system/`（60 天 + 月度 365 天）。
 - **恢复**：执行 `scripts/restore_backup.sh <备份文件名>`（自动留存恢复前完整快照并重启容器）。
 
 ## 5. 系统角色（5 类严格 RBAC）
@@ -59,10 +59,11 @@ npm start
 5. **工程师 (`engineer`)**：严格隔离仅看本人项目/派工/报工/绩效；其中浮动资源可在开放项目池自主报名认领项目。
 
 ## 6. 全套文档与操作手册
-- 角色操作手册与系统口径详见 `docs/00` ~ `docs/10`、`docs/12-HR录入与导入工程师操作手册.md`、`docs/13-工程师标签库与模板导入操作说明.md`、`docs/CHANGELOG.md` 及 `docs/更新日志-2026-12-25.md`（含 `docs/word/` Word 版本与 `docs/操作手册.zip`；可通过 `npm run docs:sync` 与 `npm run docs:check` 同步校验）
+- 角色操作手册与系统口径详见 `docs/00` ~ `docs/10`、`docs/12-HR录入与导入工程师操作手册.md`、`docs/13-工程师标签库与模板导入操作说明.md`、`docs/CHANGELOG.md` 及 `docs/更新日志-2026-12-28.md`（含 `docs/word/` Word 版本与 `docs/操作手册.zip`；可通过 `npm run docs:sync` 与 `npm run docs:check` 同步校验）
 - 项目技术说明手册（架构、数据表、算法口径与 API 清单）详见 `docs/11-项目技术说明手册.md`
+- 开发交接与线上现状基线详见 `docs/HANDOFF.md`
 
-## 7. 自动化测试（66 项 E2E 全流程回归）
+## 7. 自动化测试（67 项 E2E 全流程回归）
 ```bash
 npm run test:e2e
 ```

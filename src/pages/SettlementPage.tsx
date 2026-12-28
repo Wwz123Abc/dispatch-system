@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Download,
   Upload,
@@ -28,6 +28,7 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
   const [dialogConfig, setDialogConfig] = useState<ActionDialogConfig | null>(null);
   const [calcSubmitting, setCalcSubmitting] = useState(false);
   const [lockSubmitting, setLockSubmitting] = useState(false);
+  const loadSeqRef = useRef(0);
 
   const sortedSettlements = useMemo(() => {
     const list = [...settlements];
@@ -60,16 +61,19 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
   const isAdmin = user.role === 'admin';
 
   const load = async () => {
+    const seq = ++loadSeqRef.current;
     try {
       const [sRes, aRes, dtRes] = await Promise.all([
         apiFetch(`/api/settlements?monthCode=${monthCode}`),
         apiFetch(`/api/attendance-snapshots?monthCode=${monthCode}`),
         apiFetch(`/api/dingtalk/reconcile?monthCode=${monthCode}`),
       ]);
+      if (seq !== loadSeqRef.current) return;
       setSettlements(sRes.settlements || []);
       setSnapshots(aRes.snapshots || []);
       setDingtalkAnomalyCount(Number(dtRes?.summary?.anomalyEngineerCount || 0));
     } catch (err: any) {
+      if (seq !== loadSeqRef.current) return;
       setToast({ type: 'err', text: err?.message || '加载考勤与月结数据失败' });
     }
   };
@@ -171,9 +175,9 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
           });
           await load();
           setToast({ type: 'ok', text: `已撤销 ${s.engineer_name} ${s.month_code} 结算确认锁定` });
-          setDialogConfig(null);
         } catch (err: any) {
           setToast({ type: 'err', text: err?.message || '撤销确认失败' });
+          throw err;
         }
       },
     });
@@ -304,7 +308,8 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
   };
 
   return (
-    <div className="space-y-5">
+    <>
+      <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold text-slate-900">
@@ -688,7 +693,8 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
           onToast={setToast}
         />
       )}
+      </div>
       <ActionDialog config={dialogConfig} onClose={() => setDialogConfig(null)} />
-    </div>
+    </>
   );
 };

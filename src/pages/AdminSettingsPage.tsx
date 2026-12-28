@@ -127,6 +127,7 @@ export const AdminSettingsPage: React.FC = () => {
   const [errLoading, setErrLoading] = useState(false);
   const [dialogConfig, setDialogConfig] = useState<ActionDialogConfig | null>(null);
   const [editUserTarget, setEditUserTarget] = useState<any>(null);
+  const [editUserBusy, setEditUserBusy] = useState(false);
   const [editUserForm, setEditUserForm] = useState({
     displayName: '',
     department: '',
@@ -139,7 +140,19 @@ export const AdminSettingsPage: React.FC = () => {
   const [deleteUserTarget, setDeleteUserTarget] = useState<any>(null);
   const [deleteUserBusy, setDeleteUserBusy] = useState(false);
   const [deleteUserErr, setDeleteUserErr] = useState('');
+  const [deleteUserCanDeactivate, setDeleteUserCanDeactivate] = useState(false);
   const [deleteUserBlockers, setDeleteUserBlockers] = useState<{ label: string; count: number }[]>([]);
+
+  useEffect(() => {
+    if (!editUserTarget && !deleteUserTarget) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (editUserTarget && !editUserBusy) setEditUserTarget(null);
+      if (deleteUserTarget && !deleteUserBusy) setDeleteUserTarget(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [editUserTarget, editUserBusy, deleteUserTarget, deleteUserBusy]);
 
   const [newUser, setNewUser] = useState({
     username: '',
@@ -355,6 +368,7 @@ export const AdminSettingsPage: React.FC = () => {
           setMsg(`已将阶段模板分类「${catName}」重命名为「${nextName}」`);
         } catch (err: any) {
           setMsg(err?.message || '重命名失败');
+          throw err;
         }
       },
     });
@@ -378,6 +392,7 @@ export const AdminSettingsPage: React.FC = () => {
           setMsg(`已删除阶段模板分类「${cat.name}」`);
         } catch (err: any) {
           setMsg(err?.message || '删除阶段模板分类失败');
+          throw err;
         }
       },
     });
@@ -483,6 +498,7 @@ export const AdminSettingsPage: React.FC = () => {
           setMsg(`模板「${nextName}」已更新`);
         } catch (err: any) {
           setMsg(err?.message || '更新失败');
+          throw err;
         }
       },
     });
@@ -503,6 +519,7 @@ export const AdminSettingsPage: React.FC = () => {
           setMsg(`整套模板「${s.name}」已删除`);
         } catch (err: any) {
           setMsg(err?.message || '删除整套模板失败');
+          throw err;
         }
       },
     });
@@ -575,6 +592,7 @@ export const AdminSettingsPage: React.FC = () => {
           setMsg(`已更新 ${t.job_role}-${t.exp_level}（${hc}人 / ${totalHours}h）`);
         } catch (err: any) {
           setMsg(err?.message || '修改模板明细失败');
+          throw err;
         }
       },
     });
@@ -666,8 +684,9 @@ export const AdminSettingsPage: React.FC = () => {
 
   const handleSaveEditUser = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editUserTarget) return;
+    if (!editUserTarget || editUserBusy) return;
     setMsg('');
+    setEditUserBusy(true);
     try {
       await apiFetch(`/api/users/${editUserTarget.id}`, {
         method: 'PATCH',
@@ -689,6 +708,8 @@ export const AdminSettingsPage: React.FC = () => {
       );
     } catch (err: any) {
       setMsg(err?.message || '更新账号失败');
+    } finally {
+      setEditUserBusy(false);
     }
   };
 
@@ -707,6 +728,7 @@ export const AdminSettingsPage: React.FC = () => {
   };
 
   return (
+    <>
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -1000,6 +1022,7 @@ export const AdminSettingsPage: React.FC = () => {
                         onClick={() => {
                           setDeleteUserTarget(u);
                           setDeleteUserErr('');
+                          setDeleteUserCanDeactivate(false);
                           setDeleteUserBlockers([]);
                         }}
                         className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded cursor-pointer"
@@ -2825,133 +2848,6 @@ export const AdminSettingsPage: React.FC = () => {
         </div>
       )}
 
-      {editUserTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
-            <div className="flex items-center justify-between">
-              <h3 className="font-semibold text-slate-900">
-                编辑账号 / 重置密码（{editUserTarget.username}）
-              </h3>
-              <button
-                type="button"
-                onClick={() => setEditUserTarget(null)}
-                className="text-slate-400 hover:text-slate-600 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <form onSubmit={handleSaveEditUser} className="space-y-3 text-xs">
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">显示姓名 *</label>
-                <input
-                  required
-                  value={editUserForm.displayName}
-                  onChange={(e) =>
-                    setEditUserForm({ ...editUserForm, displayName: e.target.value })
-                  }
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">所属部门</label>
-                <input
-                  value={editUserForm.department}
-                  onChange={(e) =>
-                    setEditUserForm({ ...editUserForm, department: e.target.value })
-                  }
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                />
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">RBAC 角色 *</label>
-                  <select
-                    value={editUserForm.role}
-                    onChange={(e) =>
-                      setEditUserForm({ ...editUserForm, role: e.target.value as UserRole })
-                    }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-                  >
-                    {Object.entries(ROLE_LABELS).map(([k, v]) => (
-                      <option key={k} value={k}>{v}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-medium text-slate-700 mb-1">关联工程师档案</label>
-                  <select
-                    value={editUserForm.engineerId}
-                    onChange={(e) =>
-                      setEditUserForm({ ...editUserForm, engineerId: e.target.value })
-                    }
-                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
-                  >
-                    <option value="">不绑定</option>
-                    {engineers.map((e) => {
-                      const boundOther = users.find(
-                        (u) =>
-                          u.engineer_id &&
-                          Number(u.engineer_id) === Number(e.id) &&
-                          Number(u.is_active) === 1 &&
-                          Number(u.id) !== Number(editUserTarget?.id)
-                      );
-                      return (
-                        <option key={e.id} value={e.id} disabled={Boolean(boundOther)}>
-                          {e.name} ({e.engineer_code} · {e.job_role}){boundOther ? ` [已绑定: ${boundOther.username}]` : ''}
-                        </option>
-                      );
-                    })}
-                  </select>
-                </div>
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  企业微信账号 (userid，留空则解绑)
-                </label>
-                <input
-                  value={editUserForm.wecomUserid}
-                  onChange={(e) =>
-                    setEditUserForm({ ...editUserForm, wecomUserid: e.target.value })
-                  }
-                  placeholder="例如：ZhangSan（需与企微通讯录账号一致）"
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  重置登录密码（留空则不修改，至少 6 位）
-                </label>
-                <input
-                  type="password"
-                  minLength={6}
-                  value={editUserForm.resetPassword}
-                  onChange={(e) =>
-                    setEditUserForm({ ...editUserForm, resetPassword: e.target.value })
-                  }
-                  placeholder="输入新密码以重置"
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
-                />
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setEditUserTarget(null)}
-                  className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
-                >
-                  取消
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg cursor-pointer"
-                >
-                  保存修改
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
       {tab === 'ai-llm' && (
         <div className="space-y-5">
           <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4 text-xs max-w-2xl">
@@ -3159,11 +3055,15 @@ export const AdminSettingsPage: React.FC = () => {
               </select>
               <input
                 value={aiLogKw}
-                onChange={(e) => {
-                  setAiLogKw(e.target.value);
-                  setAiLogPage(0);
+                onChange={(e) => setAiLogKw(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    setAiLogPage(0);
+                    void loadAiLogs(0);
+                  }
                 }}
-                placeholder="搜索提问内容或姓名/工号..."
+                placeholder="搜索提问内容或姓名/工号（回车查询）..."
                 className="px-3 py-1.5 border border-slate-300 rounded-lg flex-1 min-w-[200px]"
               />
             </div>
@@ -3242,10 +3142,19 @@ export const AdminSettingsPage: React.FC = () => {
           </div>
         </div>
       )}
+    </div>
 
       {deleteUserTarget && (
-        <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-5 space-y-4 text-xs">
+        <div
+          className="fixed inset-0 m-0! bg-slate-900/50 z-50 flex items-center justify-center p-4"
+          onClick={() => {
+            if (!deleteUserBusy) setDeleteUserTarget(null);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-xl max-w-md w-full p-5 space-y-4 text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
                 <Trash2 className="w-4 h-4 text-rose-600" />
@@ -3299,7 +3208,7 @@ export const AdminSettingsPage: React.FC = () => {
               >
                 取消
               </button>
-              {deleteUserErr && Number(deleteUserTarget.is_active) === 1 && (
+              {deleteUserErr && deleteUserCanDeactivate && Number(deleteUserTarget.is_active) === 1 && (
                 <button
                   type="button"
                   disabled={deleteUserBusy}
@@ -3331,6 +3240,7 @@ export const AdminSettingsPage: React.FC = () => {
                 onClick={async () => {
                   setDeleteUserBusy(true);
                   setDeleteUserErr('');
+                  setDeleteUserCanDeactivate(false);
                   setDeleteUserBlockers([]);
                   try {
                     const res = await apiFetch<{
@@ -3346,6 +3256,7 @@ export const AdminSettingsPage: React.FC = () => {
                     await load();
                   } catch (err: any) {
                     setDeleteUserErr(err?.message || '物理删除账号失败');
+                    setDeleteUserCanDeactivate(Boolean(err?.data?.canDeactivate));
                     if (Array.isArray(err?.data?.blockers)) {
                       setDeleteUserBlockers(err.data.blockers);
                     }
@@ -3362,7 +3273,144 @@ export const AdminSettingsPage: React.FC = () => {
         </div>
       )}
 
+      {editUserTarget && (
+        <div
+          className="fixed inset-0 m-0! z-50 bg-slate-900/50 flex items-center justify-center p-4"
+          onClick={() => {
+            if (!editUserBusy) setEditUserTarget(null);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-semibold text-slate-900">
+                编辑账号 / 重置密码（{editUserTarget.username}）
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditUserTarget(null)}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEditUser} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">显示姓名 *</label>
+                <input
+                  required
+                  value={editUserForm.displayName}
+                  onChange={(e) =>
+                    setEditUserForm({ ...editUserForm, displayName: e.target.value })
+                  }
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">所属部门</label>
+                <input
+                  value={editUserForm.department}
+                  onChange={(e) =>
+                    setEditUserForm({ ...editUserForm, department: e.target.value })
+                  }
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">RBAC 角色 *</label>
+                  <select
+                    value={editUserForm.role}
+                    onChange={(e) =>
+                      setEditUserForm({ ...editUserForm, role: e.target.value as UserRole })
+                    }
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                  >
+                    {Object.entries(ROLE_LABELS).map(([k, v]) => (
+                      <option key={k} value={k}>{v}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">关联工程师档案</label>
+                  <select
+                    value={editUserForm.engineerId}
+                    onChange={(e) =>
+                      setEditUserForm({ ...editUserForm, engineerId: e.target.value })
+                    }
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="">不绑定</option>
+                    {engineers.map((e) => {
+                      const boundOther = users.find(
+                        (u) =>
+                          u.engineer_id &&
+                          Number(u.engineer_id) === Number(e.id) &&
+                          Number(u.is_active) === 1 &&
+                          Number(u.id) !== Number(editUserTarget?.id)
+                      );
+                      return (
+                        <option key={e.id} value={e.id} disabled={Boolean(boundOther)}>
+                          {e.name} ({e.engineer_code} · {e.job_role}){boundOther ? ` [已绑定: ${boundOther.username}]` : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  企业微信账号 (userid，留空则解绑)
+                </label>
+                <input
+                  value={editUserForm.wecomUserid}
+                  onChange={(e) =>
+                    setEditUserForm({ ...editUserForm, wecomUserid: e.target.value })
+                  }
+                  placeholder="例如：ZhangSan（需与企微通讯录账号一致）"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-700 mb-1">
+                  重置登录密码（留空则不修改，至少 6 位）
+                </label>
+                <input
+                  type="password"
+                  minLength={6}
+                  value={editUserForm.resetPassword}
+                  onChange={(e) =>
+                    setEditUserForm({ ...editUserForm, resetPassword: e.target.value })
+                  }
+                  placeholder="输入新密码以重置"
+                  className="w-full px-3 py-2 border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={editUserBusy}
+                  onClick={() => setEditUserTarget(null)}
+                  className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={editUserBusy}
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-medium rounded-lg cursor-pointer"
+                >
+                  {editUserBusy ? '保存中...' : '保存修改'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       <ActionDialog config={dialogConfig} onClose={() => setDialogConfig(null)} />
-    </div>
+    </>
   );
 };

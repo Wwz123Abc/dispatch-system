@@ -1,5 +1,5 @@
 import { db } from './db.js';
-import { DEFAULT_LEVEL_CONFIG, normalizeExpLevel, type ExpLevel } from '../src/shared/domain.js';
+import { DEFAULT_LEVEL_CONFIG, getIsoWeekDays, normalizeExpLevel, type ExpLevel } from '../src/shared/domain.js';
 
 export function nextCode(prefix: string, table: string, column: string): string {
   const row = db
@@ -530,4 +530,84 @@ export function computeEngineerStageNodeMetrics(
     });
   }
   return result;
+}
+
+export function extractDispatchMonths(disp: {
+  dispatch_dates?: unknown;
+  plan_start_date?: string | null;
+  due_date?: string | null;
+  week_code?: string | null;
+}): string[] {
+  const months = new Set<string>();
+  let dates: string[] = [];
+  if (Array.isArray(disp.dispatch_dates)) {
+    dates = disp.dispatch_dates.map((d) => String(d || '').trim().slice(0, 10));
+  } else if (typeof disp.dispatch_dates === 'string' && disp.dispatch_dates.trim()) {
+    try {
+      const parsed = JSON.parse(disp.dispatch_dates);
+      if (Array.isArray(parsed)) {
+        dates = parsed.map((d) => String(d || '').trim().slice(0, 10));
+      }
+    } catch {
+      dates = [];
+    }
+  }
+  for (const dt of dates) {
+    if (isValidIsoDate(dt)) months.add(dt.slice(0, 7));
+  }
+  if (months.size === 0) {
+    const start = String(disp.plan_start_date || '').trim().slice(0, 10);
+    const due = String(disp.due_date || '').trim().slice(0, 10);
+    if (isValidIsoDate(start)) months.add(start.slice(0, 7));
+    if (isValidIsoDate(due)) months.add(due.slice(0, 7));
+  }
+  if (months.size === 0) {
+    const cleanWeek = normalizeWeekCode(disp.week_code || '');
+    if (isValidWeekCode(cleanWeek)) {
+      for (const wd of getIsoWeekDays(cleanWeek).slice(0, 5)) {
+        months.add(wd.slice(0, 7));
+      }
+    }
+  }
+  return Array.from(months).sort();
+}
+
+export function getLockedMonthForEngineerMonths(
+  engineerId: number,
+  months: string[],
+  role: string
+): { month: string; reason: 'confirmed' | 'settled' } | null {
+  const uniq = Array.from(new Set(months.filter((m) => /^\d{4}-\d{2}$/.test(String(m || '').trim()))));
+  for (const m of uniq) {
+    const confM = db
+      .prepare(`SELECT 1 FROM monthly_settlements WHERE engineer_id = ? AND month_code = ? AND is_confirmed = 1 LIMIT 1`)
+      .get(Number(engineerId), m);
+    if (confM) return { month: m, reason: 'confirmed' };
+    if (role !== 'admin') {
+      const lockM = db
+        .prepare(`SELECT 1 FROM attendance_snapshots WHERE engineer_id = ? AND month_code = ? AND is_latest = 1 AND is_settled = 1 LIMIT 1`)
+        .get(Number(engineerId), m);
+      if (lockM) return { month: m, reason: 'settled' };
+    }
+  }
+  return null;
+}
+
+export function runInTx<T>(fn: () => T): T {
+  const ownTx = !db.isTransaction;
+  if (ownTx) db.exec('BEGIN IMMEDIATE');
+  try {
+    const res = fn();
+    if (ownTx) db.exec('COMMIT');
+    return res;
+  } catch (err) {
+    if (ownTx && db.isTransaction) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+    }
+    throw err;
+  }
 }

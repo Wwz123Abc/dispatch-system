@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -50,6 +50,9 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
     lastSyncStatus: '',
   });
   const [syncingApi, setSyncingApi] = useState(false);
+  const [submittingConfig, setSubmittingConfig] = useState(false);
+  const [submittingVerify, setSubmittingVerify] = useState(false);
+  const loadSeqRef = useRef(0);
 
   const [verifyTarget, setVerifyTarget] = useState<any>(null);
   const [dialogConfig, setDialogConfig] = useState<ActionDialogConfig | null>(null);
@@ -58,7 +61,19 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
     verifyNote: '',
   });
 
+  useEffect(() => {
+    if (!showConfigModal && !verifyTarget) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (verifyTarget && !submittingVerify) setVerifyTarget(null);
+      else if (showConfigModal && !submittingConfig && !syncingApi) setShowConfigModal(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showConfigModal, verifyTarget, submittingConfig, submittingVerify, syncingApi]);
+
   const load = async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
       const res = await apiFetch(
@@ -66,6 +81,7 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
           onlyAnomaly ? '&onlyAnomaly=1' : ''
         }`
       );
+      if (seq !== loadSeqRef.current) return;
       setRows(res.rows || []);
       setSummary(res.summary || null);
       if (onAnomalyCountChange && res.summary) {
@@ -73,14 +89,16 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
       }
       if (canManage) {
         const cfgRes = await apiFetch('/api/dingtalk/config');
+        if (seq !== loadSeqRef.current) return;
         if (cfgRes.config) {
           setConfig((prev: any) => ({ ...prev, ...cfgRes.config, appSecret: '' }));
         }
       }
     } catch (err: any) {
+      if (seq !== loadSeqRef.current) return;
       onToast({ type: 'err', text: err?.message || '加载钉钉考勤核对数据失败' });
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   };
 
@@ -136,6 +154,7 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
           });
         } catch (err: any) {
           onToast({ type: 'err', text: err?.message || '同步考勤快照失败' });
+          throw err;
         }
       },
     });
@@ -143,6 +162,8 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
 
   const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingConfig) return;
+    setSubmittingConfig(true);
     try {
       await apiFetch('/api/dingtalk/config', {
         method: 'PUT',
@@ -158,6 +179,8 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
       onToast({ type: 'ok', text: '钉钉开放平台接口配置已保存' });
     } catch (err: any) {
       onToast({ type: 'err', text: err?.message || '保存失败' });
+    } finally {
+      setSubmittingConfig(false);
     }
   };
 
@@ -179,7 +202,8 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
 
   const handleSaveVerify = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!verifyTarget) return;
+    if (!verifyTarget || submittingVerify) return;
+    setSubmittingVerify(true);
     try {
       await apiFetch(`/api/dingtalk/reconcile/${verifyTarget.engineerId}`, {
         method: 'PATCH',
@@ -189,11 +213,14 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
           verifyNote: verifyForm.verifyNote,
         }),
       });
+      const targetName = verifyTarget.engineerName;
       setVerifyTarget(null);
       await load();
-      onToast({ type: 'ok', text: `已更新 ${verifyTarget.engineerName} 的核对状态` });
+      onToast({ type: 'ok', text: `已更新 ${targetName} 的核对状态` });
     } catch (err: any) {
       onToast({ type: 'err', text: err?.message || '保存核实状态失败' });
+    } finally {
+      setSubmittingVerify(false);
     }
   };
 
@@ -217,7 +244,8 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
   };
 
   return (
-    <div className="space-y-4">
+    <>
+      <div className="space-y-4">
       {/* 顶部汇总 KPI 卡片 */}
       {summary && (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
@@ -642,11 +670,20 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
           </tbody>
         </table>
       </div>
+      </div>
 
       {/* 弹窗 1：钉钉开放平台接口配置 */}
       {showConfigModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
+        <div
+          className="m-0! fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+          onClick={() => {
+            if (!submittingConfig && !syncingApi) setShowConfigModal(false);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <h3 className="font-semibold text-slate-900">钉钉开放平台接口配置（预留直连同步）</h3>
               <button
@@ -733,9 +770,10 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
                   </button>
                   <button
                     type="submit"
-                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg cursor-pointer"
+                    disabled={submittingConfig}
+                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-medium rounded-lg cursor-pointer"
                   >
-                    保存配置
+                    {submittingConfig ? '保存中...' : '保存配置'}
                   </button>
                 </div>
               </div>
@@ -746,8 +784,16 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
 
       {/* 弹窗 2：人工核实标记 */}
       {verifyTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
+        <div
+          className="m-0! fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+          onClick={() => {
+            if (!submittingVerify) setVerifyTarget(null);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm"
+            onClick={(e) => e.stopPropagation()}
+          >
             <h3 className="font-semibold text-slate-900">
               钉钉核对人工核实 · {verifyTarget.engineerName} ({monthCode})
             </h3>
@@ -786,9 +832,10 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg cursor-pointer"
+                  disabled={submittingVerify}
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-medium rounded-lg cursor-pointer"
                 >
-                  保存核实结果
+                  {submittingVerify ? '保存中...' : '保存核实结果'}
                 </button>
               </div>
             </form>
@@ -796,6 +843,6 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
         </div>
       )}
       <ActionDialog config={dialogConfig} onClose={() => setDialogConfig(null)} />
-    </div>
+    </>
   );
 };

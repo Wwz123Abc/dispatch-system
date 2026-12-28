@@ -925,11 +925,11 @@ function getBoundUsersByIds(userIds: number[]): WecomRecipient[] {
   }));
 }
 
-function getBoundUsersByRoles(roles: string[], excludeEngineerId?: number): (WecomRecipient & { role?: string; engineerId?: number | null })[] {
+export function getBoundUsersByRoles(roles: string[], excludeEngineerId?: number): (WecomRecipient & { role?: string; engineerId?: number | null })[] {
   if (roles.length === 0) return [];
   const placeholders = roles.map(() => '?').join(',');
   const hasExcl = Boolean(excludeEngineerId && Number(excludeEngineerId) > 0);
-  const exclSql = hasExcl ? `AND NOT (role != 'admin' AND engineer_id = ?)` : '';
+  const exclSql = hasExcl ? `AND (role = 'admin' OR engineer_id IS NULL OR engineer_id != ?)` : '';
   const args: any[] = hasExcl ? [...roles, Number(excludeEngineerId)] : [...roles];
   const rows = db
     .prepare(

@@ -1,4 +1,6 @@
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db } from './db.js';
@@ -79,6 +81,51 @@ export function isLlmReady(cfg = getAiLlmConfig()): boolean {
   return Number(cfg.enabled) === 1 && Boolean(String(cfg.api_key || '').trim());
 }
 
+function isPrivateOrReservedIp(rawIp: string): boolean {
+  let ip = String(rawIp || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const zoneIdx = ip.indexOf('%');
+  if (zoneIdx >= 0) ip = ip.slice(0, zoneIdx);
+  if (!ip) return true;
+
+  // Handle ::ffff:a.b.c.d or Node-normalized hex ::ffff:7f00:1
+  if (ip.startsWith('::ffff:')) {
+    const tail = ip.slice('::ffff:'.length);
+    if (net.isIPv4(tail)) {
+      ip = tail;
+    } else {
+      const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
+      if (hexMatch) {
+        const hi = parseInt(hexMatch[1], 16);
+        const lo = parseInt(hexMatch[2], 16);
+        ip = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+      }
+    }
+  }
+
+  if (net.isIPv4(ip)) {
+    const octets = ip.split('.').map(Number);
+    if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return true;
+    }
+    const [a, b] = octets;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+
+  if (net.isIPv6(ip)) {
+    if (ip === '::' || ip === '::1') return true;
+    if (/^f[cd][0-9a-f]{0,2}:/.test(ip)) return true; // fc00::/7 unique local
+    if (/^fe[89ab][0-9a-f]:/.test(ip)) return true; // fe80::/10 link-local
+    return false;
+  }
+  return false;
+}
+
 export function validateExternalLlmBaseUrl(
   rawUrl: string
 ): { ok: true; normalizedUrl: string } | { ok: false; error: string } {
@@ -93,25 +140,12 @@ export function validateExternalLlmBaseUrl(
     }
     if (process.env.ERS_ALLOW_PRIVATE_LLM !== '1') {
       const host = parsedUrl.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+      const isIpLiteral = net.isIP(host) !== 0;
       const isPrivateOrLocal =
         host === 'localhost' ||
-        host === '0.0.0.0' ||
-        host === '::1' ||
-        host === '::' ||
-        host.startsWith('127.') ||
-        host.startsWith('::ffff:127.') ||
-        host.startsWith('10.') ||
-        host.startsWith('::ffff:10.') ||
-        host.startsWith('192.168.') ||
-        host.startsWith('::ffff:192.168.') ||
-        host.startsWith('169.254.') ||
-        host.startsWith('::ffff:169.254.') ||
-        host.startsWith('fc') ||
-        host.startsWith('fd') ||
-        host.startsWith('fe80:') ||
-        /^(?:::ffff:)?172\.(1[6-9]|2\d|3[01])\./.test(host) ||
         host.endsWith('.local') ||
-        host.endsWith('.internal');
+        host.endsWith('.internal') ||
+        (isIpLiteral && isPrivateOrReservedIp(host));
       if (isPrivateOrLocal) {
         return {
           ok: false,
@@ -123,6 +157,24 @@ export function validateExternalLlmBaseUrl(
     return { ok: true, normalizedUrl };
   } catch {
     return { ok: false, error: `无效的 AI 接口地址：${normalizedUrl}` };
+  }
+}
+
+export async function assertExternalLlmDnsSafe(normalizedUrl: string): Promise<void> {
+  if (process.env.ERS_ALLOW_PRIVATE_LLM === '1') return;
+  const parsedUrl = new URL(normalizedUrl);
+  const host = parsedUrl.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (net.isIP(host) !== 0) {
+    if (isPrivateOrReservedIp(host)) {
+      throw new Error('安全限制：AI 接口地址不允许指向本机或内网私有地址');
+    }
+    return;
+  }
+  const records = await dns.lookup(host, { all: true });
+  for (const rec of records) {
+    if (isPrivateOrReservedIp(rec.address)) {
+      throw new Error('安全限制：AI 接口域名解析结果指向内网或保留地址，已拦截');
+    }
   }
 }
 
@@ -681,6 +733,11 @@ export async function runAiAssistantStream(params: {
     ];
 
     try {
+      const urlCheck = validateExternalLlmBaseUrl(baseUrl);
+      if (!urlCheck.ok) {
+        throw new Error(urlCheck.error);
+      }
+      await assertExternalLlmDnsSafe(urlCheck.normalizedUrl);
       let finalAnswer = '';
       for (let round = 0; round < 4; round++) {
         const resp = await fetch(`${baseUrl}/chat/completions`, {

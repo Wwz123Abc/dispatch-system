@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Download, BarChart3, AlertTriangle } from 'lucide-react';
 import { apiFetch, downloadCsv, fmtPct } from '../api';
 import { getCurrentMonthCode, getCurrentWeekCode } from '../shared/domain';
@@ -14,8 +14,10 @@ export const ReportsPage: React.FC = () => {
   const [stageVariance, setStageVariance] = useState<any[]>([]);
   const [anomalies, setAnomalies] = useState<any>(null);
   const [loadErr, setLoadErr] = useState('');
+  const loadSeqRef = useRef(0);
 
   const load = async () => {
+    const seq = ++loadSeqRef.current;
     setLoadErr('');
     try {
       const vParams = new URLSearchParams();
@@ -29,11 +31,13 @@ export const ReportsPage: React.FC = () => {
         ),
         apiFetch('/api/template-sets'),
       ]);
+      if (seq !== loadSeqRef.current) return;
       setProjectVariance(vRes.projectVariance || []);
       setStageVariance(vRes.stageVariance || []);
       setAnomalies(aRes);
       setTemplateSets(tsRes.templateSets || []);
     } catch (err: any) {
+      if (seq !== loadSeqRef.current) return;
       setLoadErr(err?.message || '加载报表数据失败');
     }
   };

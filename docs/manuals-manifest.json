@@ -1,16 +1,16 @@
 {
   "version": "v2.6.3",
-  "syncedAt": "2026-12-25 16:05:12",
+  "syncedAt": "2026-12-28 16:25:03",
   "count": 14,
   "items": [
     {
       "id": "overview",
       "mdFile": "00-总览与通用入门手册.md",
       "docxFile": "00-总览与通用入门手册.docx",
-      "mdSha256": "bb22ee7537641f56e5ddab8f39cb53610d05e67b84e87226f610f8658e03e476",
-      "mdBytes": 15531,
-      "docxBytes": 46648,
-      "updatedAt": "2026-12-23 17:36"
+      "mdSha256": "259c32fdd78ecb73de4cf523e743d428056223d846ba4e03be8579ca17aa5029",
+      "mdBytes": 15540,
+      "docxBytes": 46656,
+      "updatedAt": "2026-12-28 16:24"
     },
     {
       "id": "engineer",
@@ -70,19 +70,19 @@
       "id": "wecom",
       "mdFile": "09-企业微信集成与使用说明.md",
       "docxFile": "09-企业微信集成与使用说明.docx",
-      "mdSha256": "d224317c460c6185229fc186c2aa0503d21d8f90cddd59514827b0e472e2a5da",
-      "mdBytes": 12988,
-      "docxBytes": 44964,
-      "updatedAt": "2026-12-25 13:32"
+      "mdSha256": "6584511d2b23020da1bb137a86933b023f294988df6b121f2ea193ee3d33155c",
+      "mdBytes": 12997,
+      "docxBytes": 44976,
+      "updatedAt": "2026-12-25 16:49"
     },
     {
       "id": "master-plan",
       "mdFile": "10-人力资源主计划与派工指引使用说明.md",
       "docxFile": "10-人力资源主计划与派工指引使用说明.docx",
-      "mdSha256": "7628e98d8868d64f83da3eae776fa2e91c4ba8afe1afe565acfbfd910580d32c",
+      "mdSha256": "50939350bc8cdade97cce1910cffe768dc5b478ba8981237f96fa1b315b3eb8b",
       "mdBytes": 13815,
-      "docxBytes": 45811,
-      "updatedAt": "2026-12-24 09:47"
+      "docxBytes": 45810,
+      "updatedAt": "2026-12-25 16:49"
     },
     {
       "id": "hr-import",
@@ -106,28 +106,28 @@
       "id": "tech",
       "mdFile": "11-项目技术说明手册.md",
       "docxFile": "11-项目技术说明手册.docx",
-      "mdSha256": "83705eae1b02deae3dd5e1c875819a3a61b9a2d65ea9e984de5ae416432627d8",
-      "mdBytes": 31516,
-      "docxBytes": 59838,
-      "updatedAt": "2026-12-25 14:41"
+      "mdSha256": "011cc0625de20e12279e8543d216ff7827899f6a3e2abe9a7966de3343d36b08",
+      "mdBytes": 32910,
+      "docxBytes": 60523,
+      "updatedAt": "2026-12-28 16:24"
     },
     {
       "id": "changelog",
       "mdFile": "CHANGELOG.md",
       "docxFile": "CHANGELOG.docx",
-      "mdSha256": "8da02e0e83c5c6f4811ad7ad9107bca5ba7814000bd355d109a65d3baf4aa5d7",
-      "mdBytes": 33337,
-      "docxBytes": 57268,
-      "updatedAt": "2026-12-25 15:56"
+      "mdSha256": "99b907b305aa4134ec2556fad6ed4d4a0244b41ecae0ca3850a4e89c426e2b10",
+      "mdBytes": 36822,
+      "docxBytes": 59578,
+      "updatedAt": "2026-12-28 16:24"
     },
     {
       "id": "changelog-report",
-      "mdFile": "更新日志-2026-12-25.md",
-      "docxFile": "更新日志-2026-12-25.docx",
-      "mdSha256": "88fd7f019032882f078cd7acc924fc3047e3fee0494f32f9f4f4ef9477063979",
-      "mdBytes": 14538,
-      "docxBytes": 44758,
-      "updatedAt": "2026-12-25 15:56"
+      "mdFile": "更新日志-2026-12-28.md",
+      "docxFile": "更新日志-2026-12-28.docx",
+      "mdSha256": "8f8788543b9edbbed4b82da1b81d2a3537b6e5d6cfb5cdd364e6c7d6c542bae9",
+      "mdBytes": 15895,
+      "docxBytes": 45618,
+      "updatedAt": "2026-12-28 16:24"
     }
   ]
 }

@@ -9,13 +9,18 @@ import {
 import {
   countWeekdaysBetween,
   dateToWeekCode,
+  extractDispatchMonths,
+  getLockedMonthForEngineerMonths,
   isValidIsoDate,
+  isValidWeekCode,
   nextCode,
+  normalizeWeekCode,
   syncEngineerWeekOverDispatchStatus,
   weekCodeToDateRange,
 } from './helpers.js';
-import { getLocalDateStr, getLocalDateTimeStr, KEY_ROLE_TYPES, ROLE_SERIES } from '../src/shared/domain.js';
+import { getIsoWeekDays, getLocalDateStr, getLocalDateTimeStr, KEY_ROLE_TYPES, ROLE_SERIES } from '../src/shared/domain.js';
 import type { AuthPayload } from './auth.js';
+import { assertExternalLlmDnsSafe, validateExternalLlmBaseUrl } from './aiAssistant.js';
 
 export interface StageAdjustmentInput {
   projectId: number;
@@ -580,7 +585,12 @@ async function generateOptionalLlmExplanation(
   const baseUrl = String(cfg.api_base_url || 'https://api.deepseek.com/v1').replace(/\/+$/, '');
   const timeoutMs = Math.min(60000, Math.max(3000, Number(cfg.timeout_ms || 15000)));
   try {
-    const resp = await fetch(`${baseUrl}/chat/completions`, {
+    const urlCheck = validateExternalLlmBaseUrl(baseUrl);
+    if (!urlCheck.ok) {
+      return { explanation: ruleExplanation, source: '规则引擎内置解释' };
+    }
+    await assertExternalLlmDnsSafe(urlCheck.normalizedUrl);
+    const resp = await fetch(`${urlCheck.normalizedUrl}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1371,10 +1381,21 @@ export function applyMasterPlanAdjustments(
             `UPDATE project_stages SET entered_at = ? WHERE project_id = ? AND stage_name = ? AND stage_status = '进行中'`
           ).run(todayDateStr, pid, proj.current_stage);
         } else if (targetStatus === '已终止') {
-          // 完整收口：驳回待审报工、收口/撤销派工、退出在组人员、关闭开放池
-          db.prepare(
-            `UPDATE timesheets SET status = '驳回', reject_reason = ? WHERE project_id = ? AND status = '待审'`
-          ).run(`主计划中止自动驳回：${reasonClean}`, pid);
+          // 完整收口：驳回待审报工（跳过已锁月/已确认月结工程师）、收口/撤销派工、退出在组人员、关闭开放池
+          const pendingMpTs = db
+            .prepare(`SELECT id, engineer_id, work_date, report_cycle_type, week_code FROM timesheets WHERE project_id = ? AND status = '待审'`)
+            .all(pid) as { id: number; engineer_id: number; work_date: string; report_cycle_type?: string; week_code?: string }[];
+          for (const pts of pendingMpTs) {
+            const tsMonths =
+              String(pts.report_cycle_type || '每日报工') === '每周报工' && isValidWeekCode(normalizeWeekCode(pts.week_code || ''))
+                ? Array.from(new Set(getIsoWeekDays(normalizeWeekCode(pts.week_code || '')).slice(0, 5).map((d) => d.slice(0, 7))))
+                : [String(pts.work_date || '').trim().slice(0, 7)].filter((m) => /^\d{4}-\d{2}$/.test(m));
+            if (getLockedMonthForEngineerMonths(pts.engineer_id, tsMonths, user.role)) continue;
+            db.prepare(`UPDATE timesheets SET status = '驳回', reject_reason = ? WHERE id = ?`).run(
+              `主计划中止自动驳回：${reasonClean}`,
+              pts.id
+            );
+          }
 
           const allNonRevokedDispatches = db
             .prepare(
@@ -1384,6 +1405,9 @@ export function applyMasterPlanAdjustments(
             .all(pid) as Record<string, any>[];
 
           for (const disp of allNonRevokedDispatches) {
+            if (getLockedMonthForEngineerMonths(disp.engineer_id, extractDispatchMonths(disp), user.role)) {
+              continue;
+            }
             if (!['已完成', '已撤销', '已顺延'].includes(disp.dispatch_status)) {
               const repAgg = db
                 .prepare(

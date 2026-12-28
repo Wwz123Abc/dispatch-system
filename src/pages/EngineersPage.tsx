@@ -177,9 +177,27 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
     }
   };
 
+  const [importing, setImporting] = useState(false);
+
   useEffect(() => {
     load();
   }, []);
+
+  useEffect(() => {
+    if (!showModal && !showImportModal && !showTagModal && !deleteTarget && !(user.role !== 'engineer' && dossier)) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (deleteTarget && !deleteBusy) setDeleteTarget(null);
+      else if (showTagModal && !tagLibBusy) setShowTagModal(false);
+      else if (showImportModal && !importing) setShowImportModal(false);
+      else if (showModal && !submitting) setShowModal(false);
+      else if (user.role !== 'engineer' && dossier) setDossier(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showModal, showImportModal, showTagModal, deleteTarget, dossier, user.role, deleteBusy, tagLibBusy, importing, submitting]);
 
   const reloadTags = async () => {
     try {
@@ -254,6 +272,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
       setTagLibErr('标签组名称不能为空');
       return;
     }
+    const oldGroupName = tagGroups.find((g) => g.id === groupId)?.name || '';
     setTagLibBusy(true);
     setTagLibErr('');
     try {
@@ -261,6 +280,9 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
         method: 'PATCH',
         body: JSON.stringify({ name: nm }),
       });
+      if (oldGroupName && oldGroupName !== nm) {
+        setTagFilter((prev) => (prev === `GROUP:${oldGroupName}` ? `GROUP:${nm}` : prev));
+      }
       setEditingGroupId(null);
       await load();
     } catch (err: any) {
@@ -311,6 +333,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
       setTagLibErr('标签名称不能为空');
       return;
     }
+    const oldTagName = engineerTags.find((t) => t.id === id)?.name || '';
     setTagLibBusy(true);
     setTagLibErr('');
     try {
@@ -321,6 +344,13 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
           name: nm,
         }),
       });
+      if (oldTagName && oldTagName !== nm) {
+        setForm((prev) => ({
+          ...prev,
+          skillTags: prev.skillTags.map((t) => (t === oldTagName ? nm : t)),
+        }));
+        setTagFilter((prev) => (prev === `TAG:${oldTagName}` ? `TAG:${nm}` : prev));
+      }
       setEditingTagId(null);
       await load();
     } catch (err: any) {
@@ -537,8 +567,9 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
     return ids.some((did) => node.subtreeIds.has(did));
   };
 
-  const sidebarEngineers = engineers.filter(
-    (e) => matchesSearchAndAttrs(e) && matchesStatusFilter(e, statusFilter)
+  const sidebarEngineers = useMemo(
+    () => engineers.filter((e) => matchesSearchAndAttrs(e) && matchesStatusFilter(e, statusFilter)),
+    [engineers, search, typeFilter, tagFilter, statusFilter, engineerTags]
   );
 
   const baseFiltered = engineers.filter((e) => matchesSearchAndAttrs(e) && matchesDeptFilter(e));
@@ -558,7 +589,8 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
   );
 
   return (
-    <div className="space-y-5">
+    <>
+      <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold text-slate-900">
@@ -636,9 +668,22 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
       )}
 
       {user.role === 'engineer' ? (
-        loading || !dossier ? (
+        loading ? (
           <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-sm text-slate-400">
             正在加载个人能力画像与终身交付档案...
+          </div>
+        ) : !dossier ? (
+          <div className="bg-white rounded-xl border border-slate-200 p-8 text-center space-y-3">
+            <div className="text-sm text-slate-600">
+              {pageErr || '暂未关联个人工程师档案或档案加载失败'}
+            </div>
+            <button
+              type="button"
+              onClick={() => void load()}
+              className="px-4 py-1.5 text-xs font-medium bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg cursor-pointer"
+            >
+              重新加载
+            </button>
           </div>
         ) : (
           <div className="space-y-5">
@@ -1330,11 +1375,20 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
         </div>
       </div>
       )}
+      </div>
 
       {/* 新增/编辑弹窗 */}
       {showModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-xl max-h-[90vh] overflow-y-auto">
+        <div
+          className="m-0! fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+          onClick={() => {
+            if (!submitting) setShowModal(false);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-xl w-full max-w-xl max-h-[90vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-slate-200">
               <h3 className="text-base font-semibold text-slate-900">
                 {editing ? `编辑工程师档案 · ${editing.name}` : '新增工程师资源档案'}
@@ -1767,8 +1821,14 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
 
       {/* 能力画像与终身履历抽屉 */}
       {user.role !== 'engineer' && dossier && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex justify-end">
-          <div className="bg-white w-full max-w-2xl h-full overflow-y-auto shadow-2xl p-4 sm:p-6 space-y-6">
+        <div
+          className="m-0! fixed inset-0 z-50 bg-slate-900/50 flex justify-end"
+          onClick={() => setDossier(null)}
+        >
+          <div
+            className="bg-white w-full max-w-2xl h-full overflow-y-auto shadow-2xl p-4 sm:p-6 space-y-6"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between border-b border-slate-200 pb-4">
               <div>
                 <h3 className="text-lg font-semibold text-slate-900 flex items-center gap-2">
@@ -1929,8 +1989,16 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
 
       {/* 一键导入工程师档案弹窗 */}
       {showImportModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg max-h-[90vh] overflow-y-auto">
+        <div
+          className="m-0! fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+          onClick={() => {
+            if (!importing) setShowImportModal(false);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-xl w-full max-w-lg max-h-[90vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-slate-200">
               <h3 className="text-base font-semibold text-slate-900">
                 一键导入工程师资源档案（CSV）
@@ -1954,10 +2022,17 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                   type="file"
                   accept=".csv"
                   onChange={async (e) => {
-                    const f = e.target.files?.[0];
+                    const inputEl = e.currentTarget;
+                    const f = inputEl.files?.[0];
                     if (!f) return;
-                    setImportFileName(f.name);
-                    setImportCsvText(await readCsvFileWithEncoding(f));
+                    try {
+                      setImportFileName(f.name);
+                      setImportCsvText(await readCsvFileWithEncoding(f));
+                    } catch (err: any) {
+                      setImportResult({ error: err?.message || '读取 CSV 文件失败' });
+                    } finally {
+                      inputEl.value = '';
+                    }
                   }}
                   className="w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-indigo-50 file:text-indigo-700 file:font-medium hover:file:bg-indigo-100 cursor-pointer"
                 />
@@ -2026,8 +2101,10 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                 </button>
                 <button
                   type="button"
-                  disabled={!importCsvText}
+                  disabled={!importCsvText || importing}
                   onClick={async () => {
+                    if (importing) return;
+                    setImporting(true);
                     setImportResult(null);
                     try {
                       const res = await apiFetch('/api/engineers/import-csv', {
@@ -2041,11 +2118,13 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                       await load();
                     } catch (err: any) {
                       setImportResult({ error: err?.message || '导入失败' });
+                    } finally {
+                      setImporting(false);
                     }
                   }}
                   className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-medium rounded-lg cursor-pointer"
                 >
-                  开始一键导入
+                  {importing ? '导入中...' : '开始一键导入'}
                 </button>
               </div>
             </div>
@@ -2054,8 +2133,16 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
       )}
 
       {deleteTarget && (
-        <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-5 space-y-4 text-xs">
+        <div
+          className="m-0! fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4"
+          onClick={() => {
+            if (!deleteBusy) setDeleteTarget(null);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-xl max-w-md w-full p-5 space-y-4 text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
                 <Trash2 className="w-4 h-4 text-rose-600" />
@@ -2182,8 +2269,16 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
 
       {/* 标签库管理弹窗 */}
       {showTagModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden">
+        <div
+          className="m-0! fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+          onClick={() => {
+            if (!tagLibBusy) setShowTagModal(false);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-xl w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
               <div className="flex items-center gap-2">
                 <Tag className="w-4 h-4 text-indigo-600" />
@@ -2436,6 +2531,6 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
           </div>
         </div>
       )}
-    </div>
+    </>
   );
 };

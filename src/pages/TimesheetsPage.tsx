@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Clock,
   CheckCircle2,
@@ -118,11 +118,15 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
   }, [selectedEngId, isDispatcherProxyOther, isPmProxyOther]);
 
   const [ledgerOverflowHint, setLedgerOverflowHint] = useState(false);
+  const loadSeqRef = useRef(0);
+  const batchSeqRef = useRef(0);
 
   const load = async () => {
+    const seq = ++loadSeqRef.current;
     const tsQuery = ledgerMonth ? `/api/timesheets?monthCode=${ledgerMonth}&limit=2000` : '/api/timesheets?limit=2000';
     if (isReadOnlyHr) {
       const tsRes = await apiFetch(tsQuery);
+      if (seq !== loadSeqRef.current) return;
       const list = tsRes.timesheets || [];
       setLedgerOverflowHint(list.length >= 2000);
       setTimesheets(list);
@@ -139,6 +143,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
         }`
       ),
     ]);
+    if (seq !== loadSeqRef.current) return;
     const monthList: any[] = tsRes.timesheets || [];
     setLedgerOverflowHint(monthList.length >= 2000);
     const pendingList: any[] = pendingRes.timesheets || [];
@@ -238,6 +243,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
     cycleType: '每周报工' | '每日报工' = batchReportCycleType,
     targetWorkDate = batchWorkDate
   ) => {
+    const seq = ++batchSeqRef.current;
     setBatchProjectId(pid);
     if (!pid) {
       setBatchRows([]);
@@ -246,6 +252,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
     const prefillCap = cycleType === '每周报工' ? 84 : 8;
     try {
       const res = await apiFetch(`/api/dispatches?projectId=${pid}&weekCode=${targetWeek}`);
+      if (seq !== batchSeqRef.current) return;
       const list = (res.dispatches || []).filter(
         (d: any) => d.dispatch_status === '已派工' && d.remaining_reportable_hours > 0
       );
@@ -329,9 +336,6 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
 
   useEffect(() => {
     if (!/^\d{4}-W\d{2}$/i.test(weekCode.trim())) return;
-    load().catch((err: any) => {
-      setToast({ type: 'err', text: err?.message || '加载报工数据失败' });
-    });
     const days = getIsoWeekDays(weekCode);
     if (days.length > 0 && !days.some((d) => d.date === batchWorkDate)) {
       setBatchWorkDate(days[0].date);
@@ -345,8 +349,16 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
       }
     }
     if (showBatchModal && batchProjectId) {
-      void loadBatchDispatches(batchProjectId);
+      const effDate = days.length > 0 && !days.some((d) => d.date === batchWorkDate) ? days[0].date : batchWorkDate;
+      void loadBatchDispatches(batchProjectId, weekCode, batchReportCycleType, effDate);
     }
+  }, [weekCode]);
+
+  useEffect(() => {
+    if (!/^\d{4}-W\d{2}$/i.test(weekCode.trim())) return;
+    load().catch((err: any) => {
+      setToast({ type: 'err', text: err?.message || '加载报工数据失败' });
+    });
   }, [weekCode, selectedEngId, ledgerMonth]);
 
   const handleSubmitTimesheet = async (e: React.FormEvent) => {
@@ -592,7 +604,8 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
   };
 
   return (
-    <div className="space-y-5">
+    <>
+      <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold text-slate-900">
@@ -605,7 +618,12 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {!isReadOnlyHr && (user.role === 'engineer' || selectedEngId) && (
+          {!isReadOnlyHr &&
+            (user.role === 'engineer' ||
+              (selectedEngId &&
+                (user.role !== 'pm' ||
+                  Number(selectedEngId) === Number(user.engineerId || -1) ||
+                  activeProjects.length > 0))) && (
             <button
               onClick={() => {
                 setOvertimeForm({
@@ -638,13 +656,17 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                 <button
                   onClick={() => {
                     const days = getIsoWeekDays(weekCode);
-                    if (days.length > 0 && !days.some((d) => d.date === batchWorkDate)) {
-                      setBatchWorkDate(days[0].date);
+                    const effDate =
+                      days.length > 0 && !days.some((d) => d.date === batchWorkDate)
+                        ? days[0].date
+                        : batchWorkDate;
+                    if (effDate !== batchWorkDate) {
+                      setBatchWorkDate(effDate);
                     }
                     setShowBatchModal(true);
                     const targetPid = batchProjectId || (projects[0] ? String(projects[0].id) : '');
                     if (targetPid) {
-                      void loadBatchDispatches(targetPid);
+                      void loadBatchDispatches(targetPid, weekCode, batchReportCycleType, effDate);
                     }
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium rounded-lg cursor-pointer"
@@ -1598,8 +1620,9 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
       })()}
 
       {/* 项目内批量代报弹窗 */}
+      </div>
       {showBatchModal && (
-        <div className="fixed inset-0 z-[60] bg-slate-900/50 flex items-center justify-center p-4">
+        <div className="m-0! fixed inset-0 z-[60] bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-3xl max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <h3 className="font-semibold text-slate-900">
@@ -1784,7 +1807,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
 
       {/* 工程师申请周六 / 周日加班弹窗（路由所属项目 PM 审批） */}
       {showOvertimeModal && (
-        <div className="fixed inset-0 z-[60] bg-slate-900/50 flex items-center justify-center p-4">
+        <div className="m-0! fixed inset-0 z-[60] bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <h3 className="font-semibold text-slate-900">
@@ -1907,6 +1930,6 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
         </div>
       )}
       <ActionDialog config={dialogConfig} onClose={() => setDialogConfig(null)} />
-    </div>
+    </>
   );
 };

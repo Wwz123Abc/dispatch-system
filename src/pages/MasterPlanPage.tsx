@@ -21,11 +21,13 @@ import {
   ClipboardList,
 } from 'lucide-react';
 import { apiFetch, downloadCsv, fmtMoney, fmtPct, type CurrentUser } from '../api';
+import { ActionDialog, type ActionDialogConfig } from '../components/ActionDialog';
 import { MasterPlanGanttSim } from '../components/MasterPlanGanttSim';
 import {
   EXP_LEVELS,
   getCurrentMonthCode,
   getCurrentWeekCode,
+  getLocalDateStr,
   formatWeekCodeRange,
   JOB_ROLES,
   KEY_ROLE_TYPES,
@@ -645,14 +647,16 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
       prevKnownStatusProjIdsRef.current = new Set(nextStatusIds);
       return true;
     } catch (err: any) {
+      if (seq !== simSeqRef.current) return false;
       setSimError(err?.message || '模拟违反主计划约束，已自动回退');
       return false;
     } finally {
-      setSimBusy(false);
+      if (seq === simSeqRef.current) setSimBusy(false);
     }
   };
 
   const handleGenerateAiAdvice = async () => {
+    const seq = ++simSeqRef.current;
     setSimBusy(true);
     setSimError('');
     setSimNotice('');
@@ -662,6 +666,7 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
         method: 'POST',
         body: JSON.stringify(buildSimParams()),
       });
+      if (seq !== simSeqRef.current) return;
       setSimData(res);
       const items = (res.proposedItems || []).map((m: any) => ({
         projectId: m.projectId,
@@ -686,9 +691,10 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
         `AI 已生成 ${items.length} 项平衡建议（${res.adviceId || 'ADV'}，草稿态，尚未回写主计划）`
       );
     } catch (err: any) {
+      if (seq !== simSeqRef.current) return;
       setSimError(err?.message || '生成 AI 建议失败');
     } finally {
-      setSimBusy(false);
+      if (seq === simSeqRef.current) setSimBusy(false);
     }
   };
 
@@ -1057,6 +1063,9 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
     avgDemandHeadcount: 0,
     avgSupplyHeadcount: 0,
   };
+  const [dialogConfig, setDialogConfig] = useState<ActionDialogConfig | null>(null);
+  const [deletingKey, setDeletingKey] = useState<string>('');
+
   const v17TotalOtStdHours = Math.round(
     ((demandData?.buckets || []) as any[]).reduce(
       (s, b) => s + Number(b.satOtStdHours || 0) + Number(b.sunOtStdHours || 0),
@@ -1065,7 +1074,8 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
   ) / 10;
 
   return (
-    <div className="space-y-5">
+    <>
+      <div className="space-y-5">
       {/* 顶部标题与控制条 */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -2007,21 +2017,34 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                           <td className="px-3 py-2 text-slate-500">{x.notes || '-'}</td>
                           {canEditSupply && (
                             <td className="px-3 py-2 text-right">
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  try {
-                                    await apiFetch(`/api/future-supply/${x.id}`, { method: 'DELETE' });
-                                    await Promise.all([loadSupplyAndEngineers(), load()]);
-                                    setSupplyToast({ type: 'ok', text: '已删除未来供给变动记录' });
-                                  } catch (err: any) {
-                                    setSupplyToast({ type: 'err', text: err?.message || '删除未来供给变动失败' });
-                                  }
-                                }}
-                                className="text-rose-600 hover:underline inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <Trash2 className="w-3 h-3" /> 删除
-                              </button>
+                                <button
+                                  type="button"
+                                  disabled={deletingKey === `fs-${x.id}`}
+                                  onClick={() => {
+                                    setDialogConfig({
+                                      title: '确认删除未来供给变动记录',
+                                      description: '删除后该周/月的未来人力供给增减将立即失效并重新测算主计划。',
+                                      confirmText: '确认删除',
+                                      tone: 'rose',
+                                      onConfirm: async () => {
+                                        setDeletingKey(`fs-${x.id}`);
+                                        try {
+                                          await apiFetch(`/api/future-supply/${x.id}`, { method: 'DELETE' });
+                                          await Promise.all([loadSupplyAndEngineers(), load()]);
+                                          setSupplyToast({ type: 'ok', text: '已删除未来供给变动记录' });
+                                        } catch (err: any) {
+                                          setSupplyToast({ type: 'err', text: err?.message || '删除未来供给变动失败' });
+                                          throw err;
+                                        } finally {
+                                          setDeletingKey('');
+                                        }
+                                      },
+                                    });
+                                  }}
+                                  className="text-rose-600 hover:underline disabled:opacity-50 inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3 h-3" /> 删除
+                                </button>
                             </td>
                           )}
                         </tr>
@@ -2165,21 +2188,34 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                           <td className="px-3 py-2 text-slate-500">{x.notes || '-'}</td>
                           {canEditSupply && (
                             <td className="px-3 py-2 text-right">
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  try {
-                                    await apiFetch(`/api/future-supply/${x.id}`, { method: 'DELETE' });
-                                    await Promise.all([loadSupplyAndEngineers(), load()]);
-                                    setSupplyToast({ type: 'ok', text: '已删除未来供给变动记录' });
-                                  } catch (err: any) {
-                                    setSupplyToast({ type: 'err', text: err?.message || '删除未来供给变动失败' });
-                                  }
-                                }}
-                                className="text-rose-600 hover:underline inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <Trash2 className="w-3 h-3" /> 删除
-                              </button>
+                                <button
+                                  type="button"
+                                  disabled={deletingKey === `fs-${x.id}`}
+                                  onClick={() => {
+                                    setDialogConfig({
+                                      title: '确认删除未来供给变动记录',
+                                      description: '删除后该周/月的未来人力供给增减将立即失效并重新测算主计划。',
+                                      confirmText: '确认删除',
+                                      tone: 'rose',
+                                      onConfirm: async () => {
+                                        setDeletingKey(`fs-${x.id}`);
+                                        try {
+                                          await apiFetch(`/api/future-supply/${x.id}`, { method: 'DELETE' });
+                                          await Promise.all([loadSupplyAndEngineers(), load()]);
+                                          setSupplyToast({ type: 'ok', text: '已删除未来供给变动记录' });
+                                        } catch (err: any) {
+                                          setSupplyToast({ type: 'err', text: err?.message || '删除未来供给变动失败' });
+                                          throw err;
+                                        } finally {
+                                          setDeletingKey('');
+                                        }
+                                      },
+                                    });
+                                  }}
+                                  className="text-rose-600 hover:underline disabled:opacity-50 inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3 h-3" /> 删除
+                                </button>
                             </td>
                           )}
                         </tr>
@@ -2504,9 +2540,22 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                 )}
               </div>
 
-              {trendLoading || !trendData ? (
+              {trendLoading ? (
                 <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-sm text-slate-400">
                   正在加载全年趋势折线图...
+                </div>
+              ) : !trendData ? (
+                <div className="bg-white rounded-xl border border-slate-200 p-8 text-center space-y-3">
+                  <div className="text-sm text-slate-500">
+                    {pageError || '全年趋势折线图加载失败或暂无数据'}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void loadTrend()}
+                    className="px-4 py-1.5 text-xs font-medium bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg cursor-pointer"
+                  >
+                    重新加载
+                  </button>
                 </div>
               ) : (
                 <>
@@ -3306,7 +3355,16 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                                       const nextSf = sp.series !== undefined ? String(sp.series || '') : '';
                                       const nextKf = sp.keyRoleType ? String(sp.keyRoleType) : sp.keyRoleOnly ? 'ALL_KEY' : '';
                                       const nextPf = sp.projectId ? String(sp.projectId) : '';
-                                      skipNextSimEffectRef.current = true;
+                                      const simParamsChanged =
+                                        nextSw !== startWeek ||
+                                        nextHor !== horizon ||
+                                        nextLc !== lifecycle ||
+                                        nextSf !== seriesFilter ||
+                                        nextKf !== keyRoleFilter ||
+                                        nextPf !== projectIdFilter;
+                                      if (simParamsChanged && tab === 'simulate') {
+                                        skipNextSimEffectRef.current = true;
+                                      }
                                       setGranularity('week');
                                       setStartWeek(nextSw);
                                       setHorizon(nextHor);
@@ -3350,17 +3408,30 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                                           : sc.created_by === user.displayName))) && (
                                     <button
                                       type="button"
-                                      onClick={async () => {
-                                        try {
-                                          await apiFetch(`/api/master-plan/scenarios/${sc.id}`, { method: 'DELETE' });
-                                          if (activeScenarioId === sc.id) setActiveScenarioId(null);
-                                          await loadScenariosAndAdjustments();
-                                          setSimNotice(`已删除候选方案 ${sc.scenario_code}`);
-                                        } catch (err: any) {
-                                          setSimError(err?.message || '删除候选方案失败');
-                                        }
+                                      disabled={deletingKey === `sc-${sc.id}`}
+                                      onClick={() => {
+                                        setDialogConfig({
+                                          title: `确认删除候选方案 ${sc.scenario_code}`,
+                                          description: `确定删除草稿「${sc.name}」？删除后不可恢复。`,
+                                          confirmText: '确认删除',
+                                          tone: 'rose',
+                                          onConfirm: async () => {
+                                            setDeletingKey(`sc-${sc.id}`);
+                                            try {
+                                              await apiFetch(`/api/master-plan/scenarios/${sc.id}`, { method: 'DELETE' });
+                                              if (activeScenarioId === sc.id) setActiveScenarioId(null);
+                                              await loadScenariosAndAdjustments();
+                                              setSimNotice(`已删除候选方案 ${sc.scenario_code}`);
+                                            } catch (err: any) {
+                                              setSimError(err?.message || '删除候选方案失败');
+                                              throw err;
+                                            } finally {
+                                              setDeletingKey('');
+                                            }
+                                          },
+                                        });
                                       }}
-                                      className="text-rose-600 hover:underline cursor-pointer"
+                                      className="text-rose-600 hover:underline disabled:opacity-50 cursor-pointer"
                                     >
                                       删除
                                     </button>
@@ -3520,11 +3591,12 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
           )}
         </div>
       )}
+      </div>
 
       {/* 临时存盘候选方案弹窗 */}
       {showSaveScenario && (
         <div
-          className="fixed inset-0 z-[60] bg-slate-900/50 flex items-center justify-center p-4"
+          className="m-0! fixed inset-0 z-[60] bg-slate-900/50 flex items-center justify-center p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget && !scenarioSaving) setShowSaveScenario(false);
           }}
@@ -3604,7 +3676,7 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
       {/* 阶段三：逐条确认与回写主计划弹窗 */}
       {showApplyModal && (
         <div
-          className="fixed inset-0 z-[60] bg-slate-900/50 flex items-center justify-center p-4"
+          className="m-0! fixed inset-0 z-[60] bg-slate-900/50 flex items-center justify-center p-4"
           onClick={(e) => {
             if (e.target === e.currentTarget && !applySubmitting) setShowApplyModal(false);
           }}
@@ -3882,7 +3954,7 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
       {/* 阶段明细下钻抽屉（支持授权角色快捷微调排期与手工覆盖） */}
       {drillBucket && (
         <div
-          className="fixed inset-0 z-[60] bg-slate-900/50 flex justify-end"
+          className="m-0! fixed inset-0 z-[60] bg-slate-900/50 flex justify-end"
           onClick={(e) => {
             if (e.target === e.currentTarget && !stageSchedSaving) {
               setDrillBucket(null);
@@ -3964,12 +4036,12 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <div>
                     <label className="block text-slate-600 mb-1">
-                      阶段开始日{editingStage.startDate < new Date().toISOString().slice(0, 10) ? '（已开工锁定）' : ''}
+                      阶段开始日{editingStage.startDate < getLocalDateStr() ? '（已开工锁定）' : ''}
                     </label>
                     <input
                       type="date"
                       required
-                      disabled={editingStage.startDate < new Date().toISOString().slice(0, 10)}
+                      disabled={editingStage.startDate < getLocalDateStr()}
                       value={stageSchedForm.planStartDate}
                       onChange={(e) =>
                         setStageSchedForm({ ...stageSchedForm, planStartDate: e.target.value })
@@ -4146,7 +4218,7 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                       </span>
                       {st.stageId > 0 &&
                         canEditStageSchedule(st.pmUserId) &&
-                        st.endDate >= new Date().toISOString().slice(0, 10) && (
+                        st.endDate >= getLocalDateStr() && (
                         <button
                           type="button"
                           onClick={() => {
@@ -4173,6 +4245,7 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
           </div>
         </div>
       )}
-    </div>
+      <ActionDialog config={dialogConfig} onClose={() => setDialogConfig(null)} />
+    </>
   );
 };

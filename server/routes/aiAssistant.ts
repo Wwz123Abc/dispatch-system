@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { db } from '../db.js';
 import { requireAuth, requireRoles } from '../auth.js';
 import {
+  assertExternalLlmDnsSafe,
   getAiLlmConfig,
   getQuickPromptsForUser,
   isLlmReady,
@@ -259,6 +260,7 @@ aiAssistantRouter.post('/ai-llm/test', requireAuth, requireRoles('admin'), async
 
   const startedAt = Date.now();
   try {
+    await assertExternalLlmDnsSafe(baseUrl);
     const resp = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
@@ -313,7 +315,7 @@ aiAssistantRouter.get('/ai-assistant/admin/logs', requireAuth, requireRoles('adm
   }
   if (sourceFilter) {
     conds.push(
-      `EXISTS (SELECT 1 FROM ai_chat_messages a WHERE a.session_id = m.session_id AND a.id > m.id AND a.role_sender = 'assistant' AND a.source_mode = ?)`
+      `(SELECT a.source_mode FROM ai_chat_messages a WHERE a.session_id = m.session_id AND a.id > m.id AND a.role_sender = 'assistant' ORDER BY a.id ASC LIMIT 1) = ?`
     );
     params.push(sourceFilter);
   }

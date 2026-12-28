@@ -82,7 +82,7 @@ export const ActionDialog: React.FC<ActionDialogProps> = ({ config, onClose }) =
 
   return (
     <div
-      className="fixed inset-0 z-[70] bg-slate-900/50 flex items-center justify-center p-4"
+      className="m-0! fixed inset-0 z-[70] bg-slate-900/50 flex items-center justify-center p-4"
       onClick={() => {
         if (!submitting) onClose();
       }}

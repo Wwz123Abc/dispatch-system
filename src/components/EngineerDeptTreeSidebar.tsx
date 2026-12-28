@@ -228,9 +228,14 @@ export const EngineerDeptTreeSidebar: React.FC<EngineerDeptTreeSidebarProps> = (
     return { visible, searchExpanded };
   }, [roots, deptCounts, hideEmptyDepts, deptSearch, selectedDept, selectedSubtreeAnchor]);
 
-  // Smart initial expansion when departments or non-empty branches change
+  const initDeptKeyRef = React.useRef('');
+
+  // Smart initial expansion only once per departments dataset identity
   useEffect(() => {
     if (nodeMap.size === 0) return;
+    const deptKey = Array.from(nodeMap.keys()).sort((a, b) => a - b).join(',');
+    if (initDeptKeyRef.current === deptKey) return;
+    initDeptKeyRef.current = deptKey;
     const nonEmptyParents: number[] = [];
     const shallowParents: number[] = [];
     for (const node of nodeMap.values()) {

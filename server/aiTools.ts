@@ -469,7 +469,7 @@ export function executeAiTool(
                 ), 0) as used_hours
          FROM dispatches d
          JOIN projects p ON p.id = d.project_id
-         WHERE d.engineer_id = ? AND UPPER(TRIM(d.week_code)) = ? AND d.dispatch_status != '已撤销' AND p.status NOT IN ('暂停', '已终止', '归档')
+         WHERE d.engineer_id = ? AND UPPER(TRIM(d.week_code)) = ? AND d.dispatch_status != '已撤销'
          ORDER BY d.id DESC`
       )
       .all(eng.id, quota.weekCode) as Record<string, any>[];
@@ -549,8 +549,7 @@ export function executeAiTool(
           dispatchStatus: d.dispatch_status,
           canReport:
             d.dispatch_status === '已派工' &&
-            d.project_status !== '归档' &&
-            d.project_status !== '已终止',
+            !['暂停', '已终止', '归档'].includes(String(d.project_status || '')),
           period: `${d.plan_start_date} ~ ${d.due_date}`,
         })),
         activeProjects,
@@ -639,11 +638,17 @@ export function executeAiTool(
             .get(p.id, user.engineerId || -1);
         const pendingCnt = isEngNonMember
           ? null
-          : (
-              db
-                .prepare(`SELECT COUNT(*) as c FROM timesheets WHERE project_id = ? AND status = '待审'`)
-                .get(p.id) as { c: number }
-            ).c;
+          : role === 'engineer'
+            ? (
+                db
+                  .prepare(`SELECT COUNT(*) as c FROM timesheets WHERE project_id = ? AND engineer_id = ? AND status = '待审'`)
+                  .get(p.id, user.engineerId || -1) as { c: number }
+              ).c
+            : (
+                db
+                  .prepare(`SELECT COUNT(*) as c FROM timesheets WHERE project_id = ? AND status = '待审'`)
+                  .get(p.id) as { c: number }
+              ).c;
         const memberCnt = isEngNonMember
           ? null
           : (
@@ -683,33 +688,45 @@ export function executeAiTool(
 
       const pendingTs = isEngNonMember
         ? []
-        : (db
-            .prepare(
-              `SELECT t.timesheet_code, e.name as engineer_name, t.work_date, t.hours, t.approval_trigger_reason
-               FROM timesheets t
-               JOIN engineers e ON e.id = t.engineer_id
-               WHERE t.project_id = ? AND t.status = '待审'
-               ORDER BY t.work_date DESC LIMIT 10`
-            )
-            .all(p.id) as Record<string, any>[]);
-
-      const pendingClaims = isEngNonMember
-        ? 0
-        : (
-            db
-              .prepare(`SELECT COUNT(*) as c FROM project_claims WHERE project_id = ? AND status = '待确认'`)
-              .get(p.id) as { c: number }
-          ).c;
-
-      const activeBorrows = isEngNonMember
-        ? 0
-        : (
-            db
+        : role === 'engineer'
+          ? (db
               .prepare(
-                `SELECT COUNT(*) as c FROM borrow_requests WHERE to_project_id = ? AND status IN ('待批', '通过')`
+                `SELECT t.timesheet_code, e.name as engineer_name, t.work_date, t.hours, t.approval_trigger_reason
+                 FROM timesheets t
+                 JOIN engineers e ON e.id = t.engineer_id
+                 WHERE t.project_id = ? AND t.engineer_id = ? AND t.status = '待审'
+                 ORDER BY t.work_date DESC LIMIT 10`
               )
-              .get(p.id) as { c: number }
-          ).c;
+              .all(p.id, user.engineerId || -1) as Record<string, any>[])
+          : (db
+              .prepare(
+                `SELECT t.timesheet_code, e.name as engineer_name, t.work_date, t.hours, t.approval_trigger_reason
+                 FROM timesheets t
+                 JOIN engineers e ON e.id = t.engineer_id
+                 WHERE t.project_id = ? AND t.status = '待审'
+                 ORDER BY t.work_date DESC LIMIT 10`
+              )
+              .all(p.id) as Record<string, any>[]);
+
+      const pendingClaims =
+        isEngNonMember || role === 'engineer'
+          ? 0
+          : (
+              db
+                .prepare(`SELECT COUNT(*) as c FROM project_claims WHERE project_id = ? AND status = '待确认'`)
+                .get(p.id) as { c: number }
+            ).c;
+
+      const activeBorrows =
+        isEngNonMember || role === 'engineer'
+          ? 0
+          : (
+              db
+                .prepare(
+                  `SELECT COUNT(*) as c FROM borrow_requests WHERE to_project_id = ? AND status IN ('待批', '通过')`
+                )
+                .get(p.id) as { c: number }
+            ).c;
 
       const stages = db
         .prepare(

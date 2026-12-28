@@ -225,14 +225,14 @@ export function buildDingtalkReconciliation(
   }
   const computeWeeklyRatio = (eid: number, rowWeek: string, baseRatio: number): number => {
     if (baseRatio <= 0 || baseRatio >= 1) return baseRatio;
-    const wkDays = getIsoWeekDays(rowWeek);
+    const wkDays = getIsoWeekDays(rowWeek).slice(0, 5);
     let wkDtAll = 0;
     let wkDtInMonth = 0;
     let hasOtherMonthDt = false;
     for (const dStr of wkDays) {
       const dRec = fullWeekDtByEngDate.get(`${eid}|${dStr}`);
       if (dRec) {
-        const a = Number(dRec.actual_attend_hours || 0) + Number(dRec.overtime_hours || 0);
+        const a = Number(dRec.actual_attend_hours || 0);
         wkDtAll += a;
         if (dStr.slice(0, 7) === monthCode) wkDtInMonth += a;
         else hasOtherMonthDt = true;
@@ -351,11 +351,7 @@ export function buildDingtalkReconciliation(
         if (t.status === '待审') {
           daySysPend += h;
         }
-        if (isWeeklyRow && t.is_overtime === 1) {
-          if (String(t.work_date || '').trim().slice(0, 7) === monthCode) {
-            daySysOt += h;
-          }
-        } else if (t.is_overtime === 1 || (!isWeeklyRow && weekend)) {
+        if (t.is_overtime === 1 || (!isWeeklyRow && weekend)) {
           daySysOt += h;
         }
       }
@@ -410,13 +406,7 @@ export function buildDingtalkReconciliation(
             }
             const h = Number(t.hours || 0) * ratio;
             wkSysTotal += h;
-            const workDateMonth = String(t.work_date || '').trim().slice(0, 7);
-            if (isWeeklyRow && t.is_overtime === 1) {
-              // 跨月每周报工若标记加班，仅在其工作日期所属月计入系统加班，避免向无加班侧月份误报加班不一致
-              if (workDateMonth === monthCode) {
-                wkSysOt += h;
-              }
-            } else if (t.is_overtime === 1 || (!isWeeklyRow && isWeekendDate(String(t.work_date || '').trim()))) {
+            if (t.is_overtime === 1 || (!isWeeklyRow && isWeekendDate(String(t.work_date || '').trim()))) {
               wkSysOt += h;
             }
           }
@@ -784,11 +774,11 @@ dingtalkRouter.post(
                     timeResults: [],
                   };
                   const tr = String(rec.timeResult || '').trim();
+                  const srcType = String(rec.sourceType || '').trim();
                   if (tr) cur.timeResults.push(tr);
                   if (
-                    rec.procInstId ||
-                    rec.approveId ||
-                    /请假|休假|调休|年假|病假|事假|Leave/i.test(tr)
+                    /请假|休假|调休|年假|病假|事假|Leave/i.test(tr) ||
+                    (srcType === 'APPROVE' && tr !== 'Normal' && tr !== '正常' && !rec.userCheckTime)
                   ) {
                     cur.hasLeaveApproval = true;
                   }
@@ -856,9 +846,13 @@ dingtalkRouter.post(
                   actualH = 0;
                   leaveH = shouldAttendH;
                   attStatus = '请假';
+                } else if (!isWeekend && val.timeResults.includes('NotSigned')) {
+                  actualH = 0;
+                  leaveH = 0;
+                  attStatus = '缺卡/旷工';
                 }
 
-                if (lockedEngSet.has(engId)) {
+                if (wd.slice(0, 7) !== monthCode || lockedEngSet.has(engId)) {
                   continue;
                 }
                 upsertApiStmt.run(

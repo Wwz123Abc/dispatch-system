@@ -279,8 +279,8 @@ export function startBackupScheduler(): { stop: () => void } {
         lastAutoDate = today;
         return;
       }
-      lastAutoDate = today;
       const res = createBackupSnapshot('auto', '系统定时任务', 'system');
+      lastAutoDate = today;
       console.log(`[ERS Backup] Auto snapshot created: ${res.filename} (${res.sizeBytes} bytes)`);
     } catch (err) {
       console.error('[ERS Backup] Auto backup failed:', err);

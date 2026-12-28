@@ -1,11 +1,22 @@
 # 工程师资源调度与工时绩效结算系统 — 系统更新日志
 
-> **维护约定**：按日期（`YYYY-MM-DD`）**每天汇总更新**；当日有功能新增、业务规则调整、缺陷修复或运维变更时，统一追加并归并到当日日期标题（`## YYYY-MM-DD`）下，突出核心变更点，不再按版本号拆段。面向管理层每日汇报的精炼版见 [更新日志-2026-12-25](./更新日志-2026-12-25.md)。
+> **维护约定**：按日期（`YYYY-MM-DD`）**每天汇总更新**；当日有功能新增、业务规则调整、缺陷修复或运维变更时，统一追加并归并到当日日期标题（`## YYYY-MM-DD`）下，突出核心变更点，不再按版本号拆段。面向管理层每日汇报的精炼版见 [更新日志-2026-12-28](./更新日志-2026-12-28.md)。
+
+---
+
+## 2026-12-28
+
+- **全栈深度审查 38 项问题（22 P1 + 16 P2）系统性闭环修复（Suite 67）**：
+  - **安全认证、企微与 AI 助手加固（`wecom.ts` / `routes/wecom.ts` / `aiAssistant.ts` / `routes/aiAssistant.ts` / `aiTools.ts` / `masterPlanBalance.ts` / `nginx-dispatch-prod.conf.template`）**：修复 SQLite 3VL `NULL` 导致 `getBoundUsersByRoles` 排除未绑定工程师档案调度员的问题；加固 `validateExternalLlmBaseUrl` 与 `assertExternalLlmDnsSafe` 拦截 IPv4-mapped IPv6 十六进制字面量、`0.0.0.0/8`、`100.64.0.0/10` 及 DNS 私网解析同时放行 `fc-*` 合法域名，并禁止已存 `apiKey` 时不重输明文 Key 修改 `apiBaseUrl`；企微 OAuth 回调新增 `HttpOnly; SameSite=Lax` Cookie 绑定防 CSRF；修复 AI `inspect_project` 对工程师角色暴露 `pendingClaims`/`activeBorrows` 与他人报工、`inspect_my_work_status` 过滤非进行中项目派工及管理日志 `sourceMode` 错配；修正 Nginx `497` 跳转端口为 `15081` 并去重安全头。
+  - **核心业务逻辑、锁月与事务边界修复（`db.ts` / `helpers.ts` / `backup.ts` / `routes/authAndMaster.ts` / `projectsAndDispatch.ts` / `timesheetsAndSettlement.ts` / `dingtalk.ts` / `masterPlan.ts`）**：新增 `dispatches.target_utilization` 快照列与回填保障历史派工单价不随基准调整漂移；统一 `runInTx`（支持 `db.isTransaction` 嵌套）与细粒度跨月锁月校验（仅锁周六/周日对应月份，保护跨月周 `2026-W53` 未锁月加班并保护跨 PM `'待批'` 加班不被覆盖）；封堵管理员自停用、`PUT /engineers/:id` 双活跃账号、PM 自身档案越权财务与非负责项目 DCN 成本、`PATCH /dispatches/:id` 跨周/跨倍率篡改、项目终止与成员退出漏跳锁月、月结 `confirm` 滞后重算、钉钉按周核对误计周末加班与无打卡未签退判缺卡、以及主计划已完成阶段重复计入已占工时与按月 KPI 加权失真。
+  - **前端全页面竞态、布局与 RBAC 闭环（`App.tsx` / 全量 6 个通用组件 / 12 个业务页面）**：为多页面异步加载/切换添加单调序列号防竞态（`DispatchPage`、`TimesheetsPage`、`MasterPlanPage`、`MaintenanceQualityPage`、`ManualsPage`、`DingtalkReconcilePanel`）与提交防重锁；补全 `ProjectsPage` 详情财务看板 `canSeeProjectFinancials` 严格跨 PM 隔离、`DispatchPage` 协调/请假/加班弹窗与已完成阶段禁用防呆、`AdminSettingsPage` `canDeactivate` 精准门禁与弹窗错误回抛；统一将 `fixed inset-0` 弹窗/抽屉移出 `space-y-*` 容器并加 `m-0!` 修复 Tailwind v4 底部 20px 缝隙与滚动锁死。
 
 ---
 
 ## 2026-12-25
 
+- **全套文档勘误与同步对齐（`00`/`07`/`08`/`09`/`10`/`11`/`README.md`/`HANDOFF.md`）**：
+  - 修复《00-总览与通用入门手册》中失效的更新日志链接（`2026-12-23` → `2026-12-25`）及登录按钮文案，统一《09-企业微信集成与使用说明》按钮名称为「企业微信扫码 / 免登」；对齐《07》《08》《README.md》中收紧后的容器端口架构（`127.0.0.1:3080` + Nginx `15081`）与宿主机双目录定时热备说明；补全《11-项目技术说明手册》中 `zipBuilder.ts`、`manuals.ts`、`aiAssistant.ts`、`AiAssistantWidget.tsx`、`MarkdownViewer.tsx`、`deploy_prod.ps1` 等目录模块与 `docs:sync`/`docs:check` 脚本；更新《HANDOFF.md》交接基线至 `868305b` 并记录生产库与公网外部环境实测结果。
 - **登录页文案与双栏视觉排版优化（`LoginPage.tsx` / `LoginPage.css`）**：
   - 移除主标题中的 `· 实景驾驶舱` 文案，调整为「`COLIBRI · SMART MANUFACTURING`」眉标 +「成就智造典范」主标题 + 平台定位副标题的三段式层级结构；同步收束宽屏双栏最大宽度与间距、固定左侧能力卡片最小高度防止切换跳动、统一右侧表单控件圆角与高度并增加企微登录分隔线及 `prefers-reduced-motion` 支持。
 - **全流程端到端实测与三项业务口径收口（Suite 66）**：

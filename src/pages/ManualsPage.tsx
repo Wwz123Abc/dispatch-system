@@ -43,7 +43,7 @@ interface TocItem {
 
 interface ManualsPageProps {
   user: CurrentUser;
-  initialManualId?: string;
+  initialManualNav?: { id: string; tick: number } | null;
   onOpenAiAssistant?: () => void;
 }
 
@@ -55,7 +55,7 @@ function formatBytes(bytes: number): string {
 
 export const ManualsPage: React.FC<ManualsPageProps> = ({
   user,
-  initialManualId,
+  initialManualNav,
   onOpenAiAssistant,
 }) => {
   const [manuals, setManuals] = useState<ManualMeta[]>([]);
@@ -75,26 +75,33 @@ export const ManualsPage: React.FC<ManualsPageProps> = ({
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const contentTopRef = useRef<HTMLDivElement>(null);
+  const consumedNavTickRef = useRef<number>(0);
 
   useEffect(() => {
-    if (!initialManualId) return;
+    if (!initialManualNav?.id || !initialManualNav.tick || manuals.length === 0) return;
+    if (consumedNavTickRef.current === initialManualNav.tick) return;
+    const targetId = initialManualNav.id;
     const exactMatched = manuals.find(
       (m) =>
-        m.id === initialManualId ||
-        m.mdFile.replace(/\.md$/, '') === initialManualId
+        m.id === targetId ||
+        m.mdFile.replace(/\.md$/, '') === targetId
     );
     if (exactMatched) {
+      consumedNavTickRef.current = initialManualNav.tick;
       setSelectedId(exactMatched.id);
       return;
     }
     let aliasTarget: any = undefined;
-    if (/^(更新日志|CHANGELOG-1)/i.test(initialManualId)) {
+    if (/^(更新日志|CHANGELOG-1)/i.test(targetId)) {
       aliasTarget = manuals.find((m) => m.id === 'changelog-report');
-    } else if (initialManualId.toUpperCase() === 'CHANGELOG') {
+    } else if (targetId.toUpperCase() === 'CHANGELOG') {
       aliasTarget = manuals.find((m) => m.id === 'changelog');
     }
-    if (aliasTarget) setSelectedId(aliasTarget.id);
-  }, [initialManualId, manuals]);
+    if (aliasTarget) {
+      consumedNavTickRef.current = initialManualNav.tick;
+      setSelectedId(aliasTarget.id);
+    }
+  }, [initialManualNav, manuals]);
 
   // 搜索防抖
   useEffect(() => {

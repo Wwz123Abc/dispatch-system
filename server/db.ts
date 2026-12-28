@@ -527,6 +527,19 @@ export function initSchema(targetDb: DatabaseSync = db): void {
   if (!dispCols.some((c) => c.name === 'dispatch_dates')) {
     targetDb.exec(`ALTER TABLE dispatches ADD COLUMN dispatch_dates TEXT NOT NULL DEFAULT '[]';`);
   }
+  if (!dispCols.some((c) => c.name === 'target_utilization')) {
+    targetDb.exec(`ALTER TABLE dispatches ADD COLUMN target_utilization REAL DEFAULT NULL;`);
+    targetDb.exec(`
+      UPDATE dispatches
+      SET target_utilization = (
+        SELECT lb.target_utilization
+        FROM engineers e
+        JOIN level_benchmarks lb ON lb.exp_level = e.exp_level
+        WHERE e.id = dispatches.engineer_id
+      )
+      WHERE target_utilization IS NULL;
+    `);
+  }
   if (!dispCols.some((c) => c.name === 'is_auto_settled')) {
     targetDb.exec(`ALTER TABLE dispatches ADD COLUMN is_auto_settled INTEGER NOT NULL DEFAULT 0;`);
     targetDb.exec(`
@@ -865,6 +878,7 @@ export function initSchema(targetDb: DatabaseSync = db): void {
           supplementary_json TEXT NOT NULL DEFAULT '[]',
           created_by TEXT NOT NULL DEFAULT '',
           created_role TEXT NOT NULL DEFAULT '',
+          created_by_user_id INTEGER DEFAULT NULL,
           applied_by TEXT NOT NULL DEFAULT '',
           applied_at TEXT NOT NULL DEFAULT '',
           created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
@@ -875,14 +889,14 @@ export function initSchema(targetDb: DatabaseSync = db): void {
           project_status_changes_json, before_sum_abs_gap_rate, after_sum_abs_gap_rate,
           before_tight_weeks, after_tight_weeks, before_ot_hours, after_ot_hours,
           before_hard_gap_hours, after_hard_gap_hours, explanation, supplementary_json,
-          created_by, created_role, applied_by, applied_at, created_at, updated_at
+          created_by, created_role, created_by_user_id, applied_by, applied_at, created_at, updated_at
         )
         SELECT
           id, scenario_code, name, source_type, status, params_json, items_json,
           project_status_changes_json, before_sum_abs_gap_rate, after_sum_abs_gap_rate,
           before_tight_weeks, after_tight_weeks, before_ot_hours, after_ot_hours,
           before_hard_gap_hours, after_hard_gap_hours, explanation, supplementary_json,
-          created_by, created_role, applied_by, applied_at, created_at, updated_at
+          created_by, created_role, created_by_user_id, applied_by, applied_at, created_at, updated_at
         FROM master_plan_scenarios;
         DROP TABLE master_plan_scenarios;
         ALTER TABLE master_plan_scenarios_new RENAME TO master_plan_scenarios;

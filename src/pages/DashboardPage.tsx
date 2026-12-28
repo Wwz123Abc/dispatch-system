@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -25,23 +25,28 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ user, onNavigate }
   const [variance, setVariance] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState('');
+  const loadSeqRef = useRef(0);
 
   const loadData = async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setLoadErr('');
     try {
       const ov = await apiFetch(`/api/dashboard/overview?weekCode=${weekCode}&monthCode=${monthCode}`);
+      if (seq !== loadSeqRef.current) return;
       setOverview(ov);
       if (user.role !== 'engineer') {
         const vr = await apiFetch(
           `/api/reports/variance${lifecycleFilter !== 'all' ? `?lifecycle=${lifecycleFilter}` : ''}`
         );
+        if (seq !== loadSeqRef.current) return;
         setVariance(vr.projectVariance || []);
       }
     } catch (err: any) {
+      if (seq !== loadSeqRef.current) return;
       setLoadErr(err?.message || '工作台数据加载失败');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   };
 

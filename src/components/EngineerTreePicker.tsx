@@ -752,27 +752,25 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
                         onClick={() => {
                           let skippedCross = 0;
                           let skippedLeave = 0;
-                          setDraftIds((prev) => {
-                            const next = new Set(prev);
-                            for (const eng of displayedEngineers) {
-                              const eid = Number(eng.id);
-                              if (existingSet.has(eid)) continue;
-                              const isCrossCore =
-                                Boolean(projectBusiness) &&
-                                eng.resource_type === 'CORE' &&
-                                (eng.home_business || '').trim() !== (projectBusiness || '').trim();
-                              if (isCrossCore) {
-                                skippedCross += 1;
-                                continue;
-                              }
-                              if (eng.status === '休假') {
-                                skippedLeave += 1;
-                                continue;
-                              }
-                              next.add(eid);
+                          const next = new Set(draftIds);
+                          for (const eng of displayedEngineers) {
+                            const eid = Number(eng.id);
+                            if (existingSet.has(eid)) continue;
+                            const isCrossCore =
+                              Boolean(projectBusiness) &&
+                              eng.resource_type === 'CORE' &&
+                              (eng.home_business || '').trim() !== (projectBusiness || '').trim();
+                            if (isCrossCore) {
+                              skippedCross += 1;
+                              continue;
                             }
-                            return next;
-                          });
+                            if (eng.status === '休假') {
+                              skippedLeave += 1;
+                              continue;
+                            }
+                            next.add(eid);
+                          }
+                          setDraftIds(next);
                           const parts: string[] = [];
                           if (skippedCross > 0) parts.push(`${skippedCross} 名跨业务 Core 需先借用审批`);
                           if (skippedLeave > 0) parts.push(`${skippedLeave} 名休假人员`);

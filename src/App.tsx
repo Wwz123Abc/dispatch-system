@@ -178,7 +178,7 @@ export default function App() {
   };
   const [showPwdModal, setShowPwdModal] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [targetManualId, setTargetManualId] = useState<string>('');
+  const [targetManualNav, setTargetManualNav] = useState<{ id: string; tick: number } | null>(null);
   const [aiOpenTick, setAiOpenTick] = useState<number>(0);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
     () => localStorage.getItem('ers_sidebar_collapsed') === '1'
@@ -202,7 +202,7 @@ export default function App() {
   const authInitHandledRef = useRef(false);
 
   useEffect(() => {
-    if (!mobileMenuOpen) {
+    if (!user || !mobileMenuOpen) {
       document.body.style.overflow = '';
       return;
     }
@@ -215,7 +215,7 @@ export default function App() {
       document.body.style.overflow = '';
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [mobileMenuOpen]);
+  }, [user, mobileMenuOpen]);
 
   useEffect(() => {
     fetch('/api/system/info')
@@ -227,10 +227,11 @@ export default function App() {
 
     const onUnauthorized = () => {
       setUser(null);
+      setMobileMenuOpen(false);
       setAiOpenTick(0);
       setShowPwdModal(false);
       setPwdForm({ oldPassword: '', newPassword: '' });
-      setTargetManualId('');
+      setTargetManualNav(null);
       sessionStorage.removeItem('ers_active_tab');
     };
     window.addEventListener('ers:unauthorized', onUnauthorized);
@@ -381,7 +382,7 @@ export default function App() {
     setAiOpenTick(0);
     setShowPwdModal(false);
     setPwdForm({ oldPassword: '', newPassword: '' });
-    setTargetManualId('');
+    setTargetManualNav(null);
     sessionStorage.removeItem('ers_active_tab');
   };
 
@@ -625,7 +626,7 @@ export default function App() {
             {currentTab === 'manuals' && (
               <ManualsPage
                 user={user}
-                initialManualId={targetManualId}
+                initialManualNav={targetManualNav}
                 onOpenAiAssistant={() => setAiOpenTick((t) => t + 1)}
               />
             )}
@@ -638,7 +639,7 @@ export default function App() {
         currentTab={currentTab}
         onNavigateTab={(tab) => setActiveTab(tab)}
         onOpenManual={(manualId) => {
-          setTargetManualId(manualId);
+          setTargetManualNav((prev) => ({ id: manualId, tick: (prev?.tick || 0) + 1 }));
           setActiveTab('manuals');
         }}
         externalOpenTick={aiOpenTick}

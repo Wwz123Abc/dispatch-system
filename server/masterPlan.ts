@@ -82,11 +82,16 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
 
   const weekToBucket = (wc: string): string => {
     if (granularity === 'week') return wc;
-    return weekCodeToDateRange(wc).start.slice(0, 7);
+    const matched = monthBuckets.find((mb) => getBucketWeight(wc, mb) > 0);
+    return matched || weekCodeToDateRange(wc).start.slice(0, 7);
   };
   const getBucketWeight = (wc: string, bucket: string): number => {
     if (granularity === 'week') return wc === bucket ? 1 : 0;
     return getWeekMonthOverlapRatio(wc, bucket);
+  };
+  const getScopeWeight = (wc: string): number => {
+    if (granularity === 'week') return weekBuckets.includes(wc) ? 1 : 0;
+    return monthBuckets.reduce((sum, mb) => sum + getBucketWeight(wc, mb), 0);
   };
   const buckets = granularity === 'week' ? weekBuckets : monthBuckets;
 
@@ -152,6 +157,20 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
       return !stName || stName === '全周期' || !completedStages.has(stName);
     });
 
+    const hasFullCycleDemands = demands.some((d) => {
+      const stName = String(d.stage_name || '').trim();
+      return !stName || stName === '全周期';
+    });
+    const completedStagesArr = Array.from(completedStages);
+    const dispStageFilter =
+      !hasFullCycleDemands && completedStagesArr.length > 0
+        ? `AND COALESCE(NULLIF(TRIM(d.stage_name), ''), '') NOT IN (${completedStagesArr.map(() => '?').join(',')})`
+        : '';
+    const tsStageFilter =
+      !hasFullCycleDemands && completedStagesArr.length > 0
+        ? `AND COALESCE(NULLIF(TRIM(t.stage_name), ''), '') NOT IN (${completedStagesArr.map(() => '?').join(',')})`
+        : '';
+
     // 按 (岗位, 等级) 统计已承诺工时（取派工工时与已通过报工的较大值，再加上无派工关联的已通过报工，避免已派工未报工被重复排班）
     const committedByRoleLevelRows = db
       .prepare(
@@ -162,19 +181,19 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
                 ), 0))), 0) as sum_h
          FROM dispatches d
          LEFT JOIN engineers e ON e.id = d.engineer_id
-         WHERE d.project_id = ? AND d.dispatch_status NOT IN ('已撤销', '已顺延')
+         WHERE d.project_id = ? AND d.dispatch_status NOT IN ('已撤销', '已顺延') ${dispStageFilter}
          GROUP BY d.job_role, COALESCE(e.exp_level, '工程师')`
       )
-      .all(proj.id) as { job_role: string; exp_level: string; sum_h: number }[];
+      .all(proj.id, ...(!hasFullCycleDemands ? completedStagesArr : [])) as { job_role: string; exp_level: string; sum_h: number }[];
     const unlinkedRepRows = db
       .prepare(
         `SELECT e.job_role, e.exp_level, COALESCE(SUM(t.hours), 0) as sum_h
          FROM timesheets t
          JOIN engineers e ON e.id = t.engineer_id
-         WHERE t.project_id = ? AND t.dispatch_id IS NULL AND t.status = '通过' AND t.work_category = '项目有效工时'
+         WHERE t.project_id = ? AND t.dispatch_id IS NULL AND t.status = '通过' AND t.work_category = '项目有效工时' ${tsStageFilter}
          GROUP BY e.job_role, e.exp_level`
       )
-      .all(proj.id) as { job_role: string; exp_level: string; sum_h: number }[];
+      .all(proj.id, ...(!hasFullCycleDemands ? completedStagesArr : [])) as { job_role: string; exp_level: string; sum_h: number }[];
     const remainingByRoleLevel: Record<string, number> = {};
     let totalReportedAll = 0;
     for (const r of [...committedByRoleLevelRows, ...unlinkedRepRows]) {
@@ -711,22 +730,24 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
 
   // 8. 汇总 KPI
   const totalDemandHours = Number(
-    weeklySlices.reduce((s, r) => s + r.hours, 0).toFixed(1)
+    weeklySlices.reduce((s, r) => s + r.hours * getScopeWeight(r.weekCode), 0).toFixed(1)
   );
   const totalCapacityHours = Number(
-    Object.values(engWeekMap)
-      .reduce((s, st) => s + st.capacityHours, 0)
+    Object.entries(engWeekMap)
+      .reduce((s, [key, st]) => s + st.capacityHours * getScopeWeight(key.split(':')[1] || ''), 0)
       .toFixed(1)
   );
   const totalExistingDispatched = Number(
-    Object.values(engWeekMap)
-      .reduce((s, st) => s + st.existingDispatchedHours, 0)
+    Object.entries(engWeekMap)
+      .reduce((s, [key, st]) => s + st.existingDispatchedHours * getScopeWeight(key.split(':')[1] || ''), 0)
       .toFixed(1)
   );
   const totalPlannedHours = Number(
-    allocations.reduce((s, a) => s + a.hours, 0).toFixed(1)
+    allocations.reduce((s, a) => s + a.hours * getScopeWeight(a.weekCode), 0).toFixed(1)
   );
-  const totalGapHours = Number(gaps.reduce((s, g) => s + g.gapHours, 0).toFixed(1));
+  const totalGapHours = Number(
+    gaps.reduce((s, g) => s + g.gapHours * getScopeWeight(g.weekCode), 0).toFixed(1)
+  );
   const overallLoadRate =
     totalCapacityHours > 0
       ? Number(((totalExistingDispatched + totalPlannedHours) / totalCapacityHours).toFixed(3))

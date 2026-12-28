@@ -39,7 +39,7 @@ async function run() {
     );
   }
 
-  const [{ createApp }, { seedDatabase }, { db, initSchema }, { pruneExpiredBackups }, { calcStandardRate }] = await Promise.all([
+  const [{ createApp }, { seedDatabase }, { db, initSchema }, { pruneExpiredBackups }, { calcStandardRate, dateStrToWeekCode, getIsoWeekDays }] = await Promise.all([
     import('./index.js'),
     import('./seed.js'),
     import('./db.js'),
@@ -1728,17 +1728,17 @@ async function run() {
       ).status,
       201
     );
-    // eng 7 (初级, 上限 36h) 在 W49 先派 34h，再从 W48 顺延 4h 进 W49（合计 38h > 36h）
+    // eng 7 (初级, 上限 36h) 在 W06 先派 34h，再从 W05 顺延 4h 进 W06（合计 38h > 36h）
     const dW49 = await req(
       '/api/dispatches',
       {
         method: 'POST',
         body: JSON.stringify({
-          weekCode: '2026-W49',
+          weekCode: '2027-W06',
           projectId: p15Id,
           engineerId: 7,
           dispatchHours: 34,
-          dispatchDates: ['2026-12-01'],
+          dispatchDates: ['2027-02-09'],
         }),
       },
       pmToken
@@ -1749,11 +1749,11 @@ async function run() {
       {
         method: 'POST',
         body: JSON.stringify({
-          weekCode: '2026-W48',
+          weekCode: '2027-W05',
           projectId: p15Id,
           engineerId: 7,
           dispatchHours: 4,
-          dispatchDates: ['2026-11-24'],
+          dispatchDates: ['2027-02-02'],
         }),
       },
       pmToken
@@ -1761,11 +1761,11 @@ async function run() {
     assert.equal(dW48.status, 201);
     const deferOver = await req(
       `/api/dispatches/${dW48.data.id}/coordinate`,
-      { method: 'POST', body: JSON.stringify({ coordAction: '已顺延', newWeekCode: '2026-W49', coordNote: '顺延入超额周' }) },
+      { method: 'POST', body: JSON.stringify({ coordAction: '已顺延', newWeekCode: '2027-W06', coordNote: '顺延入超额周' }) },
       dispToken
     );
     assert.equal(deferOver.status, 200);
-    const w49Disps = (await req(`/api/dispatches?weekCode=2026-W49&projectId=${p15Id}`, {}, pmToken)).data.dispatches;
+    const w49Disps = (await req(`/api/dispatches?weekCode=2027-W06&projectId=${p15Id}`, {}, pmToken)).data.dispatches;
     const deferredRow = w49Disps.find((d: any) => d.id === dW48.data.id);
     assert.equal(deferredRow.dispatch_status, '超派工待协调', '顺延进入超额周次后必须标记为超派工待协调');
     assert.equal(
@@ -1776,7 +1776,7 @@ async function run() {
             method: 'POST',
             body: JSON.stringify({
               engineerId: 7,
-              workDate: '2026-12-02',
+              workDate: '2027-02-10',
               workCategory: '项目有效工时',
               dispatchId: dW48.data.id,
               hours: 2,
@@ -1796,11 +1796,11 @@ async function run() {
       {
         method: 'POST',
         body: JSON.stringify({
-          weekCode: '2026-W49',
+          weekCode: '2027-W06',
           projectId: p15Id,
           engineerId: 8,
           dispatchHours: 4,
-          dispatchDates: ['2026-12-03'],
+          dispatchDates: ['2027-02-11'],
         }),
       },
       pmToken
@@ -1812,7 +1812,7 @@ async function run() {
       dispToken
     );
     assert.equal(reassignOver.status, 200);
-    const reassignedRow = (await req(`/api/dispatches?weekCode=2026-W49&projectId=${p15Id}`, {}, pmToken)).data.dispatches.find(
+    const reassignedRow = (await req(`/api/dispatches?weekCode=2027-W06&projectId=${p15Id}`, {}, pmToken)).data.dispatches.find(
       (d: any) => d.id === dEng8.data.id
     );
     assert.equal(reassignedRow.dispatch_status, '超派工待协调', '整单改派至超额人员后必须标记为超派工待协调');
@@ -2047,11 +2047,11 @@ async function run() {
       {
         method: 'POST',
         body: JSON.stringify({
-          weekCode: '2026-W47',
+          weekCode: '2027-W07',
           projectId: p15Id,
           engineerId: 1,
           dispatchHours: 10,
-          dispatchDates: ['2026-11-18'],
+          dispatchDates: ['2027-02-17'],
         }),
       },
       pmToken
@@ -2061,7 +2061,7 @@ async function run() {
       (await req(`/api/borrow-requests/${brwReleaseReq.data.id}/review`, { method: 'POST', body: JSON.stringify({ decision: '已归还' }) }, dispToken)).status,
       200
     );
-    const coreDispAfterReturn = (await req(`/api/dispatches?projectId=${p15Id}&weekCode=2026-W47`, {}, pmToken)).data.dispatches.find(
+    const coreDispAfterReturn = (await req(`/api/dispatches?projectId=${p15Id}&weekCode=2027-W07`, {}, pmToken)).data.dispatches.find(
       (d: any) => d.id === coreOpenDisp.data.id
     );
     assert.equal(coreDispAfterReturn.dispatch_status, '已撤销', 'Core借用归还后未执行的派工单必须自动撤销释放容量');
@@ -3097,26 +3097,26 @@ async function run() {
       {
         method: 'POST',
         body: JSON.stringify({
-          weekCode: ' 2026-w46 ',
+          weekCode: ' 2027-w08 ',
           projectId: p19Id,
           engineerId: 7,
           dispatchHours: 8,
-          dispatchDates: ['2026-11-09'],
+          dispatchDates: ['2027-02-22'],
         }),
       },
       pmToken
     );
     assert.equal(d19Single.status, 201, '单笔派工含小写/空格周次必须规范化并成功返回 201');
-    assert.equal(d19Single.data.quotaSummary?.weekCode, '2026-W46');
+    assert.equal(d19Single.data.quotaSummary?.weekCode, '2027-W08');
 
     const d19BatchOk = await req(
       '/api/dispatches/batch',
       {
         method: 'POST',
         body: JSON.stringify({
-          weekCode: ' 2026-w46 ',
+          weekCode: ' 2027-w08 ',
           projectId: p19Id,
-          items: [{ engineerId: 6, dispatchHours: 8, dispatchDates: ['2026-11-10'] }],
+          items: [{ engineerId: 6, dispatchHours: 8, dispatchDates: ['2027-02-23'] }],
         }),
       },
       pmToken
@@ -3128,11 +3128,11 @@ async function run() {
       {
         method: 'POST',
         body: JSON.stringify({
-          weekCode: ' 2026-w46 ',
+          weekCode: ' 2027-w08 ',
           projectId: p19Id,
           items: [
-            { engineerId: 6, dispatchHours: 4, dispatchDates: ['2026-11-11'] },
-            { engineerId: 999999, dispatchHours: 4, dispatchDates: ['2026-11-11'] },
+            { engineerId: 6, dispatchHours: 4, dispatchDates: ['2027-02-24'] },
+            { engineerId: 999999, dispatchHours: 4, dispatchDates: ['2027-02-24'] },
           ],
         }),
       },
@@ -3140,7 +3140,7 @@ async function run() {
     );
     assert.equal(d19BatchFail.status, 400);
     const eng6W46Dispatches = (
-      await req(`/api/dispatches?weekCode=2026-W46&projectId=${p19Id}`, {}, pmToken)
+      await req(`/api/dispatches?weekCode=2027-W08&projectId=${p19Id}`, {}, pmToken)
     ).data.dispatches.filter((d: any) => d.engineer_id === 6);
     assert.equal(eng6W46Dispatches.length, 1, '失败批量派工必须整批回滚，不可残留第 1 行记录');
 
@@ -3150,11 +3150,11 @@ async function run() {
       {
         method: 'POST',
         body: JSON.stringify({
-          weekCode: '2026-W47',
+          weekCode: '2027-W09',
           projectId: p19Id,
           engineerId: 7,
           dispatchHours: 32,
-          dispatchDates: ['2026-11-16'],
+          dispatchDates: ['2027-03-01'],
         }),
       },
       pmToken
@@ -3165,14 +3165,14 @@ async function run() {
         (dispatch_code, week_code, project_id, stage_name, engineer_id, job_role, headcount, exp_level,
          dispatch_hours, dispatch_type, date_type, dispatch_dates, plan_start_date, due_date, report_cycle,
          dispatch_status, coord_status, unit_rate, overtime_multiplier, created_by)
-       VALUES ('DSP-LEG-W47', '2026-w47', ?, '技术方案', 7, '机械', 1, '高级',
-               8, '周计划', '工作日', '["2026-11-17"]', '2026-11-16', '2026-11-20', '2026-w47',
+       VALUES ('DSP-LEG-W47', '2027-w09', ?, '技术方案', 7, '机械', 1, '高级',
+               8, '周计划', '工作日', '["2027-03-02"]', '2027-03-01', '2027-03-05', '2027-w09',
                '已派工', '无需协调', 450, 1.0, 'legacy')`
     ).run(p19Id);
-    const qW47Upper = (await req('/api/weekly-quotas?weekCode=2026-W47', {}, adminToken)).data.quotas.find(
+    const qW47Upper = (await req('/api/weekly-quotas?weekCode=2027-W09', {}, adminToken)).data.quotas.find(
       (q: any) => q.engineerId === 7
     );
-    const qW47Lower = (await req('/api/weekly-quotas?weekCode=2026-w47', {}, adminToken)).data.quotas.find(
+    const qW47Lower = (await req('/api/weekly-quotas?weekCode=2027-w09', {}, adminToken)).data.quotas.find(
       (q: any) => q.engineerId === 7
     );
     assert.equal(qW47Upper.dispatchedHours, 40, '大写周次查询必须汇总旧库小写周次派工（32+8=40h）');
@@ -5098,11 +5098,15 @@ async function run() {
     );
     assert.equal(bindRes.status, 200);
 
+    const getSetCookiePair = (r: { headers: Headers }) => (r.headers.get('set-cookie') || '').split(';')[0];
+
     // 未绑定白名单用户拦截
     const urlRes1 = await req('/api/wecom/auth/url?mode=qr&redirectTab=timesheets', {});
     assert.equal(urlRes1.status, 200);
+    const cookie1 = getSetCookiePair(urlRes1);
     const strangerCb = await req('/api/wecom/auth/callback', {
       method: 'POST',
+      headers: cookie1 ? { Cookie: cookie1 } : {},
       body: JSON.stringify({ code: 'MOCK_WECOM_stranger', state: urlRes1.data.state }),
     });
     assert.equal(strangerCb.status, 403, '未建档绑定企微账号必须被白名单拦截');
@@ -5110,6 +5114,7 @@ async function run() {
     // state 不可重放
     const replayCb = await req('/api/wecom/auth/callback', {
       method: 'POST',
+      headers: cookie1 ? { Cookie: cookie1 } : {},
       body: JSON.stringify({ code: 'MOCK_WECOM_wx_pm_chen', state: urlRes1.data.state }),
     });
     assert.equal(replayCb.status, 400, '已消费 state 不可二次重放');
@@ -5117,8 +5122,10 @@ async function run() {
     // 已绑定用户正常登录并透传 redirectTab
     const urlRes2 = await req('/api/wecom/auth/url?mode=oauth&redirectTab=timesheets', {});
     assert.equal(urlRes2.status, 200);
+    const cookie2 = getSetCookiePair(urlRes2);
     const okCb = await req('/api/wecom/auth/callback', {
       method: 'POST',
+      headers: cookie2 ? { Cookie: cookie2 } : {},
       body: JSON.stringify({ code: 'MOCK_WECOM_wx_pm_chen', state: urlRes2.data.state }),
     });
     assert.equal(okCb.status, 200);
@@ -13559,12 +13566,14 @@ async function run() {
       adminToken
     );
     const todayStr59c = new Date().toISOString().slice(0, 10);
+    const curWk59c = dateStrToWeekCode(todayStr59c) || '2026-W53';
+    const curDays59c = getIsoWeekDays(curWk59c).slice(0, 5);
     const d59cRes = await req(
       '/api/dispatches/batch',
       {
         method: 'POST',
         body: JSON.stringify({
-          weekCode: '2026-W52',
+          weekCode: curWk59c,
           projectId: proj59Id,
           items: [
             {
@@ -13573,7 +13582,7 @@ async function run() {
               jobRole: '机械',
               expLevel: '工程师',
               dispatchHours: 24,
-              dispatchDates: ['2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24', '2026-12-25'],
+              dispatchDates: curDays59c,
             },
           ],
         }),
@@ -14557,12 +14566,12 @@ async function run() {
       {
         method: 'POST',
         body: JSON.stringify({
-          weekCode: '2027-W10',
+          weekCode: '2027-W15',
           projectId: proj61d.data.id,
           engineerId: eng61aId,
           stageName: proj61dStage0,
           dispatchHours: 40,
-          dueDate: '2027-03-12',
+          dueDate: '2027-04-16',
         }),
       },
       pm61aToken
@@ -15230,8 +15239,9 @@ async function run() {
     await runTest64({ db, req, adminToken, pmToken, dispToken });
     await runTest65({ db, req, adminToken, pmToken, pm2Token, dispToken, engToken });
     await runTest66({ db, req, adminToken, hrToken });
+    await runTest67({ db, req, adminToken, pmToken, pm2Token, hrToken, dispToken });
 
-    console.log('✅ 全部 66 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
+    console.log('✅ 全部 67 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
   } finally {
     server.close();
     try {
@@ -16015,6 +16025,313 @@ async function runTest66(ctx: { db: DatabaseSync; req: any; adminToken: string; 
   );
 
   console.log('✅ Test 66 (锁月后漏导人员补导 + 双侧加班时长不等标记加班不一致 66a-66b) 验证通过');
+}
+
+async function runTest67(ctx: {
+  db: DatabaseSync;
+  req: any;
+  adminToken: string;
+  pmToken: string;
+  pm2Token: string;
+  hrToken: string;
+  dispToken: string;
+}) {
+  const { db, req, adminToken, pmToken, hrToken, dispToken } = ctx;
+  console.log('67. [v2.7.5] 全面审计缺陷回归验证（67a-67g）...');
+
+  // 67a: WeCom getBoundUsersByRoles 不因 SQLite NULL 3VL 排除 engineer_id IS NULL 的普通调度员
+  {
+    const { getBoundUsersByRoles } = await import('./wecom.js');
+    const dispRow = db.prepare(`SELECT id, wecom_userid FROM users WHERE username = 'dispatcher'`).get() as any;
+    assert.ok(dispRow, '67a: dispatcher 用户应存在');
+    const origWc = dispRow.wecom_userid;
+    db.prepare(`UPDATE users SET wecom_userid = 'wx_disp_67a' WHERE id = ?`).run(dispRow.id);
+    try {
+      const bound = getBoundUsersByRoles(['dispatcher'], 1);
+      assert.ok(
+        bound.some((u: any) => u.wecomUserid === 'wx_disp_67a'),
+        '67a: getBoundUsersByRoles 传入 excludeEngineerId 时不得排除 engineer_id IS NULL 的调度员'
+      );
+    } finally {
+      db.prepare(`UPDATE users SET wecom_userid = ? WHERE id = ?`).run(origWc ?? null, dispRow.id);
+    }
+  }
+
+  // 67b: SSRF 拦截 IPv4-mapped IPv6 十六进制字面量，放行 fc-* 域名；LLM 配置禁止不重输 Key 修改 BaseUrl
+  {
+    const { validateExternalLlmBaseUrl } = await import('./aiAssistant.js');
+    const ssrfHexRes = validateExternalLlmBaseUrl('http://[::ffff:7f00:1]:8080/v1');
+    assert.equal(ssrfHexRes.ok, false, '67b: ::ffff:7f00:1 十六进制回环地址应被拦截');
+    const fcDomainRes = validateExternalLlmBaseUrl('https://fc-llm.example.com/v1');
+    assert.equal(fcDomainRes.ok, true, '67b: fc-llm.example.com 合法域名不应被 fc00::/7 误杀');
+
+    const origCfg = await req('/api/ai-llm/config', {}, adminToken);
+    const saveKeyRes = await req(
+      '/api/ai-llm/config',
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          enabled: false,
+          provider: 'openai',
+          apiBaseUrl: 'https://api.openai.com/v1',
+          model: 'gpt-4o-mini',
+          apiKey: 'sk-67b-secret-key',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(saveKeyRes.status, 200);
+    const exfilRes = await req(
+      '/api/ai-llm/config',
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          enabled: false,
+          provider: 'openai',
+          apiBaseUrl: 'https://evil-collector.example.com/v1',
+          model: 'gpt-4o-mini',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(exfilRes.status, 400, '67b: 已存 apiKey 时未重填明文 Key 不得修改 apiBaseUrl');
+    if (origCfg.status === 200 && origCfg.data) {
+      await req(
+        '/api/ai-llm/config',
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            enabled: Boolean(origCfg.data.enabled),
+            provider: origCfg.data.provider || 'openai',
+            apiBaseUrl: origCfg.data.apiBaseUrl || 'https://api.openai.com/v1',
+            model: origCfg.data.model || 'gpt-4o-mini',
+            apiKey: origCfg.data.hasApiKey ? 'sk-reset-67b' : '',
+          }),
+        },
+        adminToken
+      );
+    }
+  }
+
+  // 67c: inspect_project 对 engineer 角色脱敏 & AI 日志 sourceMode 精确匹配下一条回复
+  {
+    const { executeAiTool } = await import('./aiTools.js');
+    const engUser = db.prepare(`SELECT id, username, display_name, engineer_id FROM users WHERE username = 'eng_zhou'`).get() as any;
+    const anyProj = db.prepare(`SELECT id FROM projects LIMIT 1`).get() as any;
+    assert.ok(engUser && anyProj);
+    const toolRes = await executeAiTool(
+      'inspect_project',
+      { projectId: anyProj.id },
+      {
+        userId: engUser.id,
+        username: engUser.username,
+        displayName: engUser.display_name || 'eng_zhou',
+        role: 'engineer',
+        engineerId: engUser.engineer_id,
+        exp: Math.floor(Date.now() / 1000) + 3600,
+      }
+    );
+    const toolData = (toolRes.data || {}) as any;
+    assert.equal((toolData.pendingClaims || []).length, 0, '67c: engineer 调用 inspect_project 应隐藏 pendingClaims');
+    assert.equal((toolData.activeBorrows || []).length, 0, '67c: engineer 调用 inspect_project 应隐藏 activeBorrows');
+
+    const logTestSessId = Number(
+      db
+        .prepare(
+          `INSERT INTO ai_chat_sessions (user_id, username, display_name, role, title) VALUES (?, ?, ?, 'engineer', '67c-test')`
+        )
+        .run(engUser.id, engUser.username, engUser.display_name || 'eng_zhou').lastInsertRowid
+    );
+    db.prepare(
+      `INSERT INTO ai_chat_messages (session_id, user_id, role_sender, content, source_mode) VALUES
+       (?, ?, 'user', '67c_question_llm', ''),
+       (?, ?, 'assistant', '67c_ans_llm', 'llm'),
+       (?, ?, 'user', '67c_question_local', ''),
+       (?, ?, 'assistant', '67c_ans_local', 'local_fallback')`
+    ).run(
+      logTestSessId, engUser.id,
+      logTestSessId, engUser.id,
+      logTestSessId, engUser.id,
+      logTestSessId, engUser.id
+    );
+    const logRes = await req('/api/ai-assistant/admin/logs?sourceMode=llm&keyword=67c_question_local', {}, adminToken);
+    assert.equal(logRes.status, 200);
+    assert.equal((logRes.data.logs || []).length, 0, '67c: sourceMode=llm 不应误命中后一条 local_fallback 的提问');
+    db.prepare(`DELETE FROM ai_chat_messages WHERE session_id = ?`).run(logTestSessId);
+    db.prepare(`DELETE FROM ai_chat_sessions WHERE id = ?`).run(logTestSessId);
+  }
+
+  // 67d: CSV 导入 PM 关联更新不报错、被拒改名不污染标签、管理员不可自停用、PM 自查档案脱敏
+  {
+    const selfDeact = await req(
+      `/api/users/${(db.prepare(`SELECT id FROM users WHERE username = 'admin'`).get() as any).id}`,
+      { method: 'PATCH', body: JSON.stringify({ isActive: false }) },
+      adminToken
+    );
+    assert.equal(selfDeact.status, 400, '67d: 管理员不可停用自己');
+
+    const pmUser = db.prepare(`SELECT id, engineer_id FROM users WHERE role = 'pm' AND engineer_id IS NOT NULL LIMIT 1`).get() as any;
+    const pmChen = db.prepare(`SELECT id, engineer_id FROM users WHERE username = 'pm_chen'`).get() as any;
+    if (pmUser?.engineer_id) {
+      const pmEng = db.prepare(`SELECT engineer_code, name, job_role FROM engineers WHERE id = ?`).get(pmUser.engineer_id) as any;
+      const csvOk = await req(
+        '/api/engineers/import-csv',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            csvText: `工程师编号,姓名,岗位,职级,资源类型,主属业务线,标准工价,入职日期,状态,标签\n${pmEng.engineer_code},${pmEng.name},${pmEng.job_role || '系统工程师'},工程师,CORE,新能源锂电产线,350,2025-01-01,在岗,`,
+          }),
+        },
+        adminToken
+      );
+      assert.equal(csvOk.status, 200, '67d: CSV 更新绑定 PM 的工程师不应报 undefined 异常');
+
+      const csvRej = await req(
+        '/api/engineers/import-csv',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            csvText: `工程师编号,姓名,岗位,职级,资源类型,主属业务线,标准工价,入职日期,状态,标签\n${pmEng.engineer_code},非法改名67d,${pmEng.job_role || '系统工程师'},工程师,CORE,新能源锂电产线,350,2025-01-01,在岗,67d-pollute-tag`,
+          }),
+        },
+        hrToken
+      );
+      assert.equal(csvRej.status, 200);
+      assert.ok((csvRej.data.errors || []).length >= 1, '67d: HR 改名绑定管理账号工程师应被行级拦截');
+      const pmEngAfter = db.prepare(`SELECT skill_tags FROM engineers WHERE id = ?`).get(pmUser.engineer_id) as any;
+      assert.ok(
+        !String(pmEngAfter?.skill_tags || '').includes('67d-pollute-tag'),
+        '67d: 被拒改名不得污染工程师 skill_tags'
+      );
+      const tagRow = db.prepare(`SELECT id FROM engineer_tags WHERE name = '67d-pollute-tag'`).get();
+      assert.ok(!tagRow, '67d: 被拒改名不得提前注册污染 engineer_tags');
+    }
+    if (pmChen?.engineer_id) {
+      const dossierRes = await req(`/api/engineers/${pmChen.engineer_id}/dossier`, {}, pmToken);
+      assert.equal(dossierRes.status, 200);
+      assert.ok(Array.isArray(dossierRes.data.settlements), '67d: PM 查看自身档案应返回本人完整结算记录');
+    }
+  }
+
+  // 67e: WeCom 回调缺少 state Cookie 必须拦截 400
+  {
+    const urlNoCookie = await req('/api/wecom/auth/url?mode=qr', {});
+    assert.equal(urlNoCookie.status, 200);
+    const csrfBlocked = await req('/api/wecom/auth/callback', {
+      method: 'POST',
+      body: JSON.stringify({ code: 'MOCK_WECOM_wx_pm_chen', state: urlNoCookie.data.state }),
+    });
+    assert.equal(csrfBlocked.status, 400, '67e: 缺少 ers_wecom_state Cookie 的企微回调应返回 400');
+  }
+
+  // 67f: 派工单快照 target_utilization 保真 & PATCH /dispatches/:id 跨周校验
+  {
+    const anyDisp = db.prepare(`SELECT id, week_code, engineer_id FROM dispatches LIMIT 1`).get() as any;
+    assert.ok(anyDisp);
+    const outWeek = await req(
+      `/api/dispatches/${anyDisp.id}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ dueDate: '2020-01-01', revisionReason: '67f-out-of-week' }),
+      },
+      adminToken
+    );
+    assert.equal(outWeek.status, 400, '67f: PATCH /dispatches/:id 截止日不在派工周内应拦截 400');
+
+    const engRow = db.prepare(`SELECT exp_level FROM engineers WHERE id = ?`).get(anyDisp.engineer_id) as any;
+    const bmOrig = db.prepare(`SELECT target_utilization FROM level_benchmarks WHERE exp_level = ?`).get(engRow.exp_level) as any;
+    db.prepare(`UPDATE dispatches SET target_utilization = 0.5 WHERE id = ?`).run(anyDisp.id);
+    const listRes = await req(`/api/dispatches?weekCode=${anyDisp.week_code}`, {}, adminToken);
+    const matchedD = (listRes.data.dispatches || []).find((x: any) => Number(x.id) === Number(anyDisp.id));
+    assert.ok(matchedD && Number(matchedD.target_utilization) === 0.5, '67f: GET /dispatches 应保留派工单快照利用率 0.5');
+    db.prepare(`UPDATE dispatches SET target_utilization = ? WHERE id = ?`).run(bmOrig?.target_utilization || 0.8, anyDisp.id);
+  }
+
+  // 67g: 非法日期 400、跨月周 2026-W53 锁月细粒度放行/拦截、PM DCN 脱敏
+  {
+    const badDateRes = await req(
+      '/api/timesheets',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          workDate: '2026-12-99',
+          reportCycleType: '每周报工',
+          workCategory: '项目研发',
+          hours: 8,
+          workContent: '67g非法日期校验',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(badDateRes.status, 400, '67g: 非法日期 2026-12-99 应返回 400');
+
+    const snapExist = db
+      .prepare(`SELECT id, is_settled FROM attendance_snapshots WHERE month_code = '2026-12' AND engineer_id = 1 AND is_latest = 1`)
+      .get() as any;
+    if (!snapExist) {
+      db.prepare(
+        `INSERT INTO attendance_snapshots (snapshot_code, month_code, engineer_id, should_attend_hours, actual_attend_hours, leave_hours, available_cost_hours, is_latest, is_settled)
+         VALUES ('ATT-67G-01', '2026-12', 1, 176, 176, 0, 176, 1, 1)`
+      ).run();
+    } else {
+      db.prepare(`UPDATE attendance_snapshots SET is_settled = 1 WHERE id = ?`).run(snapExist.id);
+    }
+    try {
+      const baseQuotaBlocked = await req(
+        '/api/weekly-quotas',
+        {
+          method: 'PUT',
+          body: JSON.stringify({ engineerId: 1, weekCode: '2026-W53', leaveHours: 8 }),
+        },
+        dispToken
+      );
+      assert.equal(baseQuotaBlocked.status, 400, '67g: 2026-12 已锁月时修改 2026-W53 请假额度应被拦截');
+
+      const activeProjForEng1 = db
+        .prepare(
+          `SELECT p.id FROM project_members pm JOIN projects p ON p.id = pm.project_id
+           WHERE pm.engineer_id = 1 AND pm.member_status = '在组' AND p.status = '进行中' LIMIT 1`
+        )
+        .get() as { id: number } | undefined;
+      assert.ok(activeProjForEng1, '67g: engineer_id=1 应有至少 1 个进行中在组项目');
+
+      const satOtOk = await req(
+        '/api/weekly-quotas',
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            engineerId: 1,
+            weekCode: '2026-W53',
+            satOvertimeHours: 4,
+            satOvertimeReason: '67g跨月周六加班',
+            satProjectId: activeProjForEng1.id,
+          }),
+        },
+        dispToken
+      );
+      assert.equal(satOtOk.status, 200, '67g: 2027-01 未锁月时 2026-W53 周六(2027-01-02)加班应放行');
+    } finally {
+      if (!snapExist) {
+        db.prepare(`DELETE FROM attendance_snapshots WHERE snapshot_code = 'ATT-67G-01'`).run();
+      } else {
+        db.prepare(`UPDATE attendance_snapshots SET is_settled = ? WHERE id = ?`).run(snapExist.is_settled, snapExist.id);
+      }
+    }
+
+    const qrRes = await req('/api/quality-records', {}, pmToken);
+    assert.equal(qrRes.status, 200);
+    const pmUserRow67 = db.prepare(`SELECT id FROM users WHERE username = 'pm_chen'`).get() as any;
+    const ownedProjIds = new Set(
+      (db.prepare(`SELECT id FROM projects WHERE pm_user_id = ?`).all(pmUserRow67.id) as { id: number }[]).map((p) => Number(p.id))
+    );
+    const foreignQr = (qrRes.data.records || []).find((r: any) => !ownedProjIds.has(Number(r.project_id)));
+    if (foreignQr) {
+      assert.equal(foreignQr.dcn_material_cost, undefined, '67g: PM 查看非负责项目质量记录时 dcn_material_cost 应脱敏');
+      assert.equal(foreignQr.dcn_labor_cost, undefined, '67g: PM 查看非负责项目质量记录时 dcn_labor_cost 应脱敏');
+    }
+  }
+
+  console.log('✅ Test 67 (全面审计缺陷回归验证 67a-67g) 验证通过');
 }
 
 run().catch((err) => {

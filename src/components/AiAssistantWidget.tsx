@@ -334,6 +334,15 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open]);
+
   return (
     <>
       {/* 右下角悬浮气泡 */}
@@ -351,8 +360,14 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
 
       {/* 滑出式对话抽屉 */}
       {open && (
-        <div className="no-print fixed inset-0 z-50 flex justify-end bg-slate-900/30 backdrop-blur-[1px]">
-          <div className="w-full sm:w-[470px] max-w-full h-full bg-white shadow-2xl border-l border-slate-200 flex flex-col">
+        <div
+          className="no-print fixed inset-0 z-50 flex justify-end bg-slate-900/30 backdrop-blur-[1px]"
+          onClick={() => setOpen(false)}
+        >
+          <div
+            className="w-full sm:w-[470px] max-w-full h-full bg-white shadow-2xl border-l border-slate-200 flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
             {/* 顶栏 */}
             <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">

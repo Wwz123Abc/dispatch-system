@@ -1,6 +1,6 @@
 {
   "version": "v2.6.3",
-  "generatedAt": "2026-12-25 08:05:08",
+  "generatedAt": "2026-12-28 08:24:57",
   "menus": [
     {
       "key": "dashboard",
@@ -2352,13 +2352,13 @@
       "AgentId（自建应用 ID）",
       "系统外网/回调访问地址",
       "域名校验文件内容",
+      "API Base URL（OpenAI 兼容格式）",
+      "模型名称",
+      "请求超时 (ms)",
       "显示姓名 *",
       "所属部门",
       "RBAC 角色 *",
-      "关联工程师档案",
-      "API Base URL（OpenAI 兼容格式）",
-      "模型名称",
-      "请求超时 (ms)"
+      "关联工程师档案"
     ],
     "DispatchPage": [
       "派工周次 *",
@@ -2611,6 +2611,11 @@
       "module": "authAndMaster",
       "status": 404,
       "message": "账号不存在"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
+      "message": "不可停用当前正在登录的本人账号"
     },
     {
       "module": "authAndMaster",
@@ -3395,11 +3400,6 @@
     {
       "module": "projectsAndDispatch",
       "status": 400,
-      "message": "原主责工程师「<...>」档案已停用，不可直接重启，请先联系管理员调整主责人"
-    },
-    {
-      "module": "projectsAndDispatch",
-      "status": 400,
       "message": "请填写项目重新启动原因"
     },
     {
@@ -3421,6 +3421,11 @@
       "module": "projectsAndDispatch",
       "status": 400,
       "message": "阶段「<...>」结束日（<...>）晚于新 D3（<...>），请先调整该阶段排期"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "原主责工程师「<...>」档案已停用，不可直接重启，请先联系管理员调整主责人"
     },
     {
       "module": "projectsAndDispatch",
@@ -4190,12 +4195,12 @@
     {
       "module": "projectsAndDispatch",
       "status": 403,
-      "message": "权限不足：不可修改其他项目经理已批准的周六加班"
+      "message": "权限不足：不可修改其他项目经理的周六加班申请或已批记录"
     },
     {
       "module": "projectsAndDispatch",
       "status": 403,
-      "message": "权限不足：不可修改其他项目经理已批准的周日加班"
+      "message": "权限不足：不可修改其他项目经理的周日加班申请或已批记录"
     },
     {
       "module": "projectsAndDispatch",
@@ -4250,16 +4255,6 @@
     {
       "module": "projectsAndDispatch",
       "status": 400,
-      "message": "该工程师在 <...> 月份的月度结算已确认归档，不可变更该周周末加班申请"
-    },
-    {
-      "module": "projectsAndDispatch",
-      "status": 400,
-      "message": "该工程师在 <...> 月份的考勤快照已结算锁定，不可变更该周周末加班申请"
-    },
-    {
-      "module": "projectsAndDispatch",
-      "status": 400,
       "message": "在岗结束日期不能早于在岗开始日期"
     },
     {
@@ -4276,16 +4271,6 @@
       "module": "projectsAndDispatch",
       "status": 400,
       "message": "该工程师本周未提交对应周末加班申请，不可审批"
-    },
-    {
-      "module": "projectsAndDispatch",
-      "status": 400,
-      "message": "该工程师在 <...> 月份的月度结算已确认归档，不可再审批或变更该周加班状态"
-    },
-    {
-      "module": "projectsAndDispatch",
-      "status": 400,
-      "message": "该工程师在 <...> 月份的考勤快照已结算锁定，不可再审批或变更该周加班状态"
     },
     {
       "module": "projectsAndDispatch",
@@ -4405,17 +4390,7 @@
     {
       "module": "projectsAndDispatch",
       "status": 400,
-      "message": "该工程师在 <...> 月份的月度结算已确认归档，不可修订该周派工单"
-    },
-    {
-      "module": "projectsAndDispatch",
-      "status": 400,
-      "message": "该工程师在 <...> 月份的考勤快照已结算锁定，不可修订该周派工单"
-    },
-    {
-      "module": "projectsAndDispatch",
-      "status": 400,
-      "message": "该派工单名下已有 <...> 条有效/待审报工记录，禁止跨「<...> ↔ <...>」变更派工日期类型"
+      "message": "该派工单名下已有 <...> 条报工记录（含已驳回记录），禁止跨「<...> ↔ <...>」变更派工日期类型"
     },
     {
       "module": "projectsAndDispatch",
@@ -4660,6 +4635,11 @@
     {
       "module": "projectsAndDispatch",
       "status": 400,
+      "message": "安全限制：修改 AI 接口地址时请重新填写明文 API Key，不可将已保存密钥复用至新地址"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
       "message": "模型名称不能为空"
     },
     {
@@ -4841,6 +4821,31 @@
       "module": "timesheetsAndSettlement",
       "status": 400,
       "message": "审批拦截：关联派工单周次（<...>）与报工日期所属周次（<...>）不一致（派工可能已顺延），不可通过/恢复"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "审批拦截：工作日派工单不可通过/恢复在周六或周日，周末请使用周末加班派工单"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "审批拦截：周六加班派工单仅允许「每日报工」填报在对应周六日期，不可通过/恢复"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "审批拦截：周日加班派工单仅允许「每日报工」填报在对应周日日期，不可通过/恢复"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "审批拦截：周末双休加班派工单仅允许「每日报工」填报在对应周六或周日日期，不可通过/恢复"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "审批拦截：未知派工日期类型「<...>」，不可通过/恢复"
     },
     {
       "module": "timesheetsAndSettlement",
@@ -5206,6 +5211,11 @@
       "module": "wecom",
       "status": 400,
       "message": "企业微信登录状态已过期或无效，请重试"
+    },
+    {
+      "module": "wecom",
+      "status": 400,
+      "message": "企业微信登录会话校验失败（CSRF 防护），请重新发起扫码或免登"
     },
     {
       "module": "wecom",

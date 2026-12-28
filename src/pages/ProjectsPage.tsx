@@ -243,6 +243,9 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
     (user.role === 'pm' && Number(p?.pm_user_id || 0) === Number(user.id));
   const canMutateProject = (p: any) =>
     canEditProject(p) && !['暂停', '已终止', '归档'].includes(String(p?.status || ''));
+  const canSeeProjectFinancials = (p: any) =>
+    user.role !== 'engineer' &&
+    (user.role !== 'pm' || Number(p?.pm_user_id || 0) === Number(user.id));
 
   const [createForm, setCreateForm] = useState({
     projectCode: '',
@@ -698,7 +701,15 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
           notes: projEditForm.notes,
         }),
       });
-      await openDetail(detail.project.id);
+      try {
+        await openDetail(detail.project.id);
+      } catch (detailErr: any) {
+        if (detailErr?.status === 403 || String(detailErr?.message || '').includes('无权')) {
+          setDetail(null);
+        } else {
+          throw detailErr;
+        }
+      }
       await refreshListsQuietly();
       setToast({ type: 'ok', text: '项目验收、CBB 物料与状态配置已保存' });
     } catch (err: any) {
@@ -2671,8 +2682,10 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                       />
                       <button
                         type="button"
+                        disabled={submitting}
                         onClick={async () => {
-                          if (!newBizName.trim()) return;
+                          if (submitting || !newBizName.trim()) return;
+                          setSubmitting(true);
                           try {
                             const r = await apiFetch('/api/business-lines', {
                               method: 'POST',
@@ -2680,13 +2693,15 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                             });
                             setNewBizName('');
                             setShowNewBizInline(false);
-                            await load();
                             setCreateForm((prev) => ({ ...prev, customerBusiness: r.name }));
+                            await load({ silent: true }).catch(() => {});
                           } catch (err: any) {
                             setToast({ type: 'err', text: err?.message || '新增业务线失败' });
+                          } finally {
+                            setSubmitting(false);
                           }
                         }}
-                        className="px-2.5 py-1 bg-indigo-600 text-white text-xs rounded-md cursor-pointer"
+                        className="px-2.5 py-1 bg-indigo-600 disabled:opacity-60 text-white text-xs rounded-md cursor-pointer"
                       >
                         添加
                       </button>
@@ -3875,7 +3890,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                             {detail.staffingSummary.unplanned_headcount > 0 &&
                               `（+计划外 ${detail.staffingSummary.unplanned_headcount} 人）`}
                           </span>
-                          {user.role !== 'engineer' &&
+                          {canSeeProjectFinancials(detail.project) &&
                             detail.staffingSummary.budget_labor_cost !== undefined && (
                               <>
                                 <span className="text-slate-600 tabular-nums">
@@ -3917,7 +3932,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                             <th className="px-2.5 py-1.5">需求岗位 / 职级</th>
                             <th className="px-2.5 py-1.5">已配 / 需配</th>
                             <th className="px-2.5 py-1.5 text-right">人均工时</th>
-                            {user.role !== 'engineer' && (
+                            {canSeeProjectFinancials(detail.project) && (
                               <>
                                 <th className="px-2.5 py-1.5 text-right">预算成本</th>
                                 <th className="px-2.5 py-1.5 text-right">预估成本</th>
@@ -3952,7 +3967,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                                 <td className="px-2.5 py-1.5 text-right tabular-nums text-slate-600">
                                   {d.per_person_hours ?? d.demand_hours} h
                                 </td>
-                                {user.role !== 'engineer' && (
+                                {canSeeProjectFinancials(detail.project) && (
                                   <>
                                     <td className="px-2.5 py-1.5 text-right tabular-nums text-slate-600">
                                       {fmtMoney(d.budget_cost || 0)}
@@ -4296,7 +4311,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                         <th className="px-2.5 py-2 whitespace-nowrap">资源类型</th>
                         <th className="px-2.5 py-2 whitespace-nowrap">角色 / 岗位</th>
                         <th className="px-2.5 py-2 whitespace-nowrap">槽位匹配</th>
-                        {user.role !== 'engineer' && <th className="px-2.5 py-2 text-right whitespace-nowrap">预估成本差</th>}
+                        {canSeeProjectFinancials(detail.project) && <th className="px-2.5 py-2 text-right whitespace-nowrap">预估成本差</th>}
                         <th className="px-2.5 py-2 whitespace-nowrap">加入日期 / 状态</th>
                         <th className="px-2.5 py-2">变更留痕</th>
                         {canMutateProject(detail.project) && <th className="px-2.5 py-2 text-right whitespace-nowrap">操作</th>}
@@ -4335,7 +4350,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                                 <div className="text-[11px] text-slate-500 mt-0.5">{m.match_detail}</div>
                               )}
                             </td>
-                            {user.role !== 'engineer' && (
+                            {canSeeProjectFinancials(detail.project) && (
                               <td className="px-2.5 py-2 text-right tabular-nums whitespace-nowrap">
                                 {m.member_status !== '在组' ? (
                                   <span className="text-slate-400">-</span>
@@ -4566,7 +4581,10 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                             <div className="flex items-center gap-2">
                               <button
                                 type="button"
+                                disabled={submitting}
                                 onClick={async () => {
+                                  if (submitting) return;
+                                  setSubmitting(true);
                                   try {
                                     await apiFetch(
                                       `/api/projects/${detail.project.id}/stages/allocations`,
@@ -4580,15 +4598,20 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                                     setToast({ type: 'ok', text: '已解锁未完成阶段并按比例自动重算' });
                                   } catch (err: any) {
                                     setToast({ type: 'err', text: err?.message || '解锁重算失败' });
+                                  } finally {
+                                    setSubmitting(false);
                                   }
                                 }}
-                                className="px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 rounded-lg font-medium cursor-pointer"
+                                className="px-3 py-1.5 bg-white hover:bg-slate-50 disabled:opacity-60 border border-slate-300 text-slate-700 rounded-lg font-medium cursor-pointer"
                               >
                                 解锁并按比例自动重算
                               </button>
                               <button
                                 type="button"
+                                disabled={submitting}
                                 onClick={async () => {
+                                  if (submitting) return;
+                                  setSubmitting(true);
                                   try {
                                     await apiFetch(
                                       `/api/projects/${detail.project.id}/stages/allocations`,
@@ -4602,9 +4625,11 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                                     setToast({ type: 'ok', text: '阶段预计工时与成本已保存，占比已自动重算' });
                                   } catch (err: any) {
                                     setToast({ type: 'err', text: err?.message || '保存失败' });
+                                  } finally {
+                                    setSubmitting(false);
                                   }
                                 }}
-                                className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-medium cursor-pointer"
+                                className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-lg font-medium cursor-pointer"
                               >
                                 保存并重算占比
                               </button>
@@ -5184,7 +5209,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                         <th className="px-3 py-2">需求人数</th>
                         <th className="px-3 py-2">人均工时</th>
                         <th className="px-3 py-2">小计工时</th>
-                        {user.role !== 'engineer' && <th className="px-3 py-2 text-right" title="标准单价 = 等级工价 ÷ 利用率基准">标准单价 & 预算成本</th>}
+                        {canSeeProjectFinancials(detail.project) && <th className="px-3 py-2 text-right" title="标准单价 = 等级工价 ÷ 利用率基准">标准单价 & 预算成本</th>}
                         <th className="px-3 py-2">到位进度</th>
                         {canMutateProject(detail.project) && <th className="px-3 py-2 text-right">操作</th>}
                       </tr>
@@ -5254,7 +5279,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                           <td className="px-3 py-2 tabular-nums">{d.demand_headcount} 人</td>
                           <td className="px-3 py-2 tabular-nums">{d.per_person_hours ?? d.demand_hours} h</td>
                           <td className="px-3 py-2 tabular-nums font-medium">{d.demand_hours} h</td>
-                          {user.role !== 'engineer' && (
+                          {canSeeProjectFinancials(detail.project) && (
                             <td className="px-3 py-2 text-right tabular-nums text-slate-700">
                               ¥{d.standard_rate || d.benchmark_rate || benchmarkMap[d.exp_level] || getDefaultStandardRate('工程师')}/h ·{' '}
                               <strong className="text-indigo-700">{fmtMoney(d.budget_cost || 0)}</strong>

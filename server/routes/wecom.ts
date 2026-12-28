@@ -46,7 +46,21 @@ const VALID_TABS = new Set([
 
 // 一次性防 CSRF state 存储（5 分钟过期，上限 5000 条）
 const MAX_PENDING_STATES = 5000;
-const pendingStates = new Map<string, { redirectTab: string; expiresAt: number }>();
+const WECOM_STATE_COOKIE = 'ers_wecom_state';
+const pendingStates = new Map<string, { redirectTab: string; nonce: string; expiresAt: number }>();
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k) out[k] = decodeURIComponent(v);
+  }
+  return out;
+}
 const authUrlIpWindow = new Map<string, { count: number; resetAt: number }>();
 
 function cleanupExpiredStates(): void {
@@ -111,10 +125,18 @@ wecomRouter.get('/wecom/auth/url', (req, res) => {
   const redirectTab = VALID_TABS.has(rawTab) ? rawTab : 'dashboard';
 
   const state = crypto.randomBytes(24).toString('hex');
+  const nonce = crypto.randomBytes(24).toString('hex');
   pendingStates.set(state, {
     redirectTab,
+    nonce,
     expiresAt: Date.now() + 5 * 60 * 1000,
   });
+
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  res.setHeader(
+    'Set-Cookie',
+    `${WECOM_STATE_COOKIE}=${nonce}; Path=/; HttpOnly; SameSite=Lax; Max-Age=300${isHttps ? '; Secure' : ''}`
+  );
 
   const baseUrl = (cfg.base_url || 'https://dispatch.colibri.com.cn:15081').replace(/\/+$/, '');
   const redirectUri = encodeURIComponent(`${baseUrl}/?wecom_callback=1`);
@@ -146,7 +168,24 @@ wecomRouter.post('/wecom/auth/callback', async (req, res) => {
     res.status(400).json({ error: '企业微信登录状态已过期或无效，请重试' });
     return;
   }
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieNonce = String(cookies[WECOM_STATE_COOKIE] || '');
+  const expectedBuf = Buffer.from(stateRecord.nonce, 'utf8');
+  const actualBuf = Buffer.from(cookieNonce, 'utf8');
+  const nonceValid =
+    cookieNonce.length > 0 &&
+    expectedBuf.length === actualBuf.length &&
+    crypto.timingSafeEqual(expectedBuf, actualBuf);
+  if (!nonceValid) {
+    res.status(400).json({ error: '企业微信登录会话校验失败（CSRF 防护），请重新发起扫码或免登' });
+    return;
+  }
   pendingStates.delete(String(state));
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  res.setHeader(
+    'Set-Cookie',
+    `${WECOM_STATE_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${isHttps ? '; Secure' : ''}`
+  );
 
   const cfg = getWecomConfig();
   if (!isWecomReady(cfg)) {

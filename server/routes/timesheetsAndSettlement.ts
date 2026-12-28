@@ -14,6 +14,7 @@ import {
   getLevelBenchmark,
   syncEngineerWeekOverDispatchStatus,
   computeEngineerStageNodeMetrics,
+  runInTx,
 } from '../helpers.js';
 import {
   WORK_CATEGORIES,
@@ -125,7 +126,10 @@ function buildCrossMonthWeeklyLockMsg(
   workDate?: string | null
 ): string {
   const isWeekly = String(reportCycleType || '每日报工').trim() === '每周报工';
-  const wk = normalizeWeekCode(weekCode || (workDate ? dateToWeekCode(normalizeIsoDate(workDate)) : ''));
+  const normWorkDate = normalizeIsoDate(workDate);
+  const wk = normalizeWeekCode(
+    weekCode || (normWorkDate && isValidIsoDate(normWorkDate) ? dateToWeekCode(normWorkDate) : '')
+  );
   const affectedMonths = isWeekly ? getTimesheetAffectedMonths(workDate || '', reportCycleType, wk) : [];
   if (isWeekly && affectedMonths.length > 1) {
     return `该跨月周（${wk}）涉及已锁定/已归档月份（${lockedMonth}），不可整周${actionLabel}；未锁定月份的工时请改按具体日期使用「每日报工」填报`;
@@ -150,9 +154,16 @@ function syncAutoSettledDispatchHours(dispatchId: number | null | undefined): vo
   const newCum = Number((repAgg?.cum || 0).toFixed(2));
   const curHours = Number(disp.dispatch_hours || 0);
   const cleanWeek = normalizeWeekCode(disp.week_code);
+  const rejCnt = (
+    db
+      .prepare(
+        `SELECT COUNT(*) as c FROM timesheets WHERE dispatch_id = ? AND work_category = '项目有效工时' AND status = '驳回'`
+      )
+      .get(disp.id) as { c: number }
+  ).c;
   if (newCum > 0) {
-    // 严禁向上扩增已收口上限，仅在有效工时减少时向下收缩
-    if (newCum < curHours - 1e-6) {
+    // 严禁向上扩增已收口上限；含待重批驳回单时保留原上限，仅在无驳回单且有效工时减少时向下收缩
+    if (rejCnt === 0 && newCum < curHours - 1e-6) {
       db.prepare(
         `UPDATE dispatches SET dispatch_hours = ?, coord_note = ? WHERE id = ?`
       ).run(newCum, `自动收口工时随报工变更收缩为 ${newCum}h`, disp.id);
@@ -161,13 +172,6 @@ function syncAutoSettledDispatchHours(dispatchId: number | null | undefined): vo
       }
     }
   } else {
-    const rejCnt = (
-      db
-        .prepare(
-          `SELECT COUNT(*) as c FROM timesheets WHERE dispatch_id = ? AND work_category = '项目有效工时' AND status = '驳回'`
-        )
-        .get(disp.id) as { c: number }
-    ).c;
     if (rejCnt > 0) {
       // 含待重批驳回单时保留原收口上限，禁止清零导致后续校验失真
       db.prepare(
@@ -1155,13 +1159,15 @@ timesheetsAndSettlementRouter.patch(
           : `已更正为 ${nextHours}h`
         : existing.approval_trigger_reason;
 
-    db.prepare(`UPDATE timesheets SET hours = ?, work_content = ?, approval_trigger_reason = ? WHERE id = ?`).run(
-      nextHours,
-      workContent ?? existing.work_content,
-      nextReason,
-      id
-    );
-    syncAutoSettledDispatchHours(existing.dispatch_id);
+    runInTx(() => {
+      db.prepare(`UPDATE timesheets SET hours = ?, work_content = ?, approval_trigger_reason = ? WHERE id = ?`).run(
+        nextHours,
+        workContent ?? existing.work_content,
+        nextReason,
+        id
+      );
+      syncAutoSettledDispatchHours(existing.dispatch_id);
+    });
 
     writeAuditLog({
       module: '工时报工',
@@ -1316,6 +1322,41 @@ timesheetsAndSettlementRouter.post(
           res.status(400).json({
             error: `审批拦截：关联派工单周次（${normDispWeek}）与报工日期所属周次（${expectedWeek}）不一致（派工可能已顺延），不可通过/恢复`,
           });
+          return;
+        }
+        const isWeeklyCycle = String(existing.report_cycle_type || '每日报工').trim() === '每周报工';
+        const dispDateType = String(disp.date_type || '工作日');
+        const workDow = new Date(`${cleanWorkDate}T00:00:00Z`).getUTCDay();
+        if (dispDateType === '工作日') {
+          if (workDow === 0 || workDow === 6) {
+            res.status(400).json({
+              error: '审批拦截：工作日派工单不可通过/恢复在周六或周日，周末请使用周末加班派工单',
+            });
+            return;
+          }
+        } else if (dispDateType === '周六加班') {
+          if (isWeeklyCycle || workDow !== 6) {
+            res.status(400).json({
+              error: '审批拦截：周六加班派工单仅允许「每日报工」填报在对应周六日期，不可通过/恢复',
+            });
+            return;
+          }
+        } else if (dispDateType === '周日加班') {
+          if (isWeeklyCycle || workDow !== 0) {
+            res.status(400).json({
+              error: '审批拦截：周日加班派工单仅允许「每日报工」填报在对应周日日期，不可通过/恢复',
+            });
+            return;
+          }
+        } else if (dispDateType === '周末双休加班' || dispDateType === '双休加班') {
+          if (isWeeklyCycle || (workDow !== 0 && workDow !== 6)) {
+            res.status(400).json({
+              error: '审批拦截：周末双休加班派工单仅允许「每日报工」填报在对应周六或周日日期，不可通过/恢复',
+            });
+            return;
+          }
+        } else {
+          res.status(400).json({ error: `审批拦截：未知派工日期类型「${dispDateType}」，不可通过/恢复` });
           return;
         }
         const isAutoSettledCompleted =
@@ -1475,24 +1516,28 @@ timesheetsAndSettlementRouter.post(
           }
         }
       }
-      db.prepare(
-        `UPDATE timesheets
-         SET status = '通过',
-             work_date = ?, week_code = ?,
-             first_approver_name = ?, first_approved_at = ?,
-             second_approver_name = '', second_approved_at = '',
-             approver_name = ?, approved_at = ?, reject_reason = '',
-             approval_trigger_reason = ?
-         WHERE id = ?`
-      ).run(cleanWorkDate, expectedWeek, user.displayName, now, user.displayName, now, nextTriggerReason, id);
-      syncAutoSettledDispatchHours(existing.dispatch_id);
+      runInTx(() => {
+        db.prepare(
+          `UPDATE timesheets
+           SET status = '通过',
+               work_date = ?, week_code = ?,
+               first_approver_name = ?, first_approved_at = ?,
+               second_approver_name = '', second_approved_at = '',
+               approver_name = ?, approved_at = ?, reject_reason = '',
+               approval_trigger_reason = ?
+           WHERE id = ?`
+        ).run(cleanWorkDate, expectedWeek, user.displayName, now, user.displayName, now, nextTriggerReason, id);
+        syncAutoSettledDispatchHours(existing.dispatch_id);
+      });
     } else {
-      db.prepare(
-        `UPDATE timesheets
-         SET status = '驳回', approver_name = ?, approved_at = ?, reject_reason = ?
-         WHERE id = ?`
-      ).run(user.displayName, now, String(rejectReason).trim(), id);
-      syncAutoSettledDispatchHours(existing.dispatch_id);
+      runInTx(() => {
+        db.prepare(
+          `UPDATE timesheets
+           SET status = '驳回', approver_name = ?, approved_at = ?, reject_reason = ?
+           WHERE id = ?`
+        ).run(user.displayName, now, String(rejectReason).trim(), id);
+        syncAutoSettledDispatchHours(existing.dispatch_id);
+      });
     }
 
     writeAuditLog({
@@ -1551,8 +1596,10 @@ timesheetsAndSettlementRouter.delete('/timesheets/:id', requireAuth, (req, res) 
     return;
   }
 
-  db.prepare(`DELETE FROM timesheets WHERE id = ?`).run(id);
-  syncAutoSettledDispatchHours(existing.dispatch_id);
+  runInTx(() => {
+    db.prepare(`DELETE FROM timesheets WHERE id = ?`).run(id);
+    syncAutoSettledDispatchHours(existing.dispatch_id);
+  });
   writeAuditLog({
     module: '工时报工',
     action: '撤回报工',
@@ -1809,16 +1856,23 @@ timesheetsAndSettlementRouter.get('/quality-records', requireAuth, (req, res) =>
           ({ dcn_material_cost: _mc, dcn_labor_cost: _lc, ...rest }) => rest
         )
       : user.role === 'pm'
-      ? db
+      ? (db
           .prepare(
-            `SELECT q.*, p.name as project_name, p.project_code, e.name as engineer_name
+            `SELECT q.*, p.name as project_name, p.project_code, p.pm_user_id, e.name as engineer_name
              FROM quality_records q
              JOIN projects p ON p.id = q.project_id
              JOIN engineers e ON e.id = q.engineer_id
              WHERE p.pm_user_id = ? OR q.engineer_id = ?
              ORDER BY q.id DESC`
           )
-          .all(user.userId, user.engineerId || -1)
+          .all(user.userId, user.engineerId || -1) as Record<string, any>[]).map((r) => {
+          const { pm_user_id: pmUid, ...rest } = r;
+          if (Number(pmUid || 0) !== Number(user.userId)) {
+            const { dcn_material_cost: _mc, dcn_labor_cost: _lc, ...safe } = rest;
+            return safe;
+          }
+          return rest;
+        })
       : db
           .prepare(
             `SELECT q.*, p.name as project_name, p.project_code, e.name as engineer_name
@@ -2450,8 +2504,7 @@ timesheetsAndSettlementRouter.post(
       : Number(Math.max(0, nextActual - nextLeave).toFixed(2));
 
     if (mode === 'new_version') {
-      db.exec('BEGIN');
-      try {
+      runInTx(() => {
         const maxVerRow = db
           .prepare(
             `SELECT COALESCE(MAX(version_no), 0) as max_v FROM attendance_snapshots WHERE engineer_id = ? AND month_code = ?`
@@ -2485,38 +2538,33 @@ timesheetsAndSettlementRouter.post(
           String(correctionReason).trim(),
           req.user!.displayName
         );
-        db.exec('COMMIT');
-      } catch (err) {
-        db.exec('ROLLBACK');
-        throw err;
-      }
+        db.prepare(
+          `UPDATE monthly_settlements
+           SET is_confirmed = 0, updated_at = datetime('now', 'localtime')
+           WHERE engineer_id = ? AND month_code = ? AND is_confirmed = 1`
+        ).run(cur.engineer_id, cur.month_code);
+      });
     } else {
-      db.prepare(
-        `UPDATE attendance_snapshots
-         SET is_settled = 0, actual_attend_hours = ?, leave_hours = ?, available_cost_hours = ?,
-             correction_reason = ?, updated_by = ?
-         WHERE id = ?`
-      ).run(
-        nextActual,
-        nextLeave,
-        nextAvail,
-        String(correctionReason).trim(),
-        req.user!.displayName,
-        id
-      );
-      db.prepare(
-        `UPDATE monthly_settlements
-         SET is_confirmed = 0, snapshot_id = NULL, updated_at = datetime('now', 'localtime')
-         WHERE engineer_id = ? AND month_code = ?`
-      ).run(cur.engineer_id, cur.month_code);
-    }
-
-    if (mode === 'new_version') {
-      db.prepare(
-        `UPDATE monthly_settlements
-         SET is_confirmed = 0, updated_at = datetime('now', 'localtime')
-         WHERE engineer_id = ? AND month_code = ? AND is_confirmed = 1`
-      ).run(cur.engineer_id, cur.month_code);
+      runInTx(() => {
+        db.prepare(
+          `UPDATE attendance_snapshots
+           SET is_settled = 0, actual_attend_hours = ?, leave_hours = ?, available_cost_hours = ?,
+               correction_reason = ?, updated_by = ?
+           WHERE id = ?`
+        ).run(
+          nextActual,
+          nextLeave,
+          nextAvail,
+          String(correctionReason).trim(),
+          req.user!.displayName,
+          id
+        );
+        db.prepare(
+          `UPDATE monthly_settlements
+           SET is_confirmed = 0, snapshot_id = NULL, updated_at = datetime('now', 'localtime')
+           WHERE engineer_id = ? AND month_code = ?`
+        ).run(cur.engineer_id, cur.month_code);
+      });
     }
 
     writeAuditLog({
@@ -2588,7 +2636,11 @@ timesheetsAndSettlementRouter.get(
   res.json({ monthCode, settlements: enriched });
 });
 
-export function calculateMonthlySettlements(monthCode: string, operatorName: string): number {
+export function calculateMonthlySettlements(
+  monthCode: string,
+  operatorName: string,
+  targetEngineerId?: number
+): number {
   // F06: 必须存在当月考勤快照，禁止无快照时使用固定 168h 默认值
   const snapTotal = (
     db
@@ -2601,9 +2653,11 @@ export function calculateMonthlySettlements(monthCode: string, operatorName: str
     throw new Error(`无法核算 ${monthCode} 月度结算：尚未导入该月考勤快照，请先在「月度考勤快照台账」导入考勤数据`);
   }
 
-  const engineers = db
-    .prepare(`SELECT * FROM engineers ORDER BY id ASC`)
-    .all() as Record<string, any>[];
+  const engineers = (
+    targetEngineerId
+      ? db.prepare(`SELECT * FROM engineers WHERE id = ?`).all(Number(targetEngineerId))
+      : db.prepare(`SELECT * FROM engineers ORDER BY id ASC`).all()
+  ) as Record<string, any>[];
   const stageNodeMap = computeEngineerStageNodeMetrics(monthCode);
   const overlappingWeeks = getMonthOverlappingWeeks(monthCode);
   const overlappingWeekRatioMap = new Map<string, number>(
@@ -2617,9 +2671,8 @@ export function calculateMonthlySettlements(monthCode: string, operatorName: str
           .join(',')}))`
       : '0';
 
-  let count = 0;
-  db.exec('BEGIN');
-  try {
+  return runInTx(() => {
+    let count = 0;
     for (const eng of engineers) {
       const snap = db
         .prepare(
@@ -2637,6 +2690,7 @@ export function calculateMonthlySettlements(monthCode: string, operatorName: str
         .prepare(
           `SELECT t.hours, t.work_category, t.project_id, t.report_cycle_type, t.week_code, t.work_date,
                   d.date_type, d.overtime_multiplier, d.unit_rate as disp_unit_rate, d.exp_level as disp_exp_level,
+                  d.target_utilization as disp_target_utilization,
                   p.customer_business
            FROM timesheets t
            LEFT JOIN dispatches d ON d.id = t.dispatch_id
@@ -2658,6 +2712,7 @@ export function calculateMonthlySettlements(monthCode: string, operatorName: str
         overtime_multiplier: number | null;
         disp_unit_rate: number | null;
         disp_exp_level: string | null;
+        disp_target_utilization: number | null;
         customer_business: string | null;
       }>;
 
@@ -2694,7 +2749,9 @@ export function calculateMonthlySettlements(monthCode: string, operatorName: str
             row.disp_unit_rate && Number(row.disp_unit_rate) > 0
               ? calcStandardRate(
                   Number(row.disp_unit_rate),
-                  getLevelBenchmark(row.disp_exp_level || eng.exp_level).targetUtilization
+                  Number(row.disp_target_utilization || 0) > 0
+                    ? Number(row.disp_target_utilization)
+                    : getLevelBenchmark(eng.exp_level).targetUtilization
                 )
               : engBillingRate;
           effRaw += h;
@@ -2908,16 +2965,8 @@ export function calculateMonthlySettlements(monthCode: string, operatorName: str
       }
       count++;
     }
-    db.exec('COMMIT');
-  } catch (err) {
-    try {
-      db.exec('ROLLBACK');
-    } catch {
-      // ignore
-    }
-    throw err;
-  }
-  return count;
+    return count;
+  });
 }
 
 timesheetsAndSettlementRouter.post(
@@ -3037,16 +3086,22 @@ timesheetsAndSettlementRouter.patch(
       });
       return;
     }
-    db.prepare(
-      `UPDATE monthly_settlements
-       SET grade = ?, review_comment = ?, confirmer_name = ?, is_confirmed = 1, updated_at = datetime('now', 'localtime')
-       WHERE id = ?`
-    ).run(
-      grade || existing.grade,
-      reviewComment ?? existing.review_comment,
-      req.user!.displayName,
-      id
-    );
+    runInTx(() => {
+      calculateMonthlySettlements(existing.month_code, req.user!.displayName, existing.engineer_id);
+      const refreshed = db
+        .prepare(`SELECT grade, review_comment FROM monthly_settlements WHERE id = ?`)
+        .get(id) as { grade: string; review_comment: string } | undefined;
+      db.prepare(
+        `UPDATE monthly_settlements
+         SET grade = ?, review_comment = ?, confirmer_name = ?, is_confirmed = 1, updated_at = datetime('now', 'localtime')
+         WHERE id = ?`
+      ).run(
+        grade || refreshed?.grade || existing.grade,
+        reviewComment ?? refreshed?.review_comment ?? existing.review_comment,
+        req.user!.displayName,
+        id
+      );
+    });
     writeAuditLog({
       module: '月度结算',
       action: '确认绩效评级',

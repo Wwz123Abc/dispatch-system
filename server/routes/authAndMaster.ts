@@ -454,6 +454,11 @@ authAndMasterRouter.patch(
     const nextActive =
       isActive !== undefined ? (isActive ? 1 : 0) : existing.is_active;
 
+    if (id === req.user!.userId && nextActive === 0) {
+      res.status(400).json({ error: '不可停用当前正在登录的本人账号' });
+      return;
+    }
+
     // 防止停用或降级系统中最后一个活跃的 admin 账号
     if (existing.role === 'admin' && (nextRole !== 'admin' || nextActive === 0)) {
       const otherAdmin = db
@@ -1751,7 +1756,7 @@ authAndMasterRouter.get('/engineers/:id/dossier', requireAuth, (req, res) => {
   const settlements =
     user.role === 'dispatcher'
       ? []
-      : user.role === 'pm'
+      : user.role === 'pm' && !isPmSelf
       ? db
           .prepare(
             `SELECT s.* FROM monthly_settlements s
@@ -1774,7 +1779,7 @@ authAndMasterRouter.get('/engineers/:id/dossier', requireAuth, (req, res) => {
           .prepare(`SELECT * FROM monthly_settlements WHERE engineer_id = ? ORDER BY month_code DESC`)
           .all(id);
   const rawQualityRecords = (
-    user.role === 'pm'
+    user.role === 'pm' && !isPmSelf
       ? db
           .prepare(
             `SELECT q.*, p.name as project_name
@@ -1799,7 +1804,7 @@ authAndMasterRouter.get('/engineers/:id/dossier', requireAuth, (req, res) => {
       ? rawQualityRecords.map(({ dcn_material_cost: _m, dcn_labor_cost: _l, ...rest }) => rest)
       : rawQualityRecords;
   const maintenanceRecords = (
-    user.role === 'pm'
+    user.role === 'pm' && !isPmSelf
       ? db
           .prepare(
             `SELECT m.*, p.name as project_name
@@ -2052,6 +2057,9 @@ authAndMasterRouter.post(
         );
       } else if (resolvedBindUserId > 0) {
         const cleanEngName = String(name).trim();
+        const prevBindName = String(
+          (db.prepare(`SELECT display_name FROM users WHERE id = ?`).get(resolvedBindUserId) as { display_name?: string } | undefined)?.display_name || ''
+        ).trim();
         db.prepare(`UPDATE users SET engineer_id = ?, display_name = ? WHERE id = ?`).run(
           newEngId,
           cleanEngName,
@@ -2061,13 +2069,10 @@ authAndMasterRouter.post(
           cleanEngName,
           resolvedBindUserId
         );
-        const oldBindUser = db
-          .prepare(`SELECT display_name FROM users WHERE id = ?`)
-          .get(resolvedBindUserId) as { display_name: string } | undefined;
-        if (oldBindUser?.display_name && oldBindUser.display_name !== cleanEngName) {
+        if (prevBindName && prevBindName !== cleanEngName) {
           db.prepare(`UPDATE master_plan_scenarios SET created_by = ? WHERE created_by = ?`).run(
             cleanEngName,
-            oldBindUser.display_name
+            prevBindName
           );
         }
       }
@@ -2281,12 +2286,17 @@ authAndMasterRouter.put(
           db.prepare(
             `UPDATE users SET is_active = 0, token_version = COALESCE(token_version, 1) + 1 WHERE engineer_id = ?`
           ).run(id);
-        } else {
-          const latestUser = db
-            .prepare(`SELECT id FROM users WHERE engineer_id = ? ORDER BY id DESC LIMIT 1`)
+        } else if (Number(existing.is_active ?? 1) === 0) {
+          const alreadyActive = db
+            .prepare(`SELECT id FROM users WHERE engineer_id = ? AND is_active = 1 LIMIT 1`)
             .get(id) as { id: number } | undefined;
-          if (latestUser) {
-            db.prepare(`UPDATE users SET is_active = 1 WHERE id = ?`).run(latestUser.id);
+          if (!alreadyActive) {
+            const latestUser = db
+              .prepare(`SELECT id FROM users WHERE engineer_id = ? ORDER BY id DESC LIMIT 1`)
+              .get(id) as { id: number } | undefined;
+            if (latestUser) {
+              db.prepare(`UPDATE users SET is_active = 1 WHERE id = ?`).run(latestUser.id);
+            }
           }
         }
       }
@@ -2450,16 +2460,26 @@ authAndMasterRouter.get(
         res.status(500).json({ error: '数据库当前繁忙且热备导出失败，请稍后重试' });
         return;
       }
-      const stat = fs.statSync(DB_PATH);
+      const fallbackCopy = path.join(os.tmpdir(), `ers_fallback_${stamp}_${Date.now()}.sqlite`);
+      fs.copyFileSync(DB_PATH, fallbackCopy);
+      const stat = fs.statSync(fallbackCopy);
       writeAuditLog({
         module: '系统运维',
         action: '备份数据库',
         targetCode: `ers_backup_${stamp}.sqlite`,
-        detail: `管理员 ${req.user!.displayName} 通过 WAL 截断回退下载了 SQLite 备份（${stat.size} bytes）`,
+        detail: `管理员 ${req.user!.displayName} 通过 WAL 截断副本下载了 SQLite 备份（${stat.size} bytes）`,
         operatorName: req.user!.displayName,
         operatorRole: req.user!.role,
       });
-      res.download(DB_PATH, `ers_backup_${stamp}.sqlite`);
+      res.download(fallbackCopy, `ers_backup_${stamp}.sqlite`, () => {
+        if (fs.existsSync(fallbackCopy)) {
+          try {
+            fs.unlinkSync(fallbackCopy);
+          } catch {
+            // ignore
+          }
+        }
+      });
     }
   }
 );
@@ -3063,7 +3083,7 @@ authAndMasterRouter.post(
         const existing = rawCode
           ? (db
               .prepare(
-                `SELECT id, engineer_code, status, core_warning_threshold, skill_tags, hire_date, contact, notes
+                `SELECT id, engineer_code, name, status, core_warning_threshold, skill_tags, hire_date, contact, notes
                  FROM engineers WHERE LOWER(engineer_code) = LOWER(?)`
               )
               .get(rawCode) as Record<string, any> | undefined)
@@ -3072,6 +3092,18 @@ authAndMasterRouter.post(
         if (existing && req.user!.role === 'pm') {
           errors.push(`第 ${i + 1} 行：编号「${existing.engineer_code}」已存在，项目经理仅可新增工程师档案，无权覆盖修改已有档案`);
           continue;
+        }
+        let linkedCsvUsers: { id: number; role: string; display_name: string }[] = [];
+        if (existing && name !== String(existing.name || '').trim()) {
+          linkedCsvUsers = db
+            .prepare(`SELECT id, role, display_name FROM users WHERE engineer_id = ?`)
+            .all(existing.id) as { id: number; role: string; display_name: string }[];
+          if (req.user!.role !== 'admin' && linkedCsvUsers.some((u) => u.role !== 'engineer')) {
+            errors.push(
+              `第 ${i + 1} 行：权限不足：工程师「${existing.name}」绑定了管理角色账号，修改姓名请联系系统管理员`
+            );
+            continue;
+          }
         }
 
         // 仅在全部行级校验与权限校验通过后，再创建/绑定标签与标签组，防止失败行污染标签库
@@ -3127,22 +3159,6 @@ authAndMasterRouter.post(
         let finalCode: string;
 
         if (existing) {
-          const linkedCsvUsers =
-            name !== existing.name
-              ? (db
-                  .prepare(`SELECT id, role, display_name FROM users WHERE engineer_id = ?`)
-                  .all(existing.id) as { id: number; role: string; display_name: string }[])
-              : [];
-          if (
-            name !== existing.name &&
-            req.user!.role !== 'admin' &&
-            linkedCsvUsers.some((u) => u.role !== 'engineer')
-          ) {
-            errors.push(
-              `第 ${i + 1} 行：权限不足：工程师「${existing.name}」绑定了管理角色账号，修改姓名请联系系统管理员`
-            );
-            continue;
-          }
           if (resourceType === 'CORE' && homeBusiness) {
             db.prepare(
               `INSERT OR IGNORE INTO business_lines (name, description, is_active, sort_order) VALUES (?, '导入自动补充', 1, 99)`
@@ -3240,8 +3256,8 @@ authAndMasterRouter.post(
         const deptIdsJsonVal = wecomMatch ? JSON.stringify(wecomMatch.deptIds || []) : '[]';
 
         const hasUser = db
-          .prepare(`SELECT id, wecom_userid FROM users WHERE engineer_id = ?`)
-          .get(targetEngId) as { id: number; wecom_userid: string | null } | undefined;
+          .prepare(`SELECT id, role, wecom_userid FROM users WHERE engineer_id = ? AND is_active = 1 ORDER BY id DESC LIMIT 1`)
+          .get(targetEngId) as { id: number; role: string; wecom_userid: string | null } | undefined;
         const engActiveNow = Number(
           (db.prepare(`SELECT is_active FROM engineers WHERE id = ?`).get(targetEngId) as { is_active?: number } | undefined)?.is_active ?? 1
         );
@@ -3269,7 +3285,13 @@ authAndMasterRouter.post(
           );
           accountsCreated++;
           if (boundWecomUid) wecomBoundCount++;
-        } else if (hasUser && boundWecomUid && (!hasUser.wecom_userid || !hasUser.wecom_userid.trim())) {
+        } else if (
+          hasUser &&
+          boundWecomUid &&
+          (!hasUser.wecom_userid || !hasUser.wecom_userid.trim()) &&
+          hasUser.role !== 'admin' &&
+          (req.user!.role === 'admin' || hasUser.role === 'engineer')
+        ) {
           db.prepare(
             `UPDATE users
              SET wecom_userid = ?,

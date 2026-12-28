@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Wrench, AlertOctagon, Plus, CheckCircle2, X, Clock } from 'lucide-react';
 import { apiFetch, fmtMoney, type CurrentUser } from '../api';
 import { ActionDialog, type ActionDialogConfig } from '../components/ActionDialog';
@@ -126,6 +126,12 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
         }),
       });
       setShowMntModal(false);
+      setMntForm((prev) => ({
+        ...prev,
+        description: '',
+        customerFeedback: '',
+        hasComplaint: false,
+      }));
       await load();
       setToast({ type: 'ok', text: '维保工单已创建' });
     } catch (err: any) {
@@ -175,6 +181,12 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
         }),
       });
       setShowQualModal(false);
+      setQualForm((prev) => ({
+        ...prev,
+        dcnMaterialCost: 0,
+        dcnLaborCost: 0,
+        resolution: '',
+      }));
       await load();
       setToast({ type: 'ok', text: '质量 / 投诉记录已登记' });
     } catch (err: any) {
@@ -213,7 +225,10 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
     });
   };
 
+  const mntTsSeqRef = useRef(0);
+
   const openMntTimesheet = async (m: any) => {
+    const seq = ++mntTsSeqRef.current;
     setMntTsTarget(m);
     const todayStr = getLocalDateStr();
     const curWeekCode = dateStrToWeekCode(todayStr);
@@ -224,6 +239,7 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
       user.role === 'dispatcher' && Number(m.engineer_id) !== Number(user.engineerId || -1);
     try {
       const dRes = await apiFetch(`/api/dispatches?projectId=${m.project_id}`);
+      if (seq !== mntTsSeqRef.current) return;
       const myDsp = (dRes.dispatches || []).filter(
         (d: any) =>
           d.engineer_id === m.engineer_id &&
@@ -291,7 +307,8 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
   };
 
   return (
-    <div className="space-y-5">
+    <>
+      <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold text-slate-900">
@@ -538,8 +555,9 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
         </div>
       )}
 
+      </div>
       {showMntModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+        <div className="m-0! fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
             <div className="flex justify-between items-center">
               <h3 className="font-semibold text-slate-900">新建维保工单</h3>
@@ -648,7 +666,7 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
       )}
 
       {showQualModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+        <div className="m-0! fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
             <div className="flex justify-between items-center">
               <h3 className="font-semibold text-slate-900">登记投诉 / LOP / DCN 记录</h3>
@@ -700,18 +718,20 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
                 </select>
                 <input
                   type="number"
+                  min="0"
                   value={qualForm.dcnMaterialCost}
                   onChange={(e) =>
-                    setQualForm({ ...qualForm, dcnMaterialCost: Number(e.target.value) })
+                    setQualForm({ ...qualForm, dcnMaterialCost: Math.max(0, Number(e.target.value)) })
                   }
                   placeholder="DCN物料成本(元)"
                   className="px-3 py-2 border border-slate-300 rounded-lg"
                 />
                 <input
                   type="number"
+                  min="0"
                   value={qualForm.dcnLaborCost}
                   onChange={(e) =>
-                    setQualForm({ ...qualForm, dcnLaborCost: Number(e.target.value) })
+                    setQualForm({ ...qualForm, dcnLaborCost: Math.max(0, Number(e.target.value)) })
                   }
                   placeholder="DCN人工成本(元)"
                   className="px-3 py-2 border border-slate-300 rounded-lg"
@@ -768,7 +788,7 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
 
       {/* 维保工单联动记报工弹窗 */}
       {mntTsTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+        <div className="m-0! fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
             <div className="flex justify-between items-center">
               <h3 className="font-semibold text-slate-900">
@@ -906,6 +926,6 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
       )}
 
       <ActionDialog config={dialogConfig} onClose={() => setDialogConfig(null)} />
-    </div>
+    </>
   );
 };

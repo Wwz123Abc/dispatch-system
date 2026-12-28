@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Plus,
   AlertTriangle,
@@ -98,6 +98,11 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
     sunProjectId: '',
   });
   const [submitting, setSubmitting] = useState(false);
+  const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
+  const projSelSeqRef = useRef(0);
+  const coordSeqRef = useRef(0);
+  const modalQuotaSeqRef = useRef(0);
 
   const [coreEngineers, setCoreEngineers] = useState<any[]>([]);
   const [levelUtilMap, setLevelUtilMap] = useState<Record<string, number>>({});
@@ -140,6 +145,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
   const [batchErr, setBatchErr] = useState('');
 
   const loadAll = async () => {
+    const seq = ++loadSeqRef.current;
     try {
       const [dRes, qRes, bRes, cRes, pRes, eRes, bmRes, orgRes] = await Promise.all([
         apiFetch(`/api/dispatches?weekCode=${weekCode}`),
@@ -155,6 +161,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
           source: 'empty',
         })),
       ]);
+      if (seq !== loadSeqRef.current) return;
       setOrgTree({
         departments: orgRes.departments || [],
         engineerDeptMap: orgRes.engineerDeptMap || {},
@@ -233,18 +240,23 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
   };
 
   const handleProjectSelect = async (pid: string) => {
+    const seq = ++projSelSeqRef.current;
     const proj = projects.find((p) => String(p.id) === pid);
     setBatchHeader((prev) => ({ ...prev, projectId: pid }));
     if (pid) {
       try {
         const pRes = await apiFetch(`/api/projects/${pid}`);
+        if (seq !== projSelSeqRef.current) return;
         const active = (pRes.members || []).filter((m: any) => m.member_status === '在组');
         const stList = pRes.stages || [];
         setProjectMembers(active);
         setProjectStages(stList);
-        const defStage = proj?.current_stage || stList[0]?.stage_name || '';
+        const firstActiveStage = stList.find((s: any) => s.stage_status !== '已完成');
+        const curStageObj = stList.find((s: any) => s.stage_name === proj?.current_stage && s.stage_status !== '已完成');
+        const defStage = curStageObj?.stage_name || firstActiveStage?.stage_name || '';
         setBatchRows([makeBlankRow(active[0], defStage)]);
       } catch (err: any) {
+        if (seq !== projSelSeqRef.current) return;
         setProjectMembers([]);
         setProjectStages([]);
         setBatchRows([]);
@@ -260,7 +272,9 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
   const handleLoadAllMembers = () => {
     if (projectMembers.length === 0) return;
     const proj = projects.find((p) => String(p.id) === batchHeader.projectId);
-    const defStage = proj?.current_stage || projectStages[0]?.stage_name || '';
+    const firstActiveStage = projectStages.find((s: any) => s.stage_status !== '已完成');
+    const curStageObj = projectStages.find((s: any) => s.stage_name === proj?.current_stage && s.stage_status !== '已完成');
+    const defStage = curStageObj?.stage_name || firstActiveStage?.stage_name || '';
     setBatchRows(projectMembers.map((m) => makeBlankRow(m, defStage)));
   };
 
@@ -294,12 +308,11 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
         }),
       });
       setShowCreate(false);
+      setBatchHeader({ weekCode, projectId: '', dispatchType: '周计划', revisionReason: '' });
+      setBatchRows([]);
+      setProjectMembers([]);
+      setProjectStages([]);
       await loadAll();
-      if (batchHeader.projectId) {
-        apiFetch(`/api/projects/${batchHeader.projectId}`)
-          .then((dRes) => setProjectStages(dRes.stages || []))
-          .catch(() => {});
-      }
       setToast({
         type: res.overDispatchedCount > 0 ? 'warn' : 'ok',
         text: `批量派工成功！共生成 ${res.count} 条派工单${
@@ -316,6 +329,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
   };
 
   const openCoordModal = async (d: any) => {
+    const seq = ++coordSeqRef.current;
     setCoordTarget(d);
     const isSelfCoord =
       user.role !== 'admin' && Boolean(user.engineerId) && Number(d.engineer_id) === Number(user.engineerId);
@@ -323,6 +337,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
     setCoordHours(d.dispatch_hours);
     setCoordNote('');
     setCoordNewEngId('');
+    setCoordMembers([]);
     const curDays = getIsoWeekDays(d.week_code);
     if (curDays.length > 0) {
       const nextMon = new Date(`${curDays[0].date}T00:00:00Z`);
@@ -345,12 +360,14 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
     }
     try {
       const mRes = await apiFetch(`/api/projects/${d.project_id}/members`);
+      if (seq !== coordSeqRef.current) return;
       const others = (mRes.members || []).filter(
         (m: any) => m.member_status === '在组' && m.engineer_id !== d.engineer_id
       );
       setCoordMembers(others);
       if (others.length > 0) setCoordNewEngId(String(others[0].engineer_id));
     } catch (err: any) {
+      if (seq !== coordSeqRef.current) return;
       setCoordMembers([]);
       setToast({ type: 'err', text: err?.message || '加载项目可替补成员失败' });
     }
@@ -468,6 +485,9 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
     dayType: 'sat' | 'sun',
     decision: '已批准' | '驳回'
   ) => {
+    const key = `ot-${quotaId}-${dayType}`;
+    if (busyActionKey) return;
+    setBusyActionKey(key);
     try {
       await apiFetch(`/api/weekly-quotas/${quotaId}/approve-overtime`, {
         method: 'POST',
@@ -477,6 +497,8 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
       setToast({ type: 'ok', text: `加班申请已${decision}` });
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '加班审批失败' });
+    } finally {
+      setBusyActionKey(null);
     }
   };
 
@@ -506,6 +528,8 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
   };
 
   const handleReviewClaim = async (id: number, decision: '已通过' | '已拒绝') => {
+    if (busyActionKey) return;
+    setBusyActionKey(`claim-${id}`);
     try {
       await apiFetch(`/api/claims/${id}/review`, {
         method: 'POST',
@@ -518,6 +542,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '认领审批失败' });
     } finally {
+      setBusyActionKey(null);
       await loadAll();
     }
   };
@@ -528,6 +553,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
   const pendingBorrowCount = borrows.filter((b) => b.status === '待批').length;
 
   return (
+    <>
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -566,11 +592,15 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
               </button>
               <button
                 onClick={() => {
-                  setBatchHeader((prev) => ({ ...prev, weekCode }));
-                  const weekDays = getIsoWeekDays(weekCode).slice(0, 5).map((d) => d.date);
-                  if (weekDays.length > 0) {
-                    setBatchRows((prev) => prev.map((r) => ({ ...r, dispatchDates: weekDays })));
-                  }
+                  setBatchHeader({
+                    weekCode,
+                    projectId: '',
+                    dispatchType: '周计划',
+                    revisionReason: '',
+                  });
+                  setBatchRows([]);
+                  setProjectMembers([]);
+                  setProjectStages([]);
                   setBatchModalQuotas(quotas);
                   setBatchErr('');
                   setShowCreate(true);
@@ -1009,6 +1039,11 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                   </td>
                   {canDispatch && (
                     <td className="px-3 py-3 text-right">
+                      {(user.role !== 'pm' ||
+                        Number(q.engineerId) === Number(user.engineerId || -1) ||
+                        (q.activeProjects || []).some((p: any) =>
+                          projects.some((mp: any) => Number(mp.id) === Number(p.id) && Number(mp.pm_user_id) === Number(user.id))
+                        )) && (
                       <button
                         onClick={() => {
                           setQuotaTarget(q);
@@ -1048,6 +1083,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                       >
                         请假 / 加班
                       </button>
+                      )}
                     </td>
                   )}
                 </tr>
@@ -1246,10 +1282,11 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
           </table>
         </div>
       )}
+    </div>
 
       {/* 新增周派工弹窗（多人多行 + 自由日期选择） */}
       {showCreate && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 m-0! z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-6xl max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between px-4 sm:px-6 py-4 border-b border-slate-200">
               <div>
@@ -1260,7 +1297,16 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                   整批原子提交：全行校验通过后一次性生成派工单，包含周六/周日将按当周加班审批状态自动计算 1.5× 倍率
                 </p>
               </div>
-              <button onClick={() => setShowCreate(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
+              <button
+                onClick={() => {
+                  setShowCreate(false);
+                  setBatchHeader({ weekCode, projectId: '', dispatchType: '周计划', revisionReason: '' });
+                  setBatchRows([]);
+                  setProjectMembers([]);
+                  setProjectStages([]);
+                }}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -1295,13 +1341,19 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                           setBatchRows((prev) => prev.map((r) => ({ ...r, dispatchDates: weekDays })));
                         }
                         if (cleanModalWk === weekCode) {
+                          modalQuotaSeqRef.current++;
                           setBatchModalQuotas(quotas);
                         } else {
+                          const qSeq = ++modalQuotaSeqRef.current;
                           apiFetch(`/api/weekly-quotas?weekCode=${encodeURIComponent(cleanModalWk)}`)
                             .then((qRes) => {
+                              if (qSeq !== modalQuotaSeqRef.current) return;
                               if (Array.isArray(qRes.quotas)) setBatchModalQuotas(qRes.quotas);
                             })
-                            .catch(() => {});
+                            .catch((err: any) => {
+                              if (qSeq !== modalQuotaSeqRef.current) return;
+                              setBatchErr(err?.message || `加载 ${cleanModalWk} 周配额失败`);
+                            });
                         }
                       }
                     }}
@@ -1617,8 +1669,8 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                                 className="w-full px-2 py-1.5 border border-slate-300 rounded-md bg-white"
                               >
                                 {projectStages.map((s: any) => (
-                                  <option key={s.id} value={s.stage_name}>
-                                    {s.stage_name}
+                                  <option key={s.id} value={s.stage_name} disabled={s.stage_status === '已完成'}>
+                                    {s.stage_name}{s.stage_status === '已完成' ? ' (已完成)' : ''}
                                   </option>
                                 ))}
                               </select>
@@ -1786,7 +1838,13 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
               <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
                 <button
                   type="button"
-                  onClick={() => setShowCreate(false)}
+                  onClick={() => {
+                    setShowCreate(false);
+                    setBatchHeader({ weekCode, projectId: '', dispatchType: '周计划', revisionReason: '' });
+                    setBatchRows([]);
+                    setProjectMembers([]);
+                    setProjectStages([]);
+                  }}
                   className="px-4 py-2 text-sm text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
                 >
                   取消
@@ -1806,7 +1864,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
 
       {/* 超派工协调确认弹窗 */}
       {coordTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 m-0! z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4">
             <h3 className="text-base font-semibold text-slate-900">
               跨项目派工协调 · {coordTarget.dispatch_code}
@@ -1826,15 +1884,18 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                   <option
                     value="确认放行"
                     disabled={
-                      user.role !== 'admin' &&
-                      Boolean(user.engineerId) &&
-                      Number(coordTarget.engineer_id) === Number(user.engineerId)
+                      coordTarget.dispatch_status !== '超派工待协调' ||
+                      (user.role !== 'admin' &&
+                        Boolean(user.engineerId) &&
+                        Number(coordTarget.engineer_id) === Number(user.engineerId))
                     }
                   >
                     确认放行（
-                    {user.role !== 'admin' &&
-                    Boolean(user.engineerId) &&
-                    Number(coordTarget.engineer_id) === Number(user.engineerId)
+                    {coordTarget.dispatch_status !== '超派工待协调'
+                      ? '仅超派工待协调单可放行'
+                      : user.role !== 'admin' &&
+                        Boolean(user.engineerId) &&
+                        Number(coordTarget.engineer_id) === Number(user.engineerId)
                       ? '本人超派工须由他人/管理员放行'
                       : user.role === 'pm'
                       ? '仅限同 PM 内部冲突，跨 PM 需调度仲裁'
@@ -1842,7 +1903,9 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                     ）
                   </option>
                   <option value="已减派">减派工时</option>
-                  <option value="已改派">改派给同项目组其他人</option>
+                  <option value="已改派" disabled={coordMembers.length === 0}>
+                    改派给同项目组其他人{coordMembers.length === 0 ? '（无可用成员）' : ''}
+                  </option>
                   <option value="已顺延">顺延至后续周次</option>
                   <option value="已撤销">撤销此派工单</option>
                 </select>
@@ -1875,6 +1938,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                   <input
                     type="number"
                     min="1"
+                    max={Math.max(1, Number(coordTarget.dispatch_hours || 1) - 1)}
                     step="1"
                     value={coordHours}
                     onChange={(e) => setCoordHours(Number(e.target.value))}
@@ -1923,7 +1987,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
       )}
       {/* 派工修订弹窗 */}
       {revTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 m-0! z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
             <h3 className="font-semibold text-slate-900">修订派工单 · {revTarget.dispatch_code}</h3>
             <form onSubmit={handleSubmitRevision} className="space-y-3">
@@ -1982,7 +2046,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
 
       {/* 周容量请假与加班申请弹窗 */}
       {quotaTarget && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 m-0! z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
             <h3 className="font-semibold text-slate-900">
               维护周在岗请假与加班申请 · {quotaTarget.engineerName} ({weekCode})
@@ -2014,6 +2078,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                       <input
                         type="number"
                         min="0"
+                        max="56"
                         step="0.5"
                         value={quotaForm.leaveHours}
                         onChange={(e) => setQuotaForm({ ...quotaForm, leaveHours: Number(e.target.value) })}
@@ -2173,7 +2238,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
 
       {/* 发起 Core 跨业务借用申请弹窗 */}
       {showBorrowModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 m-0! z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
             <h3 className="font-semibold text-slate-900">发起 Core 跨业务借用审批单</h3>
             <form onSubmit={handleCreateBorrow} className="space-y-3 text-xs">
@@ -2300,6 +2365,6 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
         </div>
       )}
       <ActionDialog config={dialogConfig} onClose={() => setDialogConfig(null)} />
-    </div>
+    </>
   );
 };
