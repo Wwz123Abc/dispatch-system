@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Search, UserCheck, AlertTriangle, X, FileText, Download, Upload, Building2, Trash2, Tag, Pencil, Check } from 'lucide-react';
 import { apiFetch, downloadCsv, fmtMoney, fmtPct, readCsvFileWithEncoding, type CurrentUser } from '../api';
+import { ActionDialog, type ActionDialogConfig } from '../components/ActionDialog';
 import { EngineerDeptTreeSidebar, resolveEngineerDeptInfo } from '../components/EngineerDeptTreeSidebar';
 import type { WecomDeptItem } from '../components/WecomDeptTreePicker';
 import {
@@ -88,6 +89,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
   const [deleteErr, setDeleteErr] = useState('');
   const [deleteBlockers, setDeleteBlockers] = useState<{ label: string; count: number }[]>([]);
   const [deleteCanDeactivate, setDeleteCanDeactivate] = useState(false);
+  const [dialogConfig, setDialogConfig] = useState<ActionDialogConfig | null>(null);
 
   const [tagGroups, setTagGroups] = useState<EngineerTagGroupItem[]>([]);
   const [engineerTags, setEngineerTags] = useState<EngineerTagItem[]>([]);
@@ -192,7 +194,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
   }, []);
 
   useEffect(() => {
-    if (!showModal && !showImportModal && !showTagModal && !deleteTarget && !(user.role !== 'engineer' && dossier)) {
+    if (dialogConfig || (!showModal && !showImportModal && !showTagModal && !deleteTarget && !(user.role !== 'engineer' && dossier))) {
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
@@ -205,7 +207,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showModal, showImportModal, showTagModal, deleteTarget, dossier, user.role, deleteBusy, tagLibBusy, importing, submitting]);
+  }, [dialogConfig, showModal, showImportModal, showTagModal, deleteTarget, dossier, user.role, deleteBusy, tagLibBusy, importing, submitting]);
 
   const reloadTags = async () => {
     try {
@@ -300,19 +302,27 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
     }
   };
 
-  const handleDeleteGroup = async (g: EngineerTagGroupItem) => {
+  const handleDeleteGroup = (g: EngineerTagGroupItem) => {
     if (tagLibBusy) return;
-    if (!window.confirm(`确认删除标签组「${g.name}」吗？组内标签也将一并移除。`)) return;
-    setTagLibBusy(true);
-    setTagLibErr('');
-    try {
-      await apiFetch(`/api/engineer-tag-groups/${g.id}`, { method: 'DELETE' });
-      await reloadTags();
-    } catch (err: any) {
-      setTagLibErr(err?.message || '删除标签组失败');
-    } finally {
-      setTagLibBusy(false);
-    }
+    setDialogConfig({
+      title: `删除标签组「${g.name}」`,
+      description: `确认删除标签组「${g.name}」吗？组内标签也将一并移除。`,
+      confirmText: '确认删除',
+      tone: 'rose',
+      onConfirm: async () => {
+        setTagLibBusy(true);
+        setTagLibErr('');
+        try {
+          await apiFetch(`/api/engineer-tag-groups/${g.id}`, { method: 'DELETE' });
+          await reloadTags();
+        } catch (err: any) {
+          setTagLibErr(err?.message || '删除标签组失败');
+          throw err;
+        } finally {
+          setTagLibBusy(false);
+        }
+      },
+    });
   };
 
   const handleAddTagUnderGroup = async (groupId: number) => {
@@ -370,19 +380,27 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
     }
   };
 
-  const handleDeleteTagInLib = async (t: EngineerTagItem) => {
+  const handleDeleteTagInLib = (t: EngineerTagItem) => {
     if (tagLibBusy) return;
-    if (!window.confirm(`确认删除标签「${t.name}」吗？`)) return;
-    setTagLibBusy(true);
-    setTagLibErr('');
-    try {
-      await apiFetch(`/api/engineer-tags/${t.id}`, { method: 'DELETE' });
-      await reloadTags();
-    } catch (err: any) {
-      setTagLibErr(err?.message || '删除标签失败');
-    } finally {
-      setTagLibBusy(false);
-    }
+    setDialogConfig({
+      title: `删除标签「${t.name}」`,
+      description: `确认删除标签「${t.name}」吗？`,
+      confirmText: '确认删除',
+      tone: 'rose',
+      onConfirm: async () => {
+        setTagLibBusy(true);
+        setTagLibErr('');
+        try {
+          await apiFetch(`/api/engineer-tags/${t.id}`, { method: 'DELETE' });
+          await reloadTags();
+        } catch (err: any) {
+          setTagLibErr(err?.message || '删除标签失败');
+          throw err;
+        } finally {
+          setTagLibBusy(false);
+        }
+      },
+    });
   };
 
   const openCreate = () => {
@@ -1254,23 +1272,31 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                         <button
                           type="button"
                           disabled={togglingId === e.id}
-                          onClick={async () => {
+                          onClick={() => {
                             if (togglingId === e.id) return;
-                            if (!window.confirm(`确认停用工程师「${e.name}（${e.engineer_code}）」吗？停用后将冻结登录账号，历史项目/工时/结算完整保留。`)) return;
-                            setTogglingId(e.id);
-                            setPageErr('');
-                            try {
-                              await apiFetch(`/api/engineers/${e.id}`, {
-                                method: 'PUT',
-                                body: JSON.stringify({ isActive: false }),
-                              });
-                              setPageNotice(`已停用工程师「${e.name}（${e.engineer_code}）」及其关联账号。`);
-                              await load();
-                            } catch (err: any) {
-                              setPageErr(err?.message || '停用失败');
-                            } finally {
-                              setTogglingId(null);
-                            }
+                            setDialogConfig({
+                              title: `停用工程师「${e.name}」`,
+                              description: `确认停用工程师「${e.name}（${e.engineer_code}）」吗？停用后将冻结登录账号，历史项目/工时/结算完整保留。`,
+                              confirmText: '确认停用',
+                              tone: 'rose',
+                              onConfirm: async () => {
+                                setTogglingId(e.id);
+                                setPageErr('');
+                                try {
+                                  await apiFetch(`/api/engineers/${e.id}`, {
+                                    method: 'PUT',
+                                    body: JSON.stringify({ isActive: false }),
+                                  });
+                                  setPageNotice(`已停用工程师「${e.name}（${e.engineer_code}）」及其关联账号。`);
+                                  await load();
+                                } catch (err: any) {
+                                  setPageErr(err?.message || '停用失败');
+                                  throw err;
+                                } finally {
+                                  setTogglingId(null);
+                                }
+                              },
+                            });
                           }}
                           className="px-2.5 py-1.5 text-xs font-medium text-amber-700 bg-amber-50 hover:bg-amber-100 rounded-lg cursor-pointer disabled:opacity-50"
                         >
@@ -2556,6 +2582,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
           </div>
         </div>
       )}
+      <ActionDialog config={dialogConfig} onClose={() => setDialogConfig(null)} />
     </>
   );
 };

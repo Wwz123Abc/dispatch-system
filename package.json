@@ -14,6 +14,8 @@
     "init:prod": "tsx server/initProd.ts",
     "seed": "tsx server/seed.ts",
     "test:e2e": "tsx server/verify.ts",
+    "test:smoke": "tsx server/smokeBrowser.ts",
+    "audit:diff": "tsx scripts/predeploy_audit.ts",
     "docs:sync": "tsx scripts/extract_system_knowledge.ts && python scripts/export_docs_to_docx.py",
     "docs:check": "python scripts/export_docs_to_docx.py --check"
   },

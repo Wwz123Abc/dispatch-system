@@ -3,7 +3,7 @@ import { Router } from 'express';
 import { db, writeAuditLog } from '../db.js';
 import { hashPassword, requireAuth, requireRoles, signToken } from '../auth.js';
 import { isWeakDefaultPasswordHash } from './authAndMaster.js';
-import { getLevelBenchmark, nextCode } from '../helpers.js';
+import { getLevelBenchmark, nextCode, parseSafeInt } from '../helpers.js';
 import {
   buildDeptPath,
   clearWecomDirCache,
@@ -456,9 +456,7 @@ wecomRouter.post('/wecom/test-connection', requireAuth, requireRoles('admin'), a
 
 // 6. 消息投递日志查询
 wecomRouter.get('/wecom/notify-logs', requireAuth, requireRoles('admin'), (req, res) => {
-  const rawLimit =
-    req.query.limit !== undefined && String(req.query.limit).trim() !== '' ? Number(req.query.limit) : 50;
-  const limit = Math.min(200, Math.max(10, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 50));
+  const limit = parseSafeInt(req.query.limit, 50, 10, 200);
   const logs = db
     .prepare(`SELECT * FROM wecom_notify_logs ORDER BY id DESC LIMIT ?`)
     .all(limit);
@@ -885,7 +883,7 @@ wecomRouter.post(
             .prepare(`SELECT engineer_id FROM users WHERE id = ?`)
             .get(uid) as { engineer_id: number | null } | undefined;
           const upd = db
-            .prepare(`UPDATE users SET is_active = 0, token_version = token_version + 1 WHERE id = ? AND is_active = 1`)
+            .prepare(`UPDATE users SET is_active = 0, token_version = COALESCE(token_version, 1) + 1 WHERE id = ? AND is_active = 1`)
             .run(uid);
           if (upd.changes > 0) {
             deactivatedCount += 1;

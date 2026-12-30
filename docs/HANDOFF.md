@@ -1,6 +1,6 @@
 # 工程师资源调度与工时绩效结算系统（`v2.6.3`）— 开发交接文档（`docs/HANDOFF.md`）
 
-> **交接基准**：Git `main` 分支（已推进至 2026-12-30 `Suite 68`，远程 `origin/main` 同步部署）。  
+> **交接基准**：Git `main` 分支（已推进至 2026-12-30 `Suite 69`，含共享高风险生命周期内核、发布前 Diff 审查门禁与前端浏览器冒烟套件）。  
 > **文档日期**：2026-12-30 · **正式访问入口**：`https://dispatch.colibri.com.cn:15081` · **正式服务器**：`172.16.9.62:/opt/dispatch-system`（容器 `ers-dispatch-system`）
 
 ---
@@ -28,14 +28,17 @@
 | `server/seed.ts` | `seedDatabase(forceReset)` 演示数据初始化（仅 `ERS_AUTO_SEED=true` 或手动执行时运行），末尾调用 `backfillZeroStageCosts(db)` |
 | `server/initProd.ts` | 生产库纯净初始化（`npm run init:prod`），清演示数据仅保留基础配置与 1 个管理员 |
 | `server/auth.ts` | HS256 JWT 签发与校验（`TOKEN_TTL_SECONDS = 43200` 即 **12 小时**）、`hashPassword`（scrypt）、`requireAuth`（实时回查 `is_active` 与 `token_version`）、`requireRoles` |
-| `server/helpers.ts` | ISO 周次/工作日工具（`dateToWeekCode`、`getIsoWeekDays`）、`getEngineerWeeklyQuotaSummary`（周额度与推荐额度测算）、`syncEngineerWeekOverDispatchStatus` |
+| `server/helpers.ts` | ISO 周次/工作日工具（`dateToWeekCode`、`getIsoWeekDays`）、安全参数/月份/CSV/JSON 共享解析（`parseSafeInt`、`parseOptionalPositiveInt`、`isValidMonthCode`、`parseCsvRow`、`splitCsvRecords`、`getTimesheetAffectedMonths`）、`getEngineerWeeklyQuotaSummary`、`syncEngineerWeekOverDispatchStatus` |
+| `server/dispatchLifecycle.ts` | 派工自动收口/撤销、待审自动驳回、项目终止资源清理与提交后超派工同步单一真源（`settleOrRevokeDispatchesInTx`、`terminateProjectResourcesInTx`、`syncAffectedEngineerWeeks`、`syncAutoSettledDispatchHours`） |
 | `server/backup.ts` | `VACUUM INTO` 一致性热备、每日 `02:30` 自动备份与 30 天过期清理（`pruneExpiredBackups`） |
 | `server/errorLogger.ts` | 全链路 4xx/5xx 与部分拦截事件自动捕获、敏感字段（密码/密钥/Token）脱敏写入 `error_event_logs` |
 | `server/wecom.ts` | 企业微信 OAuth 回调（支持 `ERS_WECOM_MOCK_CODE_PREFIX`）、组织架构树缓存、消息卡片推送、`runWecomRemindersTick`（周五 16:00 催报 + 月底 10:00 催审） |
 | `server/masterPlan.ts` / `masterPlanDemand.ts` / `masterPlanBalance.ts` | 人力资源主计划引擎：需求切片（`buildMasterPlanDemand`）、24 周/12 月供需测算（`buildMasterResourcePlan`）、AI 自动平衡建议与约束保护（`adviseMasterPlanBalance`） |
 | `server/aiAssistant.ts` / `aiTools.ts` | 内置 Agentic AI 智能助手（支持 OpenAI 兼容大模型 + 本地知识降级、SSRF 防护、会话隔离、只读查库工具 `inspect_project` / `inspect_engineer` / `inspect_pending_approvals` 等） |
 | `server/zipBuilder.ts` | 零依赖流式 `.zip` 构建器（用于在线打包导出全套手册 Word） |
-| `server/verify.ts` | **68 项**全流程自动化 E2E 回归测试套件（`npm run test:e2e`，强制禁止直连默认生产库） |
+| `server/verify.ts` | **69 项**全流程自动化 E2E 回归测试套件（`npm run test:e2e`，强制禁止直连默认生产库） |
+| `server/smokeBrowser.ts` | 零依赖无头浏览器 CDP 前端全主流程冒烟测试套件（`npm run test:smoke`，强制使用隔离临时库） |
+| `scripts/predeploy_audit.ts` | 发布前 Diff 自动化硬不变量审查门禁（`npm run audit:diff`，检测正式库污染、高风险函数重复、`operatorRole` 透传、安全参数解析与 XSS） |
 | `server/routes/authAndMaster.ts` | 登录（10 次失败锁 5 分钟 `429`）、改密、用户 RBAC、工程师档案/导入/画像、基准工价、模板库、业务线、阶段模板、审计/异常日志、热备 |
 | `server/routes/projectsAndDispatch.ts` | 项目/售前/转正/中止/重启/归档、成员批量与 CSV 导入、开放池与认领、Core 借用审批与归还、周额度与周末加班、周派工与 5 态协调、主计划模拟/草稿/正式回写、AI 配置 |
 | `server/routes/timesheetsAndSettlement.ts` | 每日/每周报工、批量代报、一审/驳回/改工时/退回重报、考勤 CSV 导入/锁月/管理员解锁更正版、月结重算/确认/撤销、维保与质量、四段差异与异常报表 |
@@ -72,8 +75,8 @@
 8. **AI 大模型配置**：OpenAI 兼容格式已验证服务器可直连 Google Gemini（`https://generativelanguage.googleapis.com/v1beta/openai` + 模型 `gemini-3.5-flash-lite`；注意谷歌已对新用户下线 `gemini-2.5-flash`）。
 9. **双份更新日志规范**：`docs/CHANGELOG.md`（详细版）与 `docs/更新日志-YYYY-MM-DD.md`（精炼汇报版，不含“用途说明”提示语）均按日（`## YYYY-MM-DD`）汇总，每次发版同步更新。
 
-### 2.2 建议长期放进 `.agents/rules/` 的规则
-目前已存在 1 条工作区规则：[manuals-sync-on-feature-change.md](file:///C:/Users/w/Desktop/Dispatch%20System/.agents/rules/manuals-sync-on-feature-change.md)（功能改动必须同步更新手册、`docs:sync`/`docs:check`、E2E 并随包发布）。建议后续补充沉淀以下 4 条长期规则：
+### 2.2 已沉淀与建议长期放进 `.agents/rules/` 的规则
+目前已存在 2 条工作区规则：[manuals-sync-on-feature-change.md](file:///C:/Users/w/Desktop/Dispatch%20System/.agents/rules/manuals-sync-on-feature-change.md)（功能改动必须同步更新手册、`docs:sync`/`docs:check`、E2E 并随包发布）与 [predeploy-adversarial-review.md](file:///C:/Users/w/Desktop/Dispatch%20System/.agents/rules/predeploy-adversarial-review.md)（发布前 Diff 对抗性审查与 `audit:diff` / `test:smoke` 门禁）。建议后续补充沉淀以下 4 条长期规则：
 1. **生产发布节奏与安全门禁**：非重大、不影响系统运行的改动先汇总在本地验证，不零散上线；正式发版必须使用 `scripts/deploy_prod.ps1`（禁止人工直接 `scp` 覆盖服务器 `data/`），且必须保证 `docs:check`、`typecheck`、`build` 与 `test:e2e` 100% 通过。
 2. **RBAC 零财务脱敏与全链路防自审铁律**：凡新增/修改审批、核实、定级、闭环接口，必须统一校验 `req.user!.role !== 'admin' && req.user!.engineerId === targetEngineerId` 返回 `403`；工程师接口严禁泄漏他人单价、项目报价与 DCN 成本。
 3. **Tailwind CSS v4 与 PowerShell 5.1 编码铁律**：前端样式禁止使用 v3 `!mt-0`（须用 `mt-0!` / `m-0!`），且 `fixed inset-0` 弹窗/抽屉严禁放在 `space-y-*` 容器内；Windows 终端命令禁止使用 `&&`（须用 `; if ($LASTEXITCODE -eq 0) { ... }`）。
@@ -83,7 +86,7 @@
 
 ## 三、 已完成进度
 
-最近已完成并验证的核心里程碑（`Suites 55–68`）：
+最近已完成并验证的核心里程碑（`Suites 55–69`）：
 
 | 模块 / 里程碑 | 对应文件 | 验证状态 |
 | :--- | :--- | :--- |
@@ -95,6 +98,7 @@
 | **登录页文案与双栏视觉排版优化**（`868305b`） | `src/pages/LoginPage.tsx`、`src/pages/LoginPage.css`、`docs/*` | **已通过**（移除 `· 实景驾驶舱`、优化眉标/主副标题层级与双栏间距、三端 `1440×900` / `1280×800` / `390×844` 浏览器实机核验通过、`66 / 66` E2E 通过并已上线） |
 | **全栈深度审查 38 项缺陷闭环修复**（`Suite 67`） | `server/*.ts`、`server/routes/*.ts`、`src/**`、`scripts/nginx-dispatch-prod.conf.template`、`docs/*` | **已通过**（修复 22 P1 + 16 P2 问题；`typecheck`、`build`、`docs:sync`/`docs:check` 与 `npm run test:e2e` **67 / 67** 通过） |
 | **二轮全栈深度审查 46 项缺陷闭环修复**（`Suite 68`） | `server/*.ts`、`server/routes/*.ts`、`scripts/*`、`src/**`、`docs/*` | **已通过**（修复 5 P0 + 24 P1 + 17 P2 问题及二轮复审补充修复；`typecheck`、`build`、`docs:sync`/`docs:check` 与 `npm run test:e2e` **68 / 68** 通过） |
+| **高风险规则单一真源收敛、Diff 审查门禁与前端无头冒烟体系**（`Suite 69`） | `server/dispatchLifecycle.ts`、`server/helpers.ts`、`scripts/predeploy_audit.ts`、`server/smokeBrowser.ts`、`scripts/deploy_prod.ps1`、`.agents/rules/predeploy-adversarial-review.md`、`src/pages/EngineersPage.tsx`、`docs/*` | **已通过**（`docs:sync`/`docs:check`、`typecheck`、`audit:diff`、`build`、`test:smoke` 与 `npm run test:e2e` **69 / 69** 通过） |
 
 **已实测与未在真实外部环境直接实测的边界**：
 1. **公网已实测通过项**：公网 HTTPS（`TLS 1.3`，证书 `CN=dispatch.colibri.com.cn` 有效期至 `2027-07-03`）、企微域名校验文件、企微 QR/OAuth 跳转链接、容器内直连企微 `gettoken` / `agent/get` / `department/simplelist`（实时 949 部门）、线上真实企微 OAuth 登录与 `36/36` 条消息卡片推送成功记录、Gemini `gemini-3.5-flash-lite` 连通（`885ms`）、线上 14 次 JWT `401` 过期拦截记录。
@@ -148,10 +152,10 @@ $env:ERS_DB_PATH="$env:TEMP\ers_demo.sqlite"; $env:ERS_AUTO_SEED="true"; $env:ER
 # 3. 同步 14 份 Word 手册、ZIP、清单与 AI 知识库，并校验一致性
 npm run docs:sync; if ($LASTEXITCODE -eq 0) { npm run docs:check }
 
-# 4. 类型检查、生产构建与全量 68 项 E2E 回归测试
-npm run typecheck; if ($LASTEXITCODE -eq 0) { npm run build }; if ($LASTEXITCODE -eq 0) { npm run test:e2e }
+# 4. 类型检查、Diff 审查、生产构建、69 项 E2E 与前端浏览器冒烟测试
+npm run typecheck; if ($LASTEXITCODE -eq 0) { npm run audit:diff }; if ($LASTEXITCODE -eq 0) { npm run build }; if ($LASTEXITCODE -eq 0) { npm run test:e2e }; if ($LASTEXITCODE -eq 0) { npm run test:smoke }
 
-# 5. 一键正式环境部署（含文档同步、68项E2E、远程SQLite热备、Docker重建与HTTPS校验）
+# 5. 一键正式环境部署（含文档同步、Diff审查、69项E2E、前端冒烟、远程SQLite热备、Docker重建与HTTPS校验）
 powershell -ExecutionPolicy Bypass -File .\scripts\deploy_prod.ps1
 
 # 6. 正式环境公网健康检查

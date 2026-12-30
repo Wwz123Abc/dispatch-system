@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { db } from '../db.js';
 import { requireAuth, requireRoles } from '../auth.js';
+import { parseSafeInt } from '../helpers.js';
 import {
   getAiLlmConfig,
   getQuickPromptsForUser,
@@ -307,12 +308,8 @@ aiAssistantRouter.post('/ai-llm/test', requireAuth, requireRoles('admin'), async
 
 // 5. 管理员：全员 AI 提问记录与热点洞察
 aiAssistantRouter.get('/ai-assistant/admin/logs', requireAuth, requireRoles('admin'), (req, res) => {
-  const rawLimit =
-    req.query.limit !== undefined && String(req.query.limit).trim() !== '' ? Number(req.query.limit) : 30;
-  const rawOffset =
-    req.query.offset !== undefined && String(req.query.offset).trim() !== '' ? Number(req.query.offset) : 0;
-  const limit = Math.min(100, Math.max(1, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 30));
-  const offset = Math.max(0, Number.isFinite(rawOffset) ? Math.trunc(rawOffset) : 0);
+  const limit = parseSafeInt(req.query.limit, 30, 1, 100);
+  const offset = parseSafeInt(req.query.offset, 0, 0);
   const roleFilter = String(req.query.role || '').trim();
   const sourceFilter = String(req.query.sourceMode || '').trim();
   const keyword = String(req.query.keyword || '').trim();

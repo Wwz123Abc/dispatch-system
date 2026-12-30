@@ -673,6 +673,125 @@ export function getLockedMonthForEngineerMonths(
   return null;
 }
 
+export function isValidMonthCode(monthCode: unknown): boolean {
+  return /^\d{4}-(0[1-9]|1[0-2])$/.test(String(monthCode ?? '').trim());
+}
+
+export function parseSafeInt(
+  raw: unknown,
+  fallback: number,
+  min = Number.MIN_SAFE_INTEGER,
+  max = Number.MAX_SAFE_INTEGER
+): number {
+  if (raw === undefined || raw === null) return fallback;
+  const s = String(raw).trim();
+  if (!s) return fallback;
+  const n = Number(s);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(n)));
+}
+
+export function parseOptionalPositiveInt(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const s = String(raw).trim();
+  if (!s) return undefined;
+  const n = Number(s);
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n <= 0) return undefined;
+  return n;
+}
+
+export function safeParseStringArray(val: unknown): string[] {
+  if (Array.isArray(val)) {
+    return val.map((v) => String(v ?? '')).filter((v) => v !== '');
+  }
+  if (typeof val !== 'string' || !val.trim()) return [];
+  try {
+    const parsed = JSON.parse(val);
+    return Array.isArray(parsed) ? parsed.map((v) => String(v ?? '')) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function parseCsvRow(line: string): string[] {
+  const result: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      result.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  result.push(cur.trim());
+  return result;
+}
+
+export function splitCsvRecords(raw: string): string[] {
+  const text = String(raw || '').replace(/^\uFEFF/, '');
+  const records: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"') {
+      cur += ch;
+      if (inQuotes && text[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if ((ch === '\n' || ch === '\r') && !inQuotes) {
+      if (ch === '\r' && text[i + 1] === '\n') i++;
+      if (cur.trim()) records.push(cur);
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) records.push(cur);
+  return records;
+}
+
+export function getTimesheetAffectedMonths(
+  workDate: string,
+  reportCycleType?: string | null,
+  weekCode?: string | null
+): string[] {
+  const cleanDate = normalizeIsoDate(workDate);
+  const months = new Set<string>();
+  const primaryMonth = cleanDate.slice(0, 7);
+  if (/^\d{4}-\d{2}$/.test(primaryMonth)) {
+    months.add(primaryMonth);
+  }
+  if (String(reportCycleType || '每日报工').trim() === '每周报工') {
+    const candidateWeeks = new Set<string>();
+    const dateWeek = isValidIsoDate(cleanDate) ? dateToWeekCode(cleanDate) : '';
+    if (isValidWeekCode(dateWeek)) candidateWeeks.add(dateWeek);
+    const paramWeek = weekCode ? normalizeWeekCode(weekCode) : '';
+    if (isValidWeekCode(paramWeek)) candidateWeeks.add(paramWeek);
+    for (const normWeek of candidateWeeks) {
+      const days = getIsoWeekDays(normWeek);
+      for (let i = 0; i < 5 && i < days.length; i++) {
+        const m = days[i].slice(0, 7);
+        if (/^\d{4}-\d{2}$/.test(m)) months.add(m);
+      }
+    }
+  }
+  return Array.from(months);
+}
+
 export function runInTx<T>(fn: () => T): T {
   const ownTx = !db.isTransaction;
   if (ownTx) db.exec('BEGIN IMMEDIATE');

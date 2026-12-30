@@ -1,6 +1,6 @@
 {
   "version": "v2.6.3",
-  "generatedAt": "2026-12-30 02:42:35",
+  "generatedAt": "2026-12-30 08:21:13",
   "menus": [
     {
       "key": "dashboard",
@@ -3411,11 +3411,6 @@
       "module": "projectsAndDispatch",
       "status": 400,
       "message": "项目当前状态为「<...>」，仅「进行中」或「暂停」项目可执行中止"
-    },
-    {
-      "module": "projectsAndDispatch",
-      "status": 400,
-      "message": "该项目存在涉及已锁月份的待审批报工单，请先审批或驳回后再终止项目"
     },
     {
       "module": "projectsAndDispatch",

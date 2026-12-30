@@ -9,16 +9,16 @@ import {
 import {
   countWeekdaysBetween,
   dateToWeekCode,
-  extractDispatchMonths,
-  getLockedMonthForEngineerMonths,
   isValidIsoDate,
-  isValidWeekCode,
   nextCode,
-  normalizeWeekCode,
-  syncEngineerWeekOverDispatchStatus,
   weekCodeToDateRange,
 } from './helpers.js';
-import { getIsoWeekDays, getLocalDateStr, getLocalDateTimeStr, KEY_ROLE_TYPES, ROLE_SERIES } from '../src/shared/domain.js';
+import {
+  syncAffectedEngineerWeeks,
+  terminateProjectResourcesInTx,
+  type AffectedEngineerWeek,
+} from './dispatchLifecycle.js';
+import { getLocalDateStr, getLocalDateTimeStr, KEY_ROLE_TYPES, ROLE_SERIES } from '../src/shared/domain.js';
 import type { AuthPayload } from './auth.js';
 import { safeExternalJsonPost, validateExternalLlmBaseUrl } from './aiAssistant.js';
 
@@ -1258,7 +1258,7 @@ export function applyMasterPlanAdjustments(
   }
 
   const createdOrders: any[] = [];
-  const affectedWeeks = new Set<string>();
+  const affectedPairs: AffectedEngineerWeek[] = [];
   let statusAdoptedCount = 0;
   let statusRejectedCount = 0;
 
@@ -1385,111 +1385,18 @@ export function applyMasterPlanAdjustments(
             `UPDATE project_stages SET entered_at = ? WHERE project_id = ? AND stage_name = ? AND stage_status = '进行中'`
           ).run(todayDateStr, pid, proj.current_stage);
         } else if (targetStatus === '已终止') {
-          // 若存在跨越已锁月份的待审批报工，拒绝直接终止项目（防止锁月+终态双锁导致次月月结死锁）
-          const pendingMpTs = db
-            .prepare(`SELECT id, engineer_id, work_date, report_cycle_type, week_code FROM timesheets WHERE project_id = ? AND status = '待审'`)
-            .all(pid) as { id: number; engineer_id: number; work_date: string; report_cycle_type?: string; week_code?: string }[];
-          for (const pts of pendingMpTs) {
-            const tsMonths =
-              String(pts.report_cycle_type || '每日报工') === '每周报工' && isValidWeekCode(normalizeWeekCode(pts.week_code || ''))
-                ? Array.from(new Set(getIsoWeekDays(normalizeWeekCode(pts.week_code || '')).slice(0, 5).map((d) => d.slice(0, 7))))
-                : [String(pts.work_date || '').trim().slice(0, 7)].filter((m) => /^\d{4}-\d{2}$/.test(m));
-            if (getLockedMonthForEngineerMonths(pts.engineer_id, tsMonths, user.role)) {
-              throw new Error(`项目「${proj.name}」存在涉及已锁月份的待审批报工单，请先处理后再终止项目`);
-            }
-          }
-          for (const pts of pendingMpTs) {
-            db.prepare(`UPDATE timesheets SET status = '驳回', reject_reason = ? WHERE id = ?`).run(
-              `主计划中止自动驳回：${reasonClean}`,
-              pts.id
-            );
-          }
-
-          const allNonRevokedDispatches = db
-            .prepare(
-              `SELECT * FROM dispatches
-               WHERE project_id = ? AND dispatch_status != '已撤销'`
-            )
-            .all(pid) as Record<string, any>[];
-
-          for (const disp of allNonRevokedDispatches) {
-            if (getLockedMonthForEngineerMonths(disp.engineer_id, extractDispatchMonths(disp), user.role)) {
-              continue;
-            }
-            if (!['已完成', '已撤销', '已顺延'].includes(disp.dispatch_status)) {
-              const repAgg = db
-                .prepare(
-                  `SELECT COALESCE(SUM(hours), 0) as cum
-                   FROM timesheets
-                   WHERE dispatch_id = ? AND work_category = '项目有效工时' AND status != '驳回'`
-                )
-                .get(disp.id) as { cum: number };
-              const cumReported = Number((repAgg?.cum || 0).toFixed(2));
-              if (cumReported > 0) {
-                db.prepare(
-                  `UPDATE dispatches
-                   SET dispatch_hours = ?, dispatch_status = '已完成', is_auto_settled = 1, coord_status = '无需协调',
-                       coord_note = ?, revision_flag = '异常修订', revision_reason = ?
-                   WHERE id = ?`
-                ).run(
-                  cumReported,
-                  `主计划中止自动收口已报工时 ${cumReported}h`,
-                  `主计划中止收口：${reasonClean}`,
-                  disp.id
-                );
-              } else {
-                db.prepare(
-                  `UPDATE dispatches
-                   SET dispatch_status = '已撤销', coord_status = '无需协调',
-                       coord_note = '主计划中止自动撤销', revision_flag = '异常修订', revision_reason = ?
-                   WHERE id = ?`
-                ).run(`主计划中止撤销：${reasonClean}`, disp.id);
-              }
-            } else if (disp.dispatch_status === '已完成' && Number(disp.is_auto_settled || 0) === 1) {
-              const rAgg = db
-                .prepare(
-                  `SELECT COALESCE(SUM(CASE WHEN status != '驳回' THEN hours ELSE 0 END), 0) as cum
-                   FROM timesheets
-                   WHERE dispatch_id = ? AND work_category = '项目有效工时'`
-                )
-                .get(disp.id) as { cum: number };
-              const remCum = Number((rAgg?.cum || 0).toFixed(2));
-              if (remCum === 0) {
-                db.prepare(
-                  `UPDATE dispatches SET dispatch_status = '已撤销', coord_note = '主计划中止驳回待审后自动撤销' WHERE id = ?`
-                ).run(disp.id);
-              } else if (remCum > 0 && remCum < Number(disp.dispatch_hours || 0) - 1e-6) {
-                db.prepare(`UPDATE dispatches SET dispatch_hours = ? WHERE id = ?`).run(remCum, disp.id);
-              }
-            }
-            affectedWeeks.add(`${disp.engineer_id}:${String(disp.week_code || '').trim().toUpperCase()}`);
-          }
-
-          db.prepare(
-            `UPDATE project_members
-             SET member_status = '已退出', exit_date = ?, change_reason = ?
-             WHERE project_id = ? AND member_status = '在组'`
-          ).run(todayDateStr, `主计划中止自动退出：${reasonClean}`, pid);
-
-          db.prepare(
-            `UPDATE project_claims SET status = '已拒绝' WHERE project_id = ? AND status = '待确认'`
-          ).run(pid);
-
-          db.prepare(
-            `UPDATE borrow_requests SET status = '驳回', approval_comment = ? WHERE to_project_id = ? AND status = '待批'`
-          ).run(`主计划中止自动驳回：${reasonClean}`, pid);
-
-          db.prepare(
-            `UPDATE borrow_requests
-             SET status = '已归还',
-                 actual_return_date = ?,
-                 approval_comment = CASE WHEN approval_comment != '' THEN approval_comment || '；主计划中止自动归还' ELSE '主计划中止自动归还' END
-             WHERE to_project_id = ? AND status = '通过'`
-          ).run(todayDateStr, pid);
-
-          db.prepare(
-            `UPDATE projects SET status = '已终止', is_open_pool = 0, core_borrowed = 0, notes = ? WHERE id = ?`
-          ).run(newNotes, pid);
+          const termRes = terminateProjectResourcesInTx({
+            projectId: pid,
+            today: todayDateStr,
+            nowDateTime: nowStr,
+            reason: reasonClean,
+            newNotes,
+            operatorName: user.displayName,
+            operatorRole: user.role,
+            labelPrefix: '主计划中止',
+            lockedPendingErrorMessage: `项目「${proj.name}」存在涉及已锁月份的待审批报工单，请先处理后再终止项目`,
+          });
+          affectedPairs.push(...termRes.affectedPairs);
         }
       } else {
         statusRejectedCount++;
@@ -1560,17 +1467,7 @@ export function applyMasterPlanAdjustments(
 
     db.exec('COMMIT');
 
-    for (const key of affectedWeeks) {
-      const [engIdStr, weekCode] = key.split(':');
-      const engIdNum = Number(engIdStr);
-      if (engIdNum > 0 && weekCode && /^\d{4}-W\d{2}$/.test(weekCode)) {
-        try {
-          syncEngineerWeekOverDispatchStatus(engIdNum, weekCode);
-        } catch {
-          // post-commit best-effort sync
-        }
-      }
-    }
+    syncAffectedEngineerWeeks(affectedPairs, user.role, true);
 
     return {
       ok: true,

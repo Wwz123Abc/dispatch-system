@@ -158,16 +158,22 @@ function loadCatalogForRole(role: UserRole): {
 }[] {
   const catalogPath = path.join(DOCS_DIR, 'manuals-catalog.json');
   if (!fs.existsSync(catalogPath)) return [];
-  const all = JSON.parse(fs.readFileSync(catalogPath, 'utf8')) as {
-    id: string;
-    title: string;
-    mdFile: string;
-    category: string;
-    summary: string;
-    roles: UserRole[];
-    order: number;
-  }[];
-  return all.filter((x) => x.roles.includes(role)).sort((a, b) => a.order - b.order);
+  try {
+    const all = JSON.parse(fs.readFileSync(catalogPath, 'utf8')) as {
+      id: string;
+      title: string;
+      mdFile: string;
+      category: string;
+      summary: string;
+      roles: UserRole[];
+      order: number;
+    }[];
+    return Array.isArray(all)
+      ? all.filter((x) => Array.isArray(x.roles) && x.roles.includes(role)).sort((a, b) => a.order - b.order)
+      : [];
+  } catch {
+    return [];
+  }
 }
 
 const SYNONYM_GROUPS: string[][] = [
@@ -1281,9 +1287,14 @@ export function executeAiTool(
     const backups = listBackupSnapshots();
     const latestBk = backups.backups[0] || null;
     const manifestPath = path.join(DOCS_DIR, 'manuals-manifest.json');
-    const manifest = fs.existsSync(manifestPath)
-      ? JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
-      : null;
+    let manifest: any = null;
+    if (fs.existsSync(manifestPath)) {
+      try {
+        manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      } catch {
+        manifest = null;
+      }
+    }
 
     return {
       toolName,

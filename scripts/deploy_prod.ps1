@@ -1,5 +1,6 @@
 ﻿param(
-  [switch]$SkipE2E
+  [switch]$SkipE2E,
+  [switch]$SkipSmoke
 )
 
 $ErrorActionPreference = "Stop"
@@ -14,9 +15,11 @@ Write-Host "=== 2. 校验操作手册一致性 (docs:check) ===" -ForegroundColo
 npm run docs:check
 if ($LASTEXITCODE -ne 0) { throw "docs:check 失败" }
 
-Write-Host "=== 3. 类型检查与前端构建 ===" -ForegroundColor Cyan
+Write-Host "=== 3. 类型检查、发布前 Diff 审查与前端构建 ===" -ForegroundColor Cyan
 npm run typecheck
 if ($LASTEXITCODE -ne 0) { throw "typecheck 失败" }
+npm run audit:diff
+if ($LASTEXITCODE -ne 0) { throw "audit:diff 失败" }
 npm run build
 if ($LASTEXITCODE -ne 0) { throw "build 失败" }
 
@@ -24,6 +27,12 @@ if (-not $SkipE2E) {
   Write-Host "=== 4. 全量 E2E 回归测试 ===" -ForegroundColor Cyan
   npm run test:e2e
   if ($LASTEXITCODE -ne 0) { throw "test:e2e 失败" }
+}
+
+if (-not $SkipSmoke) {
+  Write-Host "=== 4b. 前端无头浏览器主流程冒烟测试 ===" -ForegroundColor Cyan
+  npm run test:smoke
+  if ($LASTEXITCODE -ne 0) { throw "test:smoke 失败" }
 }
 
 Write-Host "=== 5. 远程留存部署前数据库热备 ===" -ForegroundColor Cyan

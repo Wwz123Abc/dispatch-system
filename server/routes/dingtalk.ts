@@ -1,7 +1,16 @@
 import { Router } from 'express';
 import { db, writeAuditLog } from '../db.js';
 import { requireAuth, requireRoles } from '../auth.js';
-import { escapeCsvCell, nextCode, isValidIsoDate, normalizeWeekCode, dateToWeekCode } from '../helpers.js';
+import {
+  escapeCsvCell,
+  nextCode,
+  isValidIsoDate,
+  isValidMonthCode,
+  normalizeWeekCode,
+  dateToWeekCode,
+  parseCsvRow,
+  splitCsvRecords,
+} from '../helpers.js';
 import {
   getCurrentMonthCode,
   getLocalDateStr,
@@ -13,35 +22,7 @@ import {
 
 export const dingtalkRouter = Router();
 
-function isValidMonthCode(monthCode: string): boolean {
-  return /^\d{4}-(0[1-9]|1[0-2])$/.test(String(monthCode || '').trim());
-}
-
 const csvCell = escapeCsvCell;
-
-function parseCsvRow(line: string): string[] {
-  const result: string[] = [];
-  let cur = '';
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        cur += '"';
-        i++;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (ch === ',' && !inQuotes) {
-      result.push(cur.trim());
-      cur = '';
-    } else {
-      cur += ch;
-    }
-  }
-  result.push(cur.trim());
-  return result;
-}
 
 function normalizeWorkDate(raw: string, fallbackMonth?: string): string {
   const s = (raw || '').trim().replace(/\//g, '-');
@@ -994,11 +975,7 @@ dingtalkRouter.post(
       return;
     }
 
-    const lines = csvText
-      .replace(/^\uFEFF/, '')
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
+    const lines = splitCsvRecords(csvText);
     if (lines.length < 2) {
       res.status(400).json({ error: 'CSV 至少包含表头和一条考勤数据行' });
       return;

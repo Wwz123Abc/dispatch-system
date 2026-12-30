@@ -7,15 +7,21 @@ import {
   normalizeIsoDate,
   normalizeWeekCode,
   isValidIsoDate,
+  isValidMonthCode,
   isValidWeekCode,
   dateToWeekCode,
   escapeCsvCell,
   getEngineerWeeklyQuotaSummary,
   getLevelBenchmark,
-  syncEngineerWeekOverDispatchStatus,
+  getTimesheetAffectedMonths,
   computeEngineerStageNodeMetrics,
+  parseCsvRow,
+  parseOptionalPositiveInt,
+  parseSafeInt,
+  splitCsvRecords,
   runInTx,
 } from '../helpers.js';
+import { syncAutoSettledDispatchHours } from '../dispatchLifecycle.js';
 import {
   WORK_CATEGORIES,
   MAINTENANCE_TYPES,
@@ -23,7 +29,6 @@ import {
   calcStandardRate,
   getCurrentMonthCode,
   getCurrentWeekCode,
-  getIsoWeekDays,
   getLocalDateStr,
   getLocalDateTimeStr,
   getMonthOverlappingWeeks,
@@ -33,38 +38,6 @@ import { buildMasterResourcePlan } from '../masterPlan.js';
 import { buildDemandSupplyPlan } from '../masterPlanDemand.js';
 
 export const timesheetsAndSettlementRouter = Router();
-
-function isValidMonthCode(monthCode: string): boolean {
-  return /^\d{4}-(0[1-9]|1[0-2])$/.test(String(monthCode || '').trim());
-}
-
-function getTimesheetAffectedMonths(
-  workDate: string,
-  reportCycleType?: string | null,
-  weekCode?: string | null
-): string[] {
-  const cleanDate = normalizeIsoDate(workDate);
-  const months = new Set<string>();
-  const primaryMonth = cleanDate.slice(0, 7);
-  if (/^\d{4}-\d{2}$/.test(primaryMonth)) {
-    months.add(primaryMonth);
-  }
-  if (String(reportCycleType || '每日报工').trim() === '每周报工') {
-    const candidateWeeks = new Set<string>();
-    const dateWeek = isValidIsoDate(cleanDate) ? dateToWeekCode(cleanDate) : '';
-    if (isValidWeekCode(dateWeek)) candidateWeeks.add(dateWeek);
-    const paramWeek = weekCode ? normalizeWeekCode(weekCode) : '';
-    if (isValidWeekCode(paramWeek)) candidateWeeks.add(paramWeek);
-    for (const normWeek of candidateWeeks) {
-      const days = getIsoWeekDays(normWeek);
-      for (let i = 0; i < 5 && i < days.length; i++) {
-        const m = days[i].slice(0, 7);
-        if (/^\d{4}-\d{2}$/.test(m)) months.add(m);
-      }
-    }
-  }
-  return Array.from(months);
-}
 
 function getConfirmedLockedMonth(
   engineerId: number,
@@ -137,57 +110,6 @@ function buildCrossMonthWeeklyLockMsg(
   return `该工程师在 ${lockedMonth} 月份的考勤快照或月度结算已锁定/归档，不可${actionLabel}`;
 }
 
-function syncAutoSettledDispatchHours(dispatchId: number | null | undefined): void {
-  if (!dispatchId) return;
-  const disp = db
-    .prepare(`SELECT * FROM dispatches WHERE id = ?`)
-    .get(Number(dispatchId)) as Record<string, any> | undefined;
-  if (!disp || disp.dispatch_status !== '已完成') return;
-  // 仅联动真正由系统自动收口（退组/借用归还/项目中止）生成的已完成派工，绝不误伤手动完成单
-  if (Number(disp.is_auto_settled || 0) !== 1) return;
-
-  const repAgg = db
-    .prepare(
-      `SELECT COALESCE(SUM(hours), 0) as cum FROM timesheets WHERE dispatch_id = ? AND work_category = '项目有效工时' AND status != '驳回'`
-    )
-    .get(disp.id) as { cum: number };
-  const newCum = Number((repAgg?.cum || 0).toFixed(2));
-  const curHours = Number(disp.dispatch_hours || 0);
-  const cleanWeek = normalizeWeekCode(disp.week_code);
-  const rejCnt = (
-    db
-      .prepare(
-        `SELECT COUNT(*) as c FROM timesheets WHERE dispatch_id = ? AND work_category = '项目有效工时' AND status = '驳回'`
-      )
-      .get(disp.id) as { c: number }
-  ).c;
-  if (newCum > 0) {
-    // 严禁向上扩增已收口上限；含待重批驳回单时保留原上限，仅在无驳回单且有效工时减少时向下收缩
-    if (rejCnt === 0 && newCum < curHours - 1e-6) {
-      db.prepare(
-        `UPDATE dispatches SET dispatch_hours = ?, coord_note = ? WHERE id = ?`
-      ).run(newCum, `自动收口工时随报工变更收缩为 ${newCum}h`, disp.id);
-      if (isValidWeekCode(cleanWeek)) {
-        syncEngineerWeekOverDispatchStatus(disp.engineer_id, cleanWeek);
-      }
-    }
-  } else {
-    if (rejCnt > 0) {
-      // 含待重批驳回单时保留原收口上限，禁止清零导致后续校验失真
-      db.prepare(
-        `UPDATE dispatches SET coord_note = ? WHERE id = ?`
-      ).run(`含待重批驳回单，保留原收口上限 ${curHours}h 待复核`, disp.id);
-    } else {
-      db.prepare(
-        `UPDATE dispatches SET dispatch_status = '已撤销', coord_note = '待审报工全部驳回/撤回后自动撤销' WHERE id = ?`
-      ).run(disp.id);
-    }
-    if (isValidWeekCode(cleanWeek)) {
-      syncEngineerWeekOverDispatchStatus(disp.engineer_id, cleanWeek);
-    }
-  }
-}
-
 // ==================== 1. 工时报工（仅填小时数 + 双拦截 + 非项目工时不占周项目额度） ====================
 timesheetsAndSettlementRouter.get('/timesheets/reportable-dispatches', requireAuth, (req, res) => {
   const user = req.user!;
@@ -199,8 +121,8 @@ timesheetsAndSettlementRouter.get('/timesheets/reportable-dispatches', requireAu
   const targetEngId =
     user.role === 'engineer'
       ? user.engineerId
-      : req.query.engineerId
-      ? Number(req.query.engineerId)
+      : req.query.engineerId !== undefined && String(req.query.engineerId).trim() !== ''
+      ? parseOptionalPositiveInt(req.query.engineerId) ?? null
       : user.engineerId;
 
   if (!targetEngId) {
@@ -348,10 +270,8 @@ timesheetsAndSettlementRouter.get('/timesheets', requireAuth, (req, res) => {
     res.status(400).json({ error: `无效月份格式：${monthCode}（应为 YYYY-MM）` });
     return;
   }
-  const rawLimit = req.query.limit !== undefined ? Number(req.query.limit) : 0;
-  const rawOffset = req.query.offset !== undefined ? Number(req.query.offset) : 0;
-  const limitVal = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(2000, Math.floor(rawLimit)) : 0;
-  const offsetVal = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0;
+  const limitVal = parseSafeInt(req.query.limit, 0, 0, 2000);
+  const offsetVal = parseSafeInt(req.query.offset, 0, 0);
 
   const conds: string[] = [];
   const params: any[] = [];
@@ -1213,7 +1133,7 @@ timesheetsAndSettlementRouter.patch(
         nextReason,
         id
       );
-      syncAutoSettledDispatchHours(existing.dispatch_id);
+      syncAutoSettledDispatchHours(existing.dispatch_id, req.user!.role);
     });
 
     writeAuditLog({
@@ -1574,7 +1494,7 @@ timesheetsAndSettlementRouter.post(
                approval_trigger_reason = ?
            WHERE id = ?`
         ).run(cleanWorkDate, expectedWeek, user.displayName, now, user.displayName, now, nextTriggerReason, id);
-        syncAutoSettledDispatchHours(existing.dispatch_id);
+        syncAutoSettledDispatchHours(existing.dispatch_id, req.user!.role);
       });
     } else {
       runInTx(() => {
@@ -1583,7 +1503,7 @@ timesheetsAndSettlementRouter.post(
            SET status = '驳回', approver_name = ?, approved_at = ?, reject_reason = ?
            WHERE id = ?`
         ).run(user.displayName, now, String(rejectReason).trim(), id);
-        syncAutoSettledDispatchHours(existing.dispatch_id);
+        syncAutoSettledDispatchHours(existing.dispatch_id, req.user!.role);
       });
     }
 
@@ -1654,7 +1574,7 @@ timesheetsAndSettlementRouter.delete('/timesheets/:id', requireAuth, (req, res) 
 
   runInTx(() => {
     db.prepare(`DELETE FROM timesheets WHERE id = ?`).run(id);
-    syncAutoSettledDispatchHours(existing.dispatch_id);
+    syncAutoSettledDispatchHours(existing.dispatch_id, user.role);
   });
   writeAuditLog({
     module: '工时报工',
@@ -2226,11 +2146,7 @@ timesheetsAndSettlementRouter.post(
       return;
     }
 
-    const lines = csvText
-      .replace(/^\uFEFF/, '')
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
+    const lines = splitCsvRecords(csvText);
 
     if (lines.length < 2) {
       res.status(400).json({ error: 'CSV 至少包含表头和一条数据行' });
@@ -2245,34 +2161,10 @@ timesheetsAndSettlementRouter.post(
       `SELECT 1 FROM monthly_settlements WHERE engineer_id = ? AND month_code = ? AND is_confirmed = 1 LIMIT 1`
     );
 
-    const parseAttCsvRow = (line: string): string[] => {
-      const result: string[] = [];
-      let cur = '';
-      let inQuotes = false;
-      for (let i = 0; i < line.length; i++) {
-        const ch = line[i];
-        if (ch === '"') {
-          if (inQuotes && line[i + 1] === '"') {
-            cur += '"';
-            i++;
-          } else {
-            inQuotes = !inQuotes;
-          }
-        } else if (ch === ',' && !inQuotes) {
-          result.push(cur.trim());
-          cur = '';
-        } else {
-          cur += ch;
-        }
-      }
-      result.push(cur.trim());
-      return result;
-    };
-
     try {
       db.exec('BEGIN');
       for (let i = 1; i < lines.length; i++) {
-        const cols = parseAttCsvRow(lines[i]);
+        const cols = parseCsvRow(lines[i]);
         if (cols.length < 6) {
           errors.push(`第 ${i + 1} 行列数不足`);
           continue;
@@ -4306,7 +4198,7 @@ timesheetsAndSettlementRouter.get(
         res.status(400).json({ error: `无效起始周次：${startWeek}` });
         return;
       }
-      const horizon = req.query.horizon ? Number(req.query.horizon) : undefined;
+      const horizon = parseOptionalPositiveInt(req.query.horizon);
       const jobRole = String(req.query.jobRole || '');
       const rawLifecycle = String(req.query.lifecycle || 'all');
       const lifecycle = rawLifecycle === 'formal' || rawLifecycle === 'presales' ? rawLifecycle : 'all';
@@ -4368,11 +4260,11 @@ timesheetsAndSettlementRouter.get(
         res.status(400).json({ error: `无效起始周次：${startWeek}` });
         return;
       }
-      const horizon = req.query.horizon ? Number(req.query.horizon) : undefined;
+      const horizon = parseOptionalPositiveInt(req.query.horizon);
       const series = String(req.query.series || '');
       const keyRoleOnly = req.query.keyRoleOnly === 'true' || req.query.keyRoleOnly === '1';
       const keyRoleType = String(req.query.keyRoleType || '');
-      const projectId = req.query.projectId ? Number(req.query.projectId) : undefined;
+      const projectId = parseOptionalPositiveInt(req.query.projectId);
       const rawLifecycle = String(req.query.lifecycle || 'all');
       const lifecycle = rawLifecycle === 'formal' || rawLifecycle === 'presales' ? rawLifecycle : 'all';
       const plan = buildDemandSupplyPlan({
@@ -4433,14 +4325,14 @@ timesheetsAndSettlementRouter.get(
         return;
       }
       const granularity = req.query.granularity === 'month' ? 'month' : 'week';
-      const horizon = req.query.horizon ? Number(req.query.horizon) : undefined;
+      const horizon = parseOptionalPositiveInt(req.query.horizon);
       const groupBy = req.query.groupBy === 'role' ? 'role' : 'series';
       const rawLifecycle = String(req.query.lifecycle || 'all');
       const lifecycle = rawLifecycle === 'formal' || rawLifecycle === 'presales' ? rawLifecycle : 'all';
       const series = req.query.series ? String(req.query.series) : '';
       const keyRoleOnly = req.query.keyRoleOnly === 'true' || req.query.keyRoleOnly === '1';
       const keyRoleType = req.query.keyRoleType ? String(req.query.keyRoleType) : '';
-      const projectId = req.query.projectId ? Number(req.query.projectId) : undefined;
+      const projectId = parseOptionalPositiveInt(req.query.projectId);
       const onlyNeed = req.query.onlyNeed === 'true' || req.query.onlyNeed === '1';
       const plan = buildDemandSupplyPlan({
         granularity,
@@ -4508,7 +4400,7 @@ timesheetsAndSettlementRouter.get(
         '角色',
         '回写时间',
       ];
-      const adjProjId = req.query.projectId ? Number(req.query.projectId) : 0;
+      const adjProjId = parseOptionalPositiveInt(req.query.projectId) || 0;
       const adjSource = req.query.sourceType ? String(req.query.sourceType) : '';
       const adjDecision = req.query.decision ? String(req.query.decision) : '';
       const adjConds: string[] = [];

@@ -17,6 +17,10 @@ import {
   getLevelBenchmark,
   isValidIsoDate,
   nextCode,
+  parseCsvRow,
+  parseSafeInt,
+  safeParseStringArray as safeParseJsonArray,
+  splitCsvRecords,
 } from '../helpers.js';
 import {
   createBackupSnapshot,
@@ -57,13 +61,6 @@ const COMMON_WEAK_PASSWORDS = [
 ];
 
 const weakPwdHashCache = new Map<string, boolean>();
-
-function parseSafeInt(raw: unknown, fallback: number, min = Number.MIN_SAFE_INTEGER, max = Number.MAX_SAFE_INTEGER): number {
-  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
-  const n = Number(raw);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.min(max, Math.max(min, Math.trunc(n)));
-}
 
 export function isWeakDefaultPasswordHash(passwordHash: string): boolean {
   if (!passwordHash) return false;
@@ -2777,8 +2774,7 @@ authAndMasterRouter.delete(
   requireAuth,
   requireRoles('admin'),
   (req, res) => {
-    const rawDays = Number(req.query.retainDays ?? 30);
-    const retainDays = Number.isFinite(rawDays) ? Math.min(365, Math.max(0, Math.floor(rawDays))) : 30;
+    const retainDays = parseSafeInt(req.query.retainDays, 30, 0, 365);
     const r =
       retainDays === 0
         ? db.prepare(`DELETE FROM error_event_logs WHERE created_at <= datetime('now', 'localtime')`).run()
@@ -2797,40 +2793,6 @@ authAndMasterRouter.delete(
     res.json({ deleted, retainDays });
   }
 );
-
-function safeParseJsonArray(val: string | null | undefined): string[] {
-  if (!val) return [];
-  try {
-    const parsed = JSON.parse(val);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function parseCsvRow(line: string): string[] {
-  const result: string[] = [];
-  let cur = '';
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        cur += '"';
-        i++;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (ch === ',' && !inQuotes) {
-      result.push(cur.trim());
-      cur = '';
-    } else {
-      cur += ch;
-    }
-  }
-  result.push(cur.trim());
-  return result;
-}
 
 // ==================== 8. 工程师资源档案一键导入 ====================
 function normalizeImportDate(raw: string): string {
@@ -2939,11 +2901,7 @@ authAndMasterRouter.post(
       return;
     }
 
-    const cleaned = csvText.replace(/^\uFEFF/, '');
-    const lines = cleaned
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
+    const lines = splitCsvRecords(csvText);
     if (lines.length < 2) {
       res.status(400).json({ error: 'CSV 至少需包含表头和 1 行数据' });
       return;

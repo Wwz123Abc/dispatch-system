@@ -9,6 +9,7 @@ import {
   normalizeIsoDate,
   normalizeWeekCode,
   isValidIsoDate,
+  isValidMonthCode,
   isValidWeekCode,
   dateToWeekCode,
   weekCodeToDateRange,
@@ -19,8 +20,18 @@ import {
   escapeCsvCell,
   extractDispatchMonths,
   getLockedMonthForEngineerMonths,
+  parseCsvRow,
+  parseOptionalPositiveInt,
+  safeParseStringArray as safeJsonArray,
+  splitCsvRecords,
   runInTx,
 } from '../helpers.js';
+import {
+  settleOrRevokeDispatchesInTx,
+  syncAffectedEngineerWeeks,
+  terminateProjectResourcesInTx,
+  type AffectedEngineerWeek,
+} from '../dispatchLifecycle.js';
 import {
   buildDefaultStageAllocations,
   calcStandardRate,
@@ -77,16 +88,6 @@ function assertCanManageProject(
     return false;
   }
   return true;
-}
-
-function safeJsonArray(v: string | null | undefined): string[] {
-  if (!v) return [];
-  try {
-    const p = JSON.parse(v);
-    return Array.isArray(p) ? p : [];
-  } catch {
-    return [];
-  }
 }
 
 /**
@@ -412,6 +413,40 @@ function recalcAllProjectDemandFulfillStatuses(projectId: number): void {
   }
 }
 
+function rebindActiveMembersToDemandsInTx(
+  projectId: number
+): { id: number; job_role: string; exp_level: string; demand_headcount: number }[] {
+  const newDemands = db
+    .prepare(
+      `SELECT id, job_role, exp_level, demand_headcount FROM project_role_demands WHERE project_id = ? ORDER BY id ASC`
+    )
+    .all(projectId) as { id: number; job_role: string; exp_level: string; demand_headcount: number }[];
+  const slotUsed = new Map<number, number>();
+  const activeMembers = db
+    .prepare(
+      `SELECT id, assigned_job_role, exp_level FROM project_members WHERE project_id = ? AND member_status = '在组' ORDER BY id ASC`
+    )
+    .all(projectId) as { id: number; assigned_job_role: string; exp_level: string }[];
+  const bindStmt = db.prepare(`UPDATE project_members SET demand_id = ? WHERE id = ?`);
+  for (const m of activeMembers) {
+    const mRole = String(m.assigned_job_role || '').trim();
+    const mLvl = normalizeExpLevel(m.exp_level) || String(m.exp_level || '').trim();
+    const match =
+      newDemands.find(
+        (d) => d.job_role === mRole && d.exp_level === mLvl && (slotUsed.get(d.id) || 0) < d.demand_headcount
+      ) ||
+      newDemands.find((d) => d.job_role === mRole && (slotUsed.get(d.id) || 0) < d.demand_headcount) ||
+      newDemands.find((d) => d.job_role === mRole && d.exp_level === mLvl) ||
+      newDemands.find((d) => d.job_role === mRole);
+    if (match) {
+      slotUsed.set(match.id, (slotUsed.get(match.id) || 0) + 1);
+      bindStmt.run(match.id, m.id);
+    }
+  }
+  recalcAllProjectDemandFulfillStatuses(projectId);
+  return newDemands;
+}
+
 function refreshProjectCoreBorrowed(projectId: number): void {
   const activeBorrow = db
     .prepare(
@@ -438,33 +473,6 @@ function parseStrictNonNegNumber(val: unknown): number | null {
   const num = Number(val);
   if (!Number.isFinite(num) || num < 0) return null;
   return num;
-}
-
-function splitCsvRecords(rawText: string): string[] {
-  const text = String(rawText || '').replace(/^\uFEFF/, '');
-  const records: string[] = [];
-  let cur = '';
-  let inQuotes = false;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (ch === '"') {
-      if (inQuotes && text[i + 1] === '"') {
-        cur += '""';
-        i++;
-      } else {
-        inQuotes = !inQuotes;
-        cur += ch;
-      }
-    } else if ((ch === '\n' || ch === '\r') && !inQuotes) {
-      if (ch === '\r' && text[i + 1] === '\n') i++;
-      if (cur.trim()) records.push(cur);
-      cur = '';
-    } else {
-      cur += ch;
-    }
-  }
-  if (cur.trim()) records.push(cur);
-  return records;
 }
 
 function syncStagePlannedCostsFromHours(
@@ -776,64 +784,23 @@ function getProjectPendingTimesheetGuardError(projectId: number): string | null 
 function closeProjectResourcesOnArchiveInTx(
   projectId: number,
   today: string,
-  operatorRole = 'pm'
-): { engineerId: number; weekCode: string }[] {
-  const allNonRevokedDisps = db
-    .prepare(
-      `SELECT id, engineer_id, week_code, dispatch_status, dispatch_dates, plan_start_date, due_date
-       FROM dispatches
-       WHERE project_id = ? AND dispatch_status != '已撤销'`
-    )
-    .all(projectId) as {
-      id: number;
-      engineer_id: number;
-      week_code: string;
-      dispatch_status: string;
-      dispatch_dates: string;
-      plan_start_date: string;
-      due_date: string;
-    }[];
-  const affectedPairs = new Map<string, { engineerId: number; weekCode: string }>();
-  for (const d of allNonRevokedDisps) {
-    if (getLockedMonthForEngineerMonths(d.engineer_id, extractDispatchMonths(d), operatorRole)) {
-      continue;
-    }
-    if (['待确认', '已派工', '超派工待协调'].includes(d.dispatch_status)) {
-      const repAgg = db
-        .prepare(
-          `SELECT COALESCE(SUM(hours), 0) as total_h
-           FROM timesheets
-           WHERE dispatch_id = ? AND work_category = '项目有效工时' AND status = '通过'`
-        )
-        .get(d.id) as { total_h: number };
-      const approvedH = Number(Number(repAgg?.total_h || 0).toFixed(2));
-      if (approvedH > 0) {
-        db.prepare(
-          `UPDATE dispatches
-           SET dispatch_hours = ?,
-               dispatch_status = '已完成',
-               is_auto_settled = 1,
-               coord_note = CASE WHEN coord_note != '' THEN coord_note || '；项目归档自动结清' ELSE '项目归档自动结清' END
-           WHERE id = ?`
-        ).run(approvedH, d.id);
-      } else {
-        db.prepare(
-          `UPDATE dispatches
-           SET dispatch_status = '已撤销',
-               coord_note = '项目归档自动撤销'
-           WHERE id = ?`
-        ).run(d.id);
-      }
-    }
-    const normWeek = normalizeWeekCode(d.week_code);
-    const pairKey = `${d.engineer_id}::${normWeek}`;
-    if (!affectedPairs.has(pairKey)) {
-      affectedPairs.set(pairKey, {
-        engineerId: Number(d.engineer_id),
-        weekCode: normWeek,
-      });
-    }
-  }
+  operatorRole = 'pm',
+  operatorName = '系统'
+): AffectedEngineerWeek[] {
+  const dispRes = settleOrRevokeDispatchesInTx({
+    projectId,
+    operatorName,
+    operatorRole,
+    lockedPendingPolicy: 'none',
+    settleCoordNotePrefix: '项目归档自动结清',
+    revokeCoordNote: '项目归档自动撤销',
+    autoSettledRevokeNote: '项目归档自动撤销',
+    markAbnormalRevision: false,
+    appendArchiveCoordNote: true,
+    includeAlreadyAutoSettled: true,
+    onlyApprovedTimesheets: true,
+    preserveManualRejections: false,
+  });
   db.prepare(
     `UPDATE project_members
      SET member_status = '已退出', exit_date = ?, change_reason = '项目归档自动退出'
@@ -853,7 +820,7 @@ function closeProjectResourcesOnArchiveInTx(
          approval_comment = CASE WHEN approval_comment != '' THEN approval_comment || '；项目归档自动归还' ELSE '项目归档自动归还' END
      WHERE to_project_id = ? AND status = '通过'`
   ).run(today, projectId);
-  return Array.from(affectedPairs.values());
+  return dispRes.affectedPairs;
 }
 
 // ==================== 1. 项目主单与立项建组 ====================
@@ -2289,20 +2256,7 @@ projectsAndDispatchRouter.patch(
                FROM project_members WHERE id = ?`
             ).run(memCode, getLocalDateStr(), leadBorrowInfo.borrowId || null, leadInTeam.id);
             if (leadInTeam.demand_id) {
-              const demRow = db
-                .prepare(`SELECT id, demand_headcount FROM project_role_demands WHERE id = ?`)
-                .get(leadInTeam.demand_id) as { id: number; demand_headcount: number } | undefined;
-              if (demRow) {
-                const inCnt = (
-                  db
-                    .prepare(
-                      `SELECT COUNT(*) as c FROM project_members WHERE project_id = ? AND demand_id = ? AND member_status = '在组'`
-                    )
-                    .get(id, demRow.id) as { c: number }
-                ).c;
-                const nextFulfill = inCnt >= demRow.demand_headcount ? '已到位' : inCnt > 0 ? '部分到位' : '待到位';
-                db.prepare(`UPDATE project_role_demands SET fulfill_status = ? WHERE id = ?`).run(nextFulfill, demRow.id);
-              }
+              recalcDemandFulfillStatus(id, leadInTeam.demand_id);
             }
           } else if (leadInTeam.member_role !== '主责工程师') {
             db.prepare(
@@ -2339,7 +2293,12 @@ projectsAndDispatchRouter.patch(
         ).run(getLocalDateStr(), id, existing.current_stage);
       }
       if (isArchivingNow) {
-        archiveAffectedPairs = closeProjectResourcesOnArchiveInTx(id, getLocalDateStr(), req.user!.role);
+        archiveAffectedPairs = closeProjectResourcesOnArchiveInTx(
+          id,
+          getLocalDateStr(),
+          req.user!.role,
+          req.user!.displayName
+        );
         db.prepare(`UPDATE projects SET core_borrowed = 0 WHERE id = ?`).run(id);
       }
       db.exec('COMMIT');
@@ -2351,9 +2310,7 @@ projectsAndDispatchRouter.patch(
       }
       throw err;
     }
-    for (const pair of archiveAffectedPairs) {
-      syncEngineerWeekOverDispatchStatus(pair.engineerId, pair.weekCode);
-    }
+    syncAffectedEngineerWeeks(archiveAffectedPairs, req.user!.role);
 
     writeAuditLog({
       module: '项目管理',
@@ -2392,134 +2349,45 @@ projectsAndDispatchRouter.post(
     }
 
     const today = getLocalDateStr();
-    const affectedWeeks = new Set<string>();
+    const affectedPairs: AffectedEngineerWeek[] = [];
     let revokedDispatches = 0;
     let settledDispatches = 0;
     let exitedMembers = 0;
 
     db.exec('BEGIN');
     try {
-      // 若存在跨越已锁月份的待审批报工，拒绝直接终止项目（防止锁月+终态双锁导致次月月结死锁）
-      const pendingProjTs = db
-        .prepare(`SELECT id, engineer_id, work_date, report_cycle_type, week_code FROM timesheets WHERE project_id = ? AND status = '待审'`)
-        .all(id) as { id: number; engineer_id: number; work_date: string; report_cycle_type?: string; week_code?: string }[];
-      for (const pts of pendingProjTs) {
-        const tsMonths =
-          String(pts.report_cycle_type || '每日报工') === '每周报工' && isValidWeekCode(normalizeWeekCode(pts.week_code || ''))
-            ? Array.from(new Set(getIsoWeekDays(normalizeWeekCode(pts.week_code || '')).slice(0, 5).map((d) => d.slice(0, 7))))
-            : [String(pts.work_date || '').trim().slice(0, 7)].filter((m) => /^\d{4}-\d{2}$/.test(m));
-        if (getLockedMonthForEngineerMonths(pts.engineer_id, tsMonths, req.user!.role)) {
-          db.exec('ROLLBACK');
-          res.status(400).json({ error: '该项目存在涉及已锁月份的待审批报工单，请先审批或驳回后再终止项目' });
-          return;
-        }
-      }
-      for (const pts of pendingProjTs) {
-        db.prepare(`UPDATE timesheets SET status = '驳回', reject_reason = ? WHERE id = ?`).run(
-          `项目中止自动驳回：${reason}`,
-          pts.id
-        );
-      }
-
-      const allNonRevokedDispatches = db
-        .prepare(
-          `SELECT * FROM dispatches
-           WHERE project_id = ? AND dispatch_status != '已撤销'`
-        )
-        .all(id) as Record<string, any>[];
-
-      for (const disp of allNonRevokedDispatches) {
-        if (getLockedMonthForEngineerMonths(disp.engineer_id, extractDispatchMonths(disp), req.user!.role)) {
-          continue;
-        }
-        if (!['已完成', '已撤销', '已顺延'].includes(disp.dispatch_status)) {
-          const repAgg = db
-            .prepare(
-              `SELECT COALESCE(SUM(hours), 0) as cum FROM timesheets WHERE dispatch_id = ? AND work_category = '项目有效工时' AND status != '驳回'`
-            )
-            .get(disp.id) as { cum: number };
-          const cumReported = Number((repAgg?.cum || 0).toFixed(2));
-          if (cumReported > 0) {
-            db.prepare(
-              `UPDATE dispatches
-               SET dispatch_hours = ?, dispatch_status = '已完成', is_auto_settled = 1, coord_status = '无需协调',
-                   coord_note = ?, revision_flag = '异常修订', revision_reason = ?
-               WHERE id = ?`
-            ).run(
-              cumReported,
-              `项目中止自动收口已报工时 ${cumReported}h`,
-              `项目中止收口：${reason}`,
-              disp.id
-            );
-            settledDispatches++;
-          } else {
-            db.prepare(
-              `UPDATE dispatches
-               SET dispatch_status = '已撤销', coord_status = '无需协调',
-                   coord_note = '项目中止自动撤销', revision_flag = '异常修订', revision_reason = ?
-               WHERE id = ?`
-            ).run(`项目中止撤销：${reason}`, disp.id);
-            revokedDispatches++;
-          }
-        } else if (disp.dispatch_status === '已完成' && Number(disp.is_auto_settled || 0) === 1) {
-          const rAgg = db
-            .prepare(
-              `SELECT COALESCE(SUM(CASE WHEN status != '驳回' THEN hours ELSE 0 END), 0) as cum
-               FROM timesheets WHERE dispatch_id = ? AND work_category = '项目有效工时'`
-            )
-            .get(disp.id) as { cum: number };
-          const remCum = Number((rAgg?.cum || 0).toFixed(2));
-          if (remCum === 0) {
-            db.prepare(
-              `UPDATE dispatches SET dispatch_status = '已撤销', coord_note = '项目中止驳回待审后自动撤销' WHERE id = ?`
-            ).run(disp.id);
-          } else if (remCum > 0 && remCum < Number(disp.dispatch_hours || 0) - 1e-6) {
-            db.prepare(`UPDATE dispatches SET dispatch_hours = ? WHERE id = ?`).run(remCum, disp.id);
-          }
-        }
-        affectedWeeks.add(`${disp.engineer_id}:${normalizeWeekCode(disp.week_code)}`);
-      }
-
-      const memRes = db
-        .prepare(
-          `UPDATE project_members
-           SET member_status = '已退出', exit_date = ?, change_reason = ?
-           WHERE project_id = ? AND member_status = '在组'`
-        )
-        .run(today, `项目中止自动退出：${reason}`, id);
-      exitedMembers = Number(memRes.changes || 0);
-
-      db.prepare(
-        `UPDATE project_claims SET status = '已拒绝' WHERE project_id = ? AND status = '待确认'`
-      ).run(id);
-
-      db.prepare(
-        `UPDATE borrow_requests SET status = '驳回', approval_comment = ? WHERE to_project_id = ? AND status = '待批'`
-      ).run(`项目中止自动驳回：${reason}`, id);
-      db.prepare(
-        `UPDATE borrow_requests
-         SET status = '已归还',
-             actual_return_date = ?,
-             approval_comment = CASE WHEN approval_comment != '' THEN approval_comment || '；项目中止自动归还' ELSE '项目中止自动归还' END
-         WHERE to_project_id = ? AND status = '通过'`
-      ).run(today, id);
-
       const newNotes = [existing.notes, `[中止 ${today}] ${reason}`].filter(Boolean).join('\n');
-      db.prepare(
-        `UPDATE projects SET status = '已终止', is_open_pool = 0, core_borrowed = 0, notes = ? WHERE id = ?`
-      ).run(newNotes, id);
+      const termRes = terminateProjectResourcesInTx({
+        projectId: id,
+        today,
+        nowDateTime: getLocalDateTimeStr(),
+        reason,
+        newNotes,
+        operatorName: req.user!.displayName,
+        operatorRole: req.user!.role,
+        labelPrefix: '项目中止',
+        lockedPendingErrorMessage: '该项目存在涉及已锁月份的待审批报工单，请先审批或驳回后再终止项目',
+      });
+      affectedPairs.push(...termRes.affectedPairs);
+      revokedDispatches = termRes.revokedDispatches;
+      settledDispatches = termRes.settledDispatches;
+      exitedMembers = termRes.exitedMembers;
 
       db.exec('COMMIT');
-    } catch (err) {
-      db.exec('ROLLBACK');
+    } catch (err: any) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+      if (typeof err?.message === 'string' && err.message.includes('已锁月份')) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
       throw err;
     }
 
-
-    for (const key of affectedWeeks) {
-      const [engIdStr, weekCode] = key.split(':');
-      syncEngineerWeekOverDispatchStatus(Number(engIdStr), weekCode);
-    }
+    syncAffectedEngineerWeeks(affectedPairs, req.user!.role);
 
     writeAuditLog({
       module: '项目与项目组',
@@ -2677,12 +2545,10 @@ projectsAndDispatchRouter.post(
          WHERE project_id = ? AND dispatch_status != '已撤销'`
       )
       .all(id) as { engineer_id: number; week_code: string }[];
-    for (const d of restartAffectedDisps) {
-      const nw = normalizeWeekCode(d.week_code);
-      if (isValidWeekCode(nw)) {
-        syncEngineerWeekOverDispatchStatus(Number(d.engineer_id), nw);
-      }
-    }
+    syncAffectedEngineerWeeks(
+      restartAffectedDisps.map((d) => ({ engineerId: Number(d.engineer_id), weekCode: d.week_code })),
+      req.user!.role
+    );
 
     writeAuditLog({
       module: '项目与项目组',
@@ -2931,32 +2797,7 @@ projectsAndDispatchRouter.post(
         }
 
         // 将现有「在组」成员自动匹配挂接到新的正式需求槽位
-        const newDemands = db
-          .prepare(`SELECT id, job_role, exp_level, demand_headcount FROM project_role_demands WHERE project_id = ? ORDER BY id ASC`)
-          .all(id) as { id: number; job_role: string; exp_level: string; demand_headcount: number }[];
-        const slotUsed = new Map<number, number>();
-        const activeMembers = db
-          .prepare(`SELECT id, assigned_job_role, exp_level FROM project_members WHERE project_id = ? AND member_status = '在组' ORDER BY id ASC`)
-          .all(id) as { id: number; assigned_job_role: string; exp_level: string }[];
-        for (const m of activeMembers) {
-          const mRole = String(m.assigned_job_role || '').trim();
-          const mLvl = normalizeExpLevel(m.exp_level) || String(m.exp_level || '').trim();
-          const match =
-            newDemands.find((d) => d.job_role === mRole && d.exp_level === mLvl && (slotUsed.get(d.id) || 0) < d.demand_headcount) ||
-            newDemands.find((d) => d.job_role === mRole && (slotUsed.get(d.id) || 0) < d.demand_headcount) ||
-            newDemands.find((d) => d.job_role === mRole && d.exp_level === mLvl) ||
-            newDemands.find((d) => d.job_role === mRole);
-          if (match) {
-            slotUsed.set(match.id, (slotUsed.get(match.id) || 0) + 1);
-            db.prepare(`UPDATE project_members SET demand_id = ? WHERE id = ?`).run(match.id, m.id);
-          }
-        }
-        const updFulfillStmt = db.prepare(`UPDATE project_role_demands SET fulfill_status = ? WHERE id = ?`);
-        for (const d of newDemands) {
-          const used = slotUsed.get(d.id) || 0;
-          const nextFulfill = used >= d.demand_headcount ? '已到位' : used > 0 ? '部分到位' : '待到位';
-          updFulfillStmt.run(nextFulfill, d.id);
-        }
+        const newDemands = rebindActiveMembersToDemandsInTx(id);
         if (!hasCustomDemands && newDemands.length > 0) {
           const tplRoles = Array.from(new Set(newDemands.map((d) => d.job_role)));
           const tplSumHc = newDemands.reduce((s, d) => s + Number(d.demand_headcount || 0), 0);
@@ -3155,7 +2996,12 @@ projectsAndDispatchRouter.post(
       ).run(toStage, isArchiveStage ? 1 : 0, isArchiveStage ? 1 : 0, isArchiveStage ? 1 : 0, id);
 
       if (isArchiveStage) {
-        archiveStageAffectedPairs = closeProjectResourcesOnArchiveInTx(id, today, req.user!.role);
+        archiveStageAffectedPairs = closeProjectResourcesOnArchiveInTx(
+          id,
+          today,
+          req.user!.role,
+          req.user!.displayName
+        );
       }
 
       db.prepare(
@@ -3171,9 +3017,7 @@ projectsAndDispatchRouter.post(
       }
       throw err;
     }
-    for (const pair of archiveStageAffectedPairs) {
-      syncEngineerWeekOverDispatchStatus(pair.engineerId, pair.weekCode);
-    }
+    syncAffectedEngineerWeeks(archiveStageAffectedPairs, req.user!.role);
 
     writeAuditLog({
       module: '阶段流转',
@@ -4181,30 +4025,6 @@ projectsAndDispatchRouter.get('/projects/:id/members', requireAuth, (req, res) =
   res.json({ members: rows });
 });
 
-function parseCsvRow(line: string): string[] {
-  const result: string[] = [];
-  let cur = '';
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        cur += '"';
-        i++;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (ch === ',' && !inQuotes) {
-      result.push(cur.trim());
-      cur = '';
-    } else {
-      cur += ch;
-    }
-  }
-  result.push(cur.trim());
-  return result;
-}
-
 function pickAutoDemandSlotForBatch(
   projectId: number,
   jobRole: string,
@@ -4340,20 +4160,7 @@ function validateAndInsertMemberInTx(params: {
   }
 
   if (resolvedDemandId) {
-    const demRow = db
-      .prepare(`SELECT id, demand_headcount FROM project_role_demands WHERE id = ?`)
-      .get(resolvedDemandId) as { id: number; demand_headcount: number } | undefined;
-    if (demRow) {
-      const inCnt = (
-        db
-          .prepare(
-            `SELECT COUNT(*) as c FROM project_members WHERE project_id = ? AND demand_id = ? AND member_status = '在组'`
-          )
-          .get(projectId, demRow.id) as { c: number }
-      ).c;
-      const nextFulfill = inCnt >= demRow.demand_headcount ? '已到位' : inCnt > 0 ? '部分到位' : '待到位';
-      db.prepare(`UPDATE project_role_demands SET fulfill_status = ? WHERE id = ?`).run(nextFulfill, demRow.id);
-    }
+    recalcDemandFulfillStatus(projectId, resolvedDemandId);
   }
 
   return { id: Number(r.lastInsertRowid), memberCode: memCode, demandId: resolvedDemandId };
@@ -5111,7 +4918,7 @@ projectsAndDispatchRouter.patch(
       return;
     }
 
-    const exitAffectedWeeks = new Set<string>();
+    const exitAffectedPairs: AffectedEngineerWeek[] = [];
     db.exec('BEGIN');
     try {
       if (isRestoringMember) {
@@ -5153,95 +4960,26 @@ projectsAndDispatchRouter.patch(
       }
 
       if (existing.member_status === '在组' && nextStatus === '已退出') {
-        const nowStr = getLocalDateTimeStr();
-        const pendingExitTs = db
-          .prepare(
-            `SELECT id, engineer_id, work_date, report_cycle_type, week_code FROM timesheets
-             WHERE project_id = ? AND engineer_id = ? AND status = '待审'`
-          )
-          .all(projectId, existing.engineer_id) as { id: number; engineer_id: number; work_date: string; report_cycle_type?: string; week_code?: string }[];
-        for (const pts of pendingExitTs) {
-          const tsMonths =
-            String(pts.report_cycle_type || '每日报工') === '每周报工' && isValidWeekCode(normalizeWeekCode(pts.week_code || ''))
-              ? Array.from(new Set(getIsoWeekDays(normalizeWeekCode(pts.week_code || '')).slice(0, 5).map((d) => d.slice(0, 7))))
-              : [String(pts.work_date || '').trim().slice(0, 7)].filter((m) => /^\d{4}-\d{2}$/.test(m));
-          if (getLockedMonthForEngineerMonths(pts.engineer_id, tsMonths, req.user!.role)) continue;
-          db.prepare(
-            `UPDATE timesheets SET status = '驳回', approver_name = ?, approved_at = ?, reject_reason = ? WHERE id = ?`
-          ).run(
-            req.user!.displayName,
-            nowStr,
-            `成员退组自动驳回待审报工：${String(changeReason).trim()}`,
-            pts.id
-          );
-        }
-        const openDisps = db
-          .prepare(
-            `SELECT * FROM dispatches
-             WHERE project_id = ? AND engineer_id = ? AND dispatch_status NOT IN ('已完成', '已撤销', '已顺延')`
-          )
-          .all(projectId, existing.engineer_id) as Record<string, any>[];
-        for (const disp of openDisps) {
-          if (getLockedMonthForEngineerMonths(disp.engineer_id, extractDispatchMonths(disp), req.user!.role)) continue;
-          const repAgg = db
-            .prepare(
-              `SELECT COALESCE(SUM(hours), 0) as cum FROM timesheets WHERE dispatch_id = ? AND work_category = '项目有效工时' AND status != '驳回'`
-            )
-            .get(disp.id) as { cum: number };
-          const cumReported = Number((repAgg?.cum || 0).toFixed(2));
-          if (cumReported > 0) {
-            db.prepare(
-              `UPDATE dispatches
-               SET dispatch_hours = ?, dispatch_status = '已完成', is_auto_settled = 1, coord_status = '无需协调',
-                   coord_note = ?, revision_flag = '异常修订', revision_reason = ?
-               WHERE id = ?`
-            ).run(
-              cumReported,
-              `成员退组自动收口已报工时 ${cumReported}h`,
-              `成员退组收口：${String(changeReason).trim()}`,
-              disp.id
-            );
-          } else {
-            db.prepare(
-              `UPDATE dispatches
-               SET dispatch_status = '已撤销', coord_status = '无需协调',
-                   coord_note = '成员退组自动撤销', revision_flag = '异常修订', revision_reason = ?
-               WHERE id = ?`
-            ).run(`成员退组撤销：${String(changeReason).trim()}`, disp.id);
-          }
-          exitAffectedWeeks.add(disp.week_code);
-        }
-        const autoSettledWithPend = db
-          .prepare(
-            `SELECT id, engineer_id, week_code, dispatch_hours, dispatch_dates, plan_start_date, due_date FROM dispatches
-             WHERE project_id = ? AND engineer_id = ? AND dispatch_status = '已完成' AND COALESCE(is_auto_settled, 0) = 1`
-          )
-          .all(projectId, existing.engineer_id) as Record<string, any>[];
-        for (const ad of autoSettledWithPend) {
-          if (getLockedMonthForEngineerMonths(ad.engineer_id, extractDispatchMonths(ad), req.user!.role)) continue;
-          const rAgg = db
-            .prepare(
-              `SELECT COALESCE(SUM(CASE WHEN status != '驳回' THEN hours ELSE 0 END), 0) as cum,
-                      SUM(CASE WHEN status = '驳回' AND COALESCE(reject_reason, '') NOT LIKE '%自动驳回%' THEN 1 ELSE 0 END) as manual_rej_cnt,
-                      COALESCE(SUM(CASE WHEN status = '驳回' AND COALESCE(reject_reason, '') NOT LIKE '%自动驳回%' THEN hours ELSE 0 END), 0) as manual_rej_h
-               FROM timesheets WHERE dispatch_id = ? AND work_category = '项目有效工时'`
-            )
-            .get(ad.id) as { cum: number; manual_rej_cnt: number; manual_rej_h: number };
-          const remCum = Number(Number(rAgg?.cum || 0).toFixed(2));
-          const manualRejCnt = Number(rAgg?.manual_rej_cnt || 0);
-          const manualRejH = Number(Number(rAgg?.manual_rej_h || 0).toFixed(2));
-          if (remCum === 0 && manualRejCnt === 0) {
-            db.prepare(
-              `UPDATE dispatches SET dispatch_status = '已撤销', coord_note = '成员退组驳回待审后自动撤销' WHERE id = ?`
-            ).run(ad.id);
-          } else {
-            const targetH = Number((remCum + manualRejH).toFixed(2));
-            if (targetH > 0 && targetH < Number(ad.dispatch_hours || 0) - 1e-6) {
-              db.prepare(`UPDATE dispatches SET dispatch_hours = ? WHERE id = ?`).run(targetH, ad.id);
-            }
-          }
-          exitAffectedWeeks.add(ad.week_code);
-        }
+        const cleanReason = String(changeReason).trim();
+        const exitDispRes = settleOrRevokeDispatchesInTx({
+          projectId,
+          engineerId: Number(existing.engineer_id),
+          operatorName: req.user!.displayName,
+          operatorRole: req.user!.role,
+          nowDateTime: getLocalDateTimeStr(),
+          lockedPendingPolicy: 'skip',
+          rejectPendingReason: `成员退组自动驳回待审报工：${cleanReason}`,
+          settleCoordNotePrefix: '成员退组自动收口已报工时',
+          settleRevisionReason: `成员退组收口：${cleanReason}`,
+          revokeCoordNote: '成员退组自动撤销',
+          revokeRevisionReason: `成员退组撤销：${cleanReason}`,
+          autoSettledRevokeNote: '成员退组驳回待审后自动撤销',
+          markAbnormalRevision: true,
+          includeAlreadyAutoSettled: true,
+          onlyApprovedTimesheets: false,
+          preserveManualRejections: true,
+        });
+        exitAffectedPairs.push(...exitDispRes.affectedPairs);
       }
       refreshProjectCoreBorrowed(projectId);
       for (const dId of Array.from(new Set([existing.demand_id, nextDemandId].filter(Boolean)))) {
@@ -5253,9 +4991,7 @@ projectsAndDispatchRouter.patch(
       throw err;
     }
 
-    for (const wk of exitAffectedWeeks) {
-      syncEngineerWeekOverDispatchStatus(existing.engineer_id, wk);
-    }
+    syncAffectedEngineerWeeks(exitAffectedPairs, req.user!.role);
 
     writeAuditLog({
       module: '项目组成员',
@@ -5324,27 +5060,7 @@ projectsAndDispatchRouter.post(
         projectId
       );
       if (req.body?.force === true && existCnt > 0) {
-        const newDems = db
-          .prepare(`SELECT id, job_role, exp_level, demand_headcount FROM project_role_demands WHERE project_id = ? ORDER BY id ASC`)
-          .all(projectId) as { id: number; job_role: string; exp_level: string; demand_headcount: number }[];
-        const slotUsed = new Map<number, number>();
-        const activeMems = db
-          .prepare(`SELECT id, assigned_job_role, exp_level FROM project_members WHERE project_id = ? AND member_status = '在组' ORDER BY id ASC`)
-          .all(projectId) as { id: number; assigned_job_role: string; exp_level: string }[];
-        for (const m of activeMems) {
-          const mRole = String(m.assigned_job_role || '').trim();
-          const mLvl = normalizeExpLevel(m.exp_level) || String(m.exp_level || '').trim();
-          const match =
-            newDems.find((d) => d.job_role === mRole && d.exp_level === mLvl && (slotUsed.get(d.id) || 0) < d.demand_headcount) ||
-            newDems.find((d) => d.job_role === mRole && (slotUsed.get(d.id) || 0) < d.demand_headcount) ||
-            newDems.find((d) => d.job_role === mRole && d.exp_level === mLvl) ||
-            newDems.find((d) => d.job_role === mRole);
-          if (match) {
-            slotUsed.set(match.id, (slotUsed.get(match.id) || 0) + 1);
-            db.prepare(`UPDATE project_members SET demand_id = ? WHERE id = ?`).run(match.id, m.id);
-          }
-        }
-        recalcAllProjectDemandFulfillStatuses(projectId);
+        rebindActiveMembersToDemandsInTx(projectId);
       }
       db.exec('COMMIT');
     } catch (err) {
@@ -6224,7 +5940,7 @@ projectsAndDispatchRouter.post(
       }
     }
     const now = getLocalDateTimeStr();
-    const returnedAffectedWeeks = new Set<string>();
+    const returnedAffectedPairs: AffectedEngineerWeek[] = [];
     db.exec('BEGIN');
     try {
       db.prepare(
@@ -6243,96 +5959,25 @@ projectsAndDispatchRouter.post(
       );
 
       if (decision === '已归还') {
-        const pendingRetTs = db
-          .prepare(
-            `SELECT id, engineer_id, work_date, report_cycle_type, week_code FROM timesheets
-             WHERE project_id = ? AND engineer_id = ? AND status = '待审'`
-          )
-          .all(brw.to_project_id, brw.engineer_id) as { id: number; engineer_id: number; work_date: string; report_cycle_type?: string; week_code?: string }[];
-        for (const pts of pendingRetTs) {
-          const tsMonths =
-            String(pts.report_cycle_type || '每日报工') === '每周报工' && isValidWeekCode(normalizeWeekCode(pts.week_code || ''))
-              ? Array.from(new Set(getIsoWeekDays(normalizeWeekCode(pts.week_code || '')).slice(0, 5).map((d) => d.slice(0, 7))))
-              : [String(pts.work_date || '').trim().slice(0, 7)].filter((m) => /^\d{4}-\d{2}$/.test(m));
-          if (getLockedMonthForEngineerMonths(pts.engineer_id, tsMonths, req.user!.role)) continue;
-          db.prepare(
-            `UPDATE timesheets SET status = '驳回', approver_name = ?, approved_at = ?, reject_reason = ? WHERE id = ?`
-          ).run(
-            req.user!.displayName,
-            now,
-            `Core 借用 ${brw.approval_code} 已归还自动驳回待审报工`,
-            pts.id
-          );
-        }
-        const openDisps = db
-          .prepare(
-            `SELECT * FROM dispatches
-             WHERE project_id = ? AND engineer_id = ? AND dispatch_status NOT IN ('已完成', '已撤销', '已顺延')`
-          )
-          .all(brw.to_project_id, brw.engineer_id) as Record<string, any>[];
-
-        for (const disp of openDisps) {
-          if (getLockedMonthForEngineerMonths(disp.engineer_id, extractDispatchMonths(disp), req.user!.role)) continue;
-          const repAgg = db
-            .prepare(
-              `SELECT COALESCE(SUM(hours), 0) as cum FROM timesheets WHERE dispatch_id = ? AND work_category = '项目有效工时' AND status != '驳回'`
-            )
-            .get(disp.id) as { cum: number };
-          const cumReported = Number((repAgg?.cum || 0).toFixed(2));
-          if (cumReported > 0) {
-            db.prepare(
-              `UPDATE dispatches
-               SET dispatch_hours = ?, dispatch_status = '已完成', is_auto_settled = 1, coord_status = '无需协调',
-                   coord_note = ?, revision_flag = '异常修订', revision_reason = ?
-               WHERE id = ?`
-            ).run(
-              cumReported,
-              `Core借用归还自动收口已报工时 ${cumReported}h`,
-              `Core借用 ${brw.approval_code} 已归还收口`,
-              disp.id
-            );
-          } else {
-            db.prepare(
-              `UPDATE dispatches
-               SET dispatch_status = '已撤销', coord_status = '无需协调',
-                   coord_note = 'Core借用归还自动撤销', revision_flag = '异常修订', revision_reason = ?
-               WHERE id = ?`
-            ).run(`Core借用 ${brw.approval_code} 已归还撤销`, disp.id);
-          }
-          returnedAffectedWeeks.add(disp.week_code);
-        }
-
-        const autoSettledWithPend = db
-          .prepare(
-            `SELECT id, engineer_id, week_code, dispatch_hours, dispatch_dates, plan_start_date, due_date FROM dispatches
-             WHERE project_id = ? AND engineer_id = ? AND dispatch_status = '已完成' AND COALESCE(is_auto_settled, 0) = 1`
-          )
-          .all(brw.to_project_id, brw.engineer_id) as Record<string, any>[];
-        for (const ad of autoSettledWithPend) {
-          if (getLockedMonthForEngineerMonths(ad.engineer_id, extractDispatchMonths(ad), req.user!.role)) continue;
-          const rAgg = db
-            .prepare(
-              `SELECT COALESCE(SUM(CASE WHEN status != '驳回' THEN hours ELSE 0 END), 0) as cum,
-                      SUM(CASE WHEN status = '驳回' AND COALESCE(reject_reason, '') NOT LIKE '%自动驳回%' THEN 1 ELSE 0 END) as manual_rej_cnt,
-                      COALESCE(SUM(CASE WHEN status = '驳回' AND COALESCE(reject_reason, '') NOT LIKE '%自动驳回%' THEN hours ELSE 0 END), 0) as manual_rej_h
-               FROM timesheets WHERE dispatch_id = ? AND work_category = '项目有效工时'`
-            )
-            .get(ad.id) as { cum: number; manual_rej_cnt: number; manual_rej_h: number };
-          const remCum = Number(Number(rAgg?.cum || 0).toFixed(2));
-          const manualRejCnt = Number(rAgg?.manual_rej_cnt || 0);
-          const manualRejH = Number(Number(rAgg?.manual_rej_h || 0).toFixed(2));
-          if (remCum === 0 && manualRejCnt === 0) {
-            db.prepare(
-              `UPDATE dispatches SET dispatch_status = '已撤销', coord_note = 'Core借用归还驳回待审后自动撤销' WHERE id = ?`
-            ).run(ad.id);
-          } else {
-            const targetH = Number((remCum + manualRejH).toFixed(2));
-            if (targetH > 0 && targetH < Number(ad.dispatch_hours || 0) - 1e-6) {
-              db.prepare(`UPDATE dispatches SET dispatch_hours = ? WHERE id = ?`).run(targetH, ad.id);
-            }
-          }
-          returnedAffectedWeeks.add(ad.week_code);
-        }
+        const retDispRes = settleOrRevokeDispatchesInTx({
+          projectId: Number(brw.to_project_id),
+          engineerId: Number(brw.engineer_id),
+          operatorName: req.user!.displayName,
+          operatorRole: req.user!.role,
+          nowDateTime: now,
+          lockedPendingPolicy: 'skip',
+          rejectPendingReason: `Core 借用 ${brw.approval_code} 已归还自动驳回待审报工`,
+          settleCoordNotePrefix: 'Core借用归还自动收口已报工时',
+          settleRevisionReason: `Core借用 ${brw.approval_code} 已归还收口`,
+          revokeCoordNote: 'Core借用归还自动撤销',
+          revokeRevisionReason: `Core借用 ${brw.approval_code} 已归还撤销`,
+          autoSettledRevokeNote: 'Core借用归还驳回待审后自动撤销',
+          markAbnormalRevision: true,
+          includeAlreadyAutoSettled: true,
+          onlyApprovedTimesheets: false,
+          preserveManualRejections: true,
+        });
+        returnedAffectedPairs.push(...retDispRes.affectedPairs);
 
         const activeExitedMems = db
           .prepare(
@@ -6392,24 +6037,7 @@ projectsAndDispatchRouter.post(
             `Core 借用审批 ${brw.approval_code} 通过入组`
           );
           if (matchedDemId) {
-            const demRow = db
-              .prepare(`SELECT id, demand_headcount FROM project_role_demands WHERE id = ?`)
-              .get(matchedDemId) as { id: number; demand_headcount: number } | undefined;
-            if (demRow) {
-              const inCnt = (
-                db
-                  .prepare(
-                    `SELECT COUNT(*) as c FROM project_members WHERE project_id = ? AND demand_id = ? AND member_status = '在组'`
-                  )
-                  .get(brw.to_project_id, matchedDemId) as { c: number }
-              ).c;
-              const nextFulfill =
-                inCnt >= demRow.demand_headcount ? '已到位' : inCnt > 0 ? '部分到位' : '待到位';
-              db.prepare(`UPDATE project_role_demands SET fulfill_status = ? WHERE id = ?`).run(
-                nextFulfill,
-                matchedDemId
-              );
-            }
+            recalcDemandFulfillStatus(brw.to_project_id, matchedDemId);
           }
         }
       }
@@ -6419,10 +6047,7 @@ projectsAndDispatchRouter.post(
       throw err;
     }
 
-
-    for (const wk of returnedAffectedWeeks) {
-      syncEngineerWeekOverDispatchStatus(brw.engineer_id, wk);
-    }
+    syncAffectedEngineerWeeks(returnedAffectedPairs, req.user!.role);
 
     const brwEng = db
       .prepare(`SELECT name FROM engineers WHERE id = ?`)
@@ -7060,7 +6685,7 @@ projectsAndDispatchRouter.get('/dispatches', requireAuth, (req, res) => {
     res.status(400).json({ error: `无效周次：${weekCode}` });
     return;
   }
-  const projectId = req.query.projectId ? Number(req.query.projectId) : null;
+  const projectId = parseOptionalPositiveInt(req.query.projectId) ?? null;
   const user = req.user!;
 
   const conds: string[] = [];
@@ -7550,7 +7175,7 @@ projectsAndDispatchRouter.post(
     db.exec('BEGIN');
     try {
       const inserted = insertSingleDispatchInTx(req.body, proj, req.user!.displayName, req.user!.role);
-      const quotaAfter = syncEngineerWeekOverDispatchStatus(inserted.eng.id, inserted.weekCode);
+      const quotaAfter = syncEngineerWeekOverDispatchStatus(inserted.eng.id, inserted.weekCode, req.user!.role);
       db.exec('COMMIT');
 
       writeAuditLog({
@@ -7649,7 +7274,7 @@ projectsAndDispatchRouter.post(
       );
       for (const pair of uniqPairs) {
         const [eidStr, wc] = pair.split('::');
-        const q = syncEngineerWeekOverDispatchStatus(Number(eidStr), wc);
+        const q = syncEngineerWeekOverDispatchStatus(Number(eidStr), wc, req.user!.role);
         if (q.isOverDispatched) overCount++;
       }
       db.exec('COMMIT');
@@ -8055,7 +7680,7 @@ projectsAndDispatchRouter.post(
           coordNote || '超派工减派调整',
           id
         );
-        syncEngineerWeekOverDispatchStatus(existing.engineer_id, existing.week_code);
+        syncEngineerWeekOverDispatchStatus(existing.engineer_id, existing.week_code, req.user!.role);
       });
     } else if (coordAction === '已改派') {
       if (!newEngineerId) {
@@ -8200,8 +7825,8 @@ projectsAndDispatchRouter.post(
             id
           );
         }
-        syncEngineerWeekOverDispatchStatus(existing.engineer_id, existing.week_code);
-        syncEngineerWeekOverDispatchStatus(newEng.id, existing.week_code);
+        syncEngineerWeekOverDispatchStatus(existing.engineer_id, existing.week_code, req.user!.role);
+        syncEngineerWeekOverDispatchStatus(newEng.id, existing.week_code, req.user!.role);
         db.exec('COMMIT');
       } catch (err: any) {
         db.exec('ROLLBACK');
@@ -8260,8 +7885,8 @@ projectsAndDispatchRouter.post(
           coordNote || `顺延至 ${cleanWeek}`,
           id
         );
-        syncEngineerWeekOverDispatchStatus(existing.engineer_id, existing.week_code);
-        syncEngineerWeekOverDispatchStatus(existing.engineer_id, cleanWeek);
+        syncEngineerWeekOverDispatchStatus(existing.engineer_id, existing.week_code, req.user!.role);
+        syncEngineerWeekOverDispatchStatus(existing.engineer_id, cleanWeek, req.user!.role);
         db.exec('COMMIT');
       } catch (err: any) {
         db.exec('ROLLBACK');
@@ -8277,7 +7902,7 @@ projectsAndDispatchRouter.post(
         db.prepare(
           `UPDATE dispatches SET dispatch_status = '已撤销', coord_status = '已撤销', coord_note = ? WHERE id = ?`
         ).run(coordNote || '撤销派工', id);
-        syncEngineerWeekOverDispatchStatus(existing.engineer_id, existing.week_code);
+        syncEngineerWeekOverDispatchStatus(existing.engineer_id, existing.week_code, req.user!.role);
       });
     } else {
       res.status(400).json({ error: '无效的协调动作' });
@@ -8308,7 +7933,7 @@ projectsAndDispatchRouter.get(
       res.status(400).json({ error: `无效起始周次：${startWeek}` });
       return;
     }
-    const horizon = req.query.horizon ? Number(req.query.horizon) : undefined;
+    const horizon = parseOptionalPositiveInt(req.query.horizon);
     const jobRole = String(req.query.jobRole || '');
     const rawLifecycle = String(req.query.lifecycle || 'all');
     const lifecycle = rawLifecycle === 'formal' || rawLifecycle === 'presales' ? rawLifecycle : 'all';
@@ -8393,11 +8018,11 @@ projectsAndDispatchRouter.get(
       res.status(400).json({ error: `无效起始周次：${startWeek}` });
       return;
     }
-    const horizon = req.query.horizon ? Number(req.query.horizon) : undefined;
+    const horizon = parseOptionalPositiveInt(req.query.horizon);
     const series = String(req.query.series || '');
     const keyRoleOnly = req.query.keyRoleOnly === 'true' || req.query.keyRoleOnly === '1';
     const keyRoleType = String(req.query.keyRoleType || '');
-    const projectId = req.query.projectId ? Number(req.query.projectId) : undefined;
+    const projectId = parseOptionalPositiveInt(req.query.projectId);
     const rawLifecycle = String(req.query.lifecycle || 'all');
     const lifecycle = rawLifecycle === 'formal' || rawLifecycle === 'presales' ? rawLifecycle : 'all';
     const plan = buildDemandSupplyPlan({
@@ -8482,7 +8107,7 @@ projectsAndDispatchRouter.post(
         return;
       }
     } else {
-      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(cleanPeriod)) {
+      if (!isValidMonthCode(cleanPeriod)) {
         res.status(400).json({ error: `中长期调整周期须为 YYYY-MM 月份格式：${periodKey}` });
         return;
       }
@@ -9063,7 +8688,7 @@ projectsAndDispatchRouter.get(
   requireAuth,
   requireRoles('admin', 'dispatcher', 'pm', 'hr'),
   (req, res) => {
-    const projectId = req.query.projectId ? Number(req.query.projectId) : 0;
+    const projectId = parseOptionalPositiveInt(req.query.projectId) || 0;
     const sourceType = req.query.sourceType ? String(req.query.sourceType) : '';
     const decision = req.query.decision ? String(req.query.decision) : '';
     const isPmScoped = req.user!.role === 'pm';

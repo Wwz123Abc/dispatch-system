@@ -15241,8 +15241,9 @@ async function run() {
     await runTest66({ db, req, adminToken, hrToken });
     await runTest67({ db, req, adminToken, pmToken, pm2Token, hrToken, dispToken });
     await runTest68({ db, req, adminToken, pmToken, pm2Token, hrToken, dispToken });
+    await runTest69({ db, req, adminToken, dispToken });
 
-    console.log('✅ 全部 68 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
+    console.log('✅ 全部 69 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
   } finally {
     server.close();
     try {
@@ -16857,6 +16858,1055 @@ async function runTest68(ctx: {
   }
 
   console.log('✅ Test 68 (二轮全栈深度审查 46 项修复回归验证 68a-68h) 验证通过');
+}
+
+async function runTest69(ctx: {
+  db: any;
+  req: (path: string, opts?: RequestInit, token?: string) => Promise<{ status: number; data: any; headers: Headers }>;
+  adminToken: string;
+  dispToken: string;
+}) {
+  const { db, req, adminToken } = ctx;
+  console.log('69. [v2.7.7] 共享高风险内核收敛、参数边界容错与管理员锁月同步回归验证 (69a-69h)...');
+
+  // 69a: 共享解析/校验助手边界测试 + 非法查询参数容错（杜绝 NaN 穿透）
+  {
+    const {
+      parseSafeInt,
+      parseOptionalPositiveInt,
+      isValidMonthCode,
+      parseCsvRow,
+      splitCsvRecords,
+      safeParseStringArray,
+    } = await import('./helpers.js');
+
+    assert.equal(parseSafeInt(undefined, 30, 1, 100), 30);
+    assert.equal(parseSafeInt('', 30, 1, 100), 30);
+    assert.equal(parseSafeInt('abc', 30, 1, 100), 30);
+    assert.equal(parseSafeInt('Infinity', 30, 1, 100), 30);
+    assert.equal(parseSafeInt(-5, 30, 1, 100), 1);
+    assert.equal(parseSafeInt(999, 30, 1, 100), 100);
+    assert.equal(parseSafeInt('12.9', 30, 1, 100), 12);
+
+    assert.equal(parseOptionalPositiveInt(undefined), undefined);
+    assert.equal(parseOptionalPositiveInt('abc'), undefined);
+    assert.equal(parseOptionalPositiveInt('0'), undefined);
+    assert.equal(parseOptionalPositiveInt('-3'), undefined);
+    assert.equal(parseOptionalPositiveInt('3.5'), undefined);
+    assert.equal(parseOptionalPositiveInt('42'), 42);
+
+    assert.equal(isValidMonthCode('2026-01'), true);
+    assert.equal(isValidMonthCode('2026-12'), true);
+    assert.equal(isValidMonthCode('2026-00'), false);
+    assert.equal(isValidMonthCode('2026-13'), false);
+    assert.equal(isValidMonthCode('2026-1'), false);
+    assert.equal(isValidMonthCode('abcd-01'), false);
+
+    assert.deepEqual(parseCsvRow('a,"b, ""c""", d '), ['a', 'b, "c"', 'd']);
+    assert.deepEqual(splitCsvRecords('\uFEFFh1,h2\r\n"line1\nline2",v2\r\n\r\n'), ['h1,h2', '"line1\nline2",v2']);
+    assert.deepEqual(safeParseStringArray('["A","B"]'), ['A', 'B']);
+    assert.deepEqual(safeParseStringArray('{bad json'), []);
+    assert.deepEqual(safeParseStringArray(null), []);
+
+    const edgeUrls = [
+      '/api/timesheets?limit=abc&offset=-5',
+      '/api/dispatches?projectId=abc',
+      '/api/master-plan?horizon=abc',
+      '/api/master-plan/demand-by-week?horizon=abc&projectId=-3',
+      '/api/master-plan/adjustments?projectId=abc',
+      '/api/wecom/notify-logs?limit=abc',
+      '/api/ai-assistant/admin/logs?limit=abc&offset=-9',
+      '/api/timesheets/reportable-dispatches?engineerId=abc',
+    ];
+    for (const url of edgeUrls) {
+      const r = await req(url, {}, adminToken);
+      assert.equal(r.status, 200, `69a 非法查询参数接口 ${url} 应安全降级返回 200，实际=${r.status}`);
+    }
+  }
+
+  // 69b: 统一终止内核撤销仅含手动驳回报工的自动收口单（防已终止项目永久泄漏周配额）+ 补全待审自动驳回审批留痕
+  {
+    const bizName =
+      (db.prepare(`SELECT name FROM business_lines WHERE is_active = 1 LIMIT 1`).get() as any)?.name ||
+      '新能源锂电产线';
+    const pRes = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '69b统一终止收口测试项目',
+          customerBusiness: bizName,
+          projectCategory: '技术研发类',
+          templateCategory: 'A类-全新研发',
+          leadEngineerId: 1,
+          budgetHours: 80,
+          planStartDate: '2097-05-01',
+          planD3Date: '2097-07-01',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(pRes.status, 201);
+    const projId = Number(pRes.data.id);
+    const autoDispId = Number(
+      db
+        .prepare(
+          `INSERT INTO dispatches (dispatch_code, week_code, project_id, stage_name, engineer_id, job_role, headcount, exp_level, dispatch_hours, dispatch_type, date_type, dispatch_dates, plan_start_date, due_date, report_cycle, dispatch_status, is_auto_settled, coord_status, unit_rate, created_by)
+           VALUES ('DSP-69B-AUTO', '2097-W20', ?, '需求评审', 1, '机械', 1, '资深工程师', 8, '周计划', '工作日', '["2097-05-13"]', '2097-05-13', '2097-05-17', '2097-W20', '已完成', 1, '无需协调', 500, 'admin')`
+        )
+        .run(projId).lastInsertRowid
+    );
+    const manualRejTsId = Number(
+      db
+        .prepare(
+          `INSERT INTO timesheets (timesheet_code, dispatch_id, project_id, engineer_id, week_code, work_date, hours, work_category, work_content, status, reject_reason)
+           VALUES ('TS-69B-MREJ', ?, ?, 1, '2097-W20', '2097-05-13', 8, '项目有效工时', '手动驳回待重报', '驳回', '工时内容需补充')`
+        )
+        .run(autoDispId, projId).lastInsertRowid
+    );
+    const pendTsId = Number(
+      db
+        .prepare(
+          `INSERT INTO timesheets (timesheet_code, project_id, engineer_id, week_code, work_date, hours, work_category, work_content, status)
+           VALUES ('TS-69B-PEND', ?, 1, '2097-W20', '2097-05-14', 4, '项目有效工时', '待审报工', '待审')`
+        )
+        .run(projId).lastInsertRowid
+    );
+    try {
+      const termRes = await req(
+        `/api/projects/${projId}/terminate`,
+        { method: 'POST', body: JSON.stringify({ reason: '69b统一终止验证' }) },
+        adminToken
+      );
+      assert.equal(termRes.status, 200, `69b 项目终止失败: ${JSON.stringify(termRes.data)}`);
+
+      const autoDispAfter = db
+        .prepare(`SELECT dispatch_status, coord_status, revision_flag FROM dispatches WHERE id = ?`)
+        .get(autoDispId) as any;
+      assert.equal(
+        autoDispAfter.dispatch_status,
+        '已撤销',
+        '69b: 项目终止时已自动收口单若仅存手动驳回报工，必须撤销释放周配额（已终止项目不可重批）'
+      );
+      assert.equal(autoDispAfter.coord_status, '无需协调');
+      assert.equal(autoDispAfter.revision_flag, '异常修订');
+
+      const pendAfter = db
+        .prepare(`SELECT status, approver_name, approved_at, reject_reason FROM timesheets WHERE id = ?`)
+        .get(pendTsId) as any;
+      assert.equal(pendAfter.status, '驳回');
+      assert.ok(String(pendAfter.approver_name || '').trim().length > 0, '69b: 自动驳回待审报工必须记录 approver_name');
+      assert.ok(String(pendAfter.approved_at || '').trim().length > 0, '69b: 自动驳回待审报工必须记录 approved_at');
+    } finally {
+      db.prepare(`DELETE FROM timesheets WHERE id IN (?, ?)`).run(manualRejTsId, pendTsId);
+      db.prepare(`DELETE FROM dispatches WHERE project_id = ?`).run(projId);
+      db.prepare(`DELETE FROM weekly_quotas WHERE engineer_id = 1 AND week_code = '2097-W20'`).run();
+      db.prepare(`DELETE FROM project_stages WHERE project_id = ?`).run(projId);
+      db.prepare(`DELETE FROM project_members WHERE project_id = ?`).run(projId);
+      db.prepare(`DELETE FROM projects WHERE id = ?`).run(projId);
+    }
+  }
+
+  // 69c: 管理员在已锁考勤月（未月结确认）执行减派协调时，operatorRole 必须透传并恢复同周超派工单状态
+  {
+    const bizName =
+      (db.prepare(`SELECT name FROM business_lines WHERE is_active = 1 LIMIT 1`).get() as any)?.name ||
+      '新能源锂电产线';
+    const pRes = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '69c锁月管理员超派工同步测试',
+          customerBusiness: bizName,
+          projectCategory: '技术研发类',
+          templateCategory: 'A类-全新研发',
+          leadEngineerId: 1,
+          budgetHours: 100,
+          planStartDate: '2097-06-01',
+          planD3Date: '2097-08-01',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(pRes.status, 201);
+    const projId = Number(pRes.data.id);
+    db.prepare(
+      `INSERT INTO attendance_snapshots (snapshot_code, month_code, engineer_id, should_attend_hours, actual_attend_hours, leave_hours, available_cost_hours, is_latest, is_settled)
+       VALUES ('ATT-69C-01', '2097-06', 1, 176, 176, 0, 176, 1, 1)`
+    ).run();
+    const d1Id = Number(
+      db
+        .prepare(
+          `INSERT INTO dispatches (dispatch_code, week_code, project_id, stage_name, engineer_id, job_role, headcount, exp_level, dispatch_hours, dispatch_type, date_type, dispatch_dates, plan_start_date, due_date, report_cycle, dispatch_status, coord_status, unit_rate, created_by)
+           VALUES ('DSP-69C-1', '2097-W24', ?, '需求评审', 1, '机械', 1, '资深工程师', 16, '周计划', '工作日', '["2097-06-10","2097-06-11"]', '2097-06-10', '2097-06-14', '2097-W24', '超派工待协调', '待PM确认', 500, 'admin')`
+        )
+        .run(projId).lastInsertRowid
+    );
+    const d2Id = Number(
+      db
+        .prepare(
+          `INSERT INTO dispatches (dispatch_code, week_code, project_id, stage_name, engineer_id, job_role, headcount, exp_level, dispatch_hours, dispatch_type, date_type, dispatch_dates, plan_start_date, due_date, report_cycle, dispatch_status, coord_status, unit_rate, created_by)
+           VALUES ('DSP-69C-2', '2097-W24', ?, '需求评审', 1, '机械', 1, '资深工程师', 16, '周计划', '工作日', '["2097-06-12","2097-06-13"]', '2097-06-10', '2097-06-14', '2097-W24', '超派工待协调', '待PM确认', 500, 'admin')`
+        )
+        .run(projId).lastInsertRowid
+    );
+    try {
+      const coordRes = await req(
+        `/api/dispatches/${d1Id}/coordinate`,
+        { method: 'POST', body: JSON.stringify({ coordAction: '已减派', newHours: 6, coordNote: '69c管理员锁月减派' }) },
+        adminToken
+      );
+      assert.equal(coordRes.status, 200, `69c 管理员锁月减派失败: ${JSON.stringify(coordRes.data)}`);
+
+      const d2After = db
+        .prepare(`SELECT dispatch_status, coord_status FROM dispatches WHERE id = ?`)
+        .get(d2Id) as any;
+      assert.equal(
+        d2After.dispatch_status,
+        '已派工',
+        '69c: 管理员在已锁考勤月减派后，operatorRole 应透传并自动将同周超派工单恢复为已派工'
+      );
+      assert.equal(d2After.coord_status, '无需协调');
+    } finally {
+      db.prepare(`DELETE FROM dispatches WHERE project_id = ?`).run(projId);
+      db.prepare(`DELETE FROM weekly_quotas WHERE engineer_id = 1 AND week_code = '2097-W24'`).run();
+      db.prepare(`DELETE FROM project_stages WHERE project_id = ?`).run(projId);
+      db.prepare(`DELETE FROM project_members WHERE project_id = ?`).run(projId);
+      db.prepare(`DELETE FROM projects WHERE id = ?`).run(projId);
+      db.prepare(`DELETE FROM attendance_snapshots WHERE snapshot_code = 'ATT-69C-01'`).run();
+    }
+  }
+
+  // 69d: 项目归档自动结清/撤销「超派工待协调」派工单时，必须一并清理 coord_status 为「无需协调」
+  {
+    const bizName =
+      (db.prepare(`SELECT name FROM business_lines WHERE is_active = 1 LIMIT 1`).get() as any)?.name ||
+      '新能源锂电产线';
+    const pRes = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '69d归档清理协调状态测试',
+          customerBusiness: bizName,
+          projectCategory: '技术研发类',
+          templateCategory: 'A类-全新研发',
+          leadEngineerId: 1,
+          budgetHours: 80,
+          planStartDate: '2097-07-01',
+          planD3Date: '2097-09-01',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(pRes.status, 201);
+    const projId = Number(pRes.data.id);
+    const dSettledId = Number(
+      db
+        .prepare(
+          `INSERT INTO dispatches (dispatch_code, week_code, project_id, stage_name, engineer_id, job_role, headcount, exp_level, dispatch_hours, dispatch_type, date_type, dispatch_dates, plan_start_date, due_date, report_cycle, dispatch_status, coord_status, unit_rate, created_by)
+           VALUES ('DSP-69D-S', '2097-W28', ?, '需求评审', 1, '机械', 1, '资深工程师', 16, '周计划', '工作日', '["2097-07-08"]', '2097-07-08', '2097-07-12', '2097-W28', '超派工待协调', '待PM确认', 500, 'admin')`
+        )
+        .run(projId).lastInsertRowid
+    );
+    const dRevokedId = Number(
+      db
+        .prepare(
+          `INSERT INTO dispatches (dispatch_code, week_code, project_id, stage_name, engineer_id, job_role, headcount, exp_level, dispatch_hours, dispatch_type, date_type, dispatch_dates, plan_start_date, due_date, report_cycle, dispatch_status, coord_status, unit_rate, created_by)
+           VALUES ('DSP-69D-R', '2097-W28', ?, '需求评审', 1, '机械', 1, '资深工程师', 12, '周计划', '工作日', '["2097-07-09"]', '2097-07-08', '2097-07-12', '2097-W28', '超派工待协调', '待PM确认', 500, 'admin')`
+        )
+        .run(projId).lastInsertRowid
+    );
+    const tsOkId = Number(
+      db
+        .prepare(
+          `INSERT INTO timesheets (timesheet_code, dispatch_id, project_id, engineer_id, week_code, work_date, hours, work_category, work_content, status)
+           VALUES ('TS-69D-OK', ?, ?, 1, '2097-W28', '2097-07-08', 6, '项目有效工时', '已通过工时', '通过')`
+        )
+        .run(dSettledId, projId).lastInsertRowid
+    );
+    try {
+      const archRes = await req(
+        `/api/projects/${projId}`,
+        { method: 'PATCH', body: JSON.stringify({ status: '归档' }) },
+        adminToken
+      );
+      assert.equal(archRes.status, 200);
+      const sRow = db
+        .prepare(`SELECT dispatch_status, dispatch_hours, is_auto_settled, coord_status FROM dispatches WHERE id = ?`)
+        .get(dSettledId) as any;
+      const rRow = db
+        .prepare(`SELECT dispatch_status, coord_status FROM dispatches WHERE id = ?`)
+        .get(dRevokedId) as any;
+      assert.equal(sRow.dispatch_status, '已完成');
+      assert.equal(Number(sRow.dispatch_hours), 6);
+      assert.equal(Number(sRow.is_auto_settled), 1);
+      assert.equal(sRow.coord_status, '无需协调', '69d: 归档自动结清的超派工单 coord_status 必须清为无需协调');
+      assert.equal(rRow.dispatch_status, '已撤销');
+      assert.equal(rRow.coord_status, '无需协调', '69d: 归档自动撤销的超派工单 coord_status 必须清为无需协调');
+    } finally {
+      db.prepare(`DELETE FROM timesheets WHERE id = ?`).run(tsOkId);
+      db.prepare(`DELETE FROM dispatches WHERE project_id = ?`).run(projId);
+      db.prepare(`DELETE FROM weekly_quotas WHERE engineer_id = 1 AND week_code = '2097-W28'`).run();
+      db.prepare(`DELETE FROM project_stages WHERE project_id = ?`).run(projId);
+      db.prepare(`DELETE FROM project_members WHERE project_id = ?`).run(projId);
+      db.prepare(`DELETE FROM projects WHERE id = ?`).run(projId);
+    }
+  }
+
+  // 69e: syncAutoSettledDispatchHours 排除「自动驳回」报工单（防幽灵配额泄漏）+ 锁月保护
+  {
+    const bizName =
+      (db.prepare(`SELECT name FROM business_lines WHERE is_active = 1 LIMIT 1`).get() as any)?.name ||
+      '新能源锂电产线';
+    const pRes = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '69e自动收口联动收缩与防幽灵配额测试',
+          customerBusiness: bizName,
+          projectCategory: '技术研发类',
+          templateCategory: 'A类-全新研发',
+          leadEngineerId: 1,
+          budgetHours: 80,
+          planStartDate: '2097-08-01',
+          planD3Date: '2097-10-01',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(pRes.status, 201);
+    const projId = Number(pRes.data.id);
+    const dispId = Number(
+      db
+        .prepare(
+          `INSERT INTO dispatches (dispatch_code, week_code, project_id, stage_name, engineer_id, job_role, headcount, exp_level, dispatch_hours, dispatch_type, date_type, dispatch_dates, plan_start_date, due_date, report_cycle, dispatch_status, is_auto_settled, coord_status, unit_rate, created_by)
+           VALUES ('DSP-69E-1', '2097-W33', ?, '需求评审', 1, '机械', 1, '资深工程师', 8, '周计划', '工作日', '["2097-08-14"]', '2097-08-14', '2097-08-18', '2097-W33', '已完成', 1, '无需协调', 500, 'admin')`
+        )
+        .run(projId).lastInsertRowid
+    );
+    const autoRejTsId = Number(
+      db
+        .prepare(
+          `INSERT INTO timesheets (timesheet_code, dispatch_id, project_id, engineer_id, week_code, work_date, hours, work_category, work_content, status, reject_reason)
+           VALUES ('TS-69E-AREJ', ?, ?, 1, '2097-W33', '2097-08-14', 8, '项目有效工时', '退组时自动驳回', '驳回', '成员退组自动驳回待审报工')`
+        )
+        .run(dispId, projId).lastInsertRowid
+    );
+    const activeTsId = Number(
+      db
+        .prepare(
+          `INSERT INTO timesheets (timesheet_code, dispatch_id, project_id, engineer_id, week_code, work_date, hours, work_category, work_content, status)
+           VALUES ('TS-69E-PEND', ?, ?, 1, '2097-W33', '2097-08-14', 8, '项目有效工时', '有效待审', '待审')`
+        )
+        .run(dispId, projId).lastInsertRowid
+    );
+    const mixedDispId = Number(
+      db
+        .prepare(
+          `INSERT INTO dispatches (dispatch_code, week_code, project_id, stage_name, engineer_id, job_role, headcount, exp_level, dispatch_hours, dispatch_type, date_type, dispatch_dates, plan_start_date, due_date, report_cycle, dispatch_status, is_auto_settled, coord_status, unit_rate, created_by)
+           VALUES ('DSP-69E-MIX', '2097-W33', ?, '需求评审', 1, '机械', 1, '资深工程师', 12, '周计划', '工作日', '["2097-08-15"]', '2097-08-14', '2097-08-18', '2097-W33', '已完成', 1, '无需协调', 500, 'admin')`
+        )
+        .run(projId).lastInsertRowid
+    );
+    const mixedManualRejTsId = Number(
+      db
+        .prepare(
+          `INSERT INTO timesheets (timesheet_code, dispatch_id, project_id, engineer_id, week_code, work_date, hours, work_category, work_content, status, reject_reason)
+           VALUES ('TS-69E-MREJ', ?, ?, 1, '2097-W33', '2097-08-15', 4, '项目有效工时', '人工驳回待重批', '驳回', '人工驳回：请核对明细')`
+        )
+        .run(mixedDispId, projId).lastInsertRowid
+    );
+    const mixedValidTsId = Number(
+      db
+        .prepare(
+          `INSERT INTO timesheets (timesheet_code, dispatch_id, project_id, engineer_id, week_code, work_date, hours, work_category, work_content, status)
+           VALUES ('TS-69E-MVAL', ?, ?, 1, '2097-W33', '2097-08-15', 8, '项目有效工时', '混合单有效待审', '待审')`
+        )
+        .run(mixedDispId, projId).lastInsertRowid
+    );
+    try {
+      // 1) 更正工时 8h -> 4h：存在历史「自动驳回」单不得阻断向下收缩
+      const patchRes = await req(
+        `/api/timesheets/${activeTsId}`,
+        { method: 'PATCH', body: JSON.stringify({ hours: 4 }) },
+        adminToken
+      );
+      assert.equal(patchRes.status, 200, `69e 改小工时失败: ${JSON.stringify(patchRes.data)}`);
+      const dAfterShrink = db
+        .prepare(`SELECT dispatch_status, dispatch_hours FROM dispatches WHERE id = ?`)
+        .get(dispId) as any;
+      assert.equal(dAfterShrink.dispatch_status, '已完成');
+      assert.equal(
+        Number(dAfterShrink.dispatch_hours),
+        4,
+        '69e: 自动收口单仅存历史自动驳回单时，有效工时减至 4h 必须收缩派工上限为 4h'
+      );
+
+      // 2) 撤回唯一有效报工：无人工驳回单时必须撤销自动收口派工并释放配额
+      const delRes = await req(`/api/timesheets/${activeTsId}`, { method: 'DELETE' }, adminToken);
+      assert.equal(delRes.status, 200, `69e 撤回报工失败: ${JSON.stringify(delRes.data)}`);
+      const dAfterRevoke = db
+        .prepare(`SELECT dispatch_status, coord_status FROM dispatches WHERE id = ?`)
+        .get(dispId) as any;
+      assert.equal(
+        dAfterRevoke.dispatch_status,
+        '已撤销',
+        '69e: 唯一有效报工撤回且无人工驳回单时，自动收口单必须自动撤销以释放配额'
+      );
+      assert.equal(dAfterRevoke.coord_status, '无需协调');
+
+      // 3) 混合有效(8h)+人工驳回(4h)的自动收口单(12h)：改小有效工时 8h->2h 应精确收缩至 6h；删除有效工时后收缩至 4h（仅保留人工驳回待重批上限）
+      const patchMixedRes = await req(
+        `/api/timesheets/${mixedValidTsId}`,
+        { method: 'PATCH', body: JSON.stringify({ hours: 2 }) },
+        adminToken
+      );
+      assert.equal(patchMixedRes.status, 200, `69e 混合单改小工时失败: ${JSON.stringify(patchMixedRes.data)}`);
+      const mAfterPatch = db
+        .prepare(`SELECT dispatch_status, dispatch_hours FROM dispatches WHERE id = ?`)
+        .get(mixedDispId) as any;
+      assert.equal(mAfterPatch.dispatch_status, '已完成');
+      assert.equal(
+        Number(mAfterPatch.dispatch_hours),
+        6,
+        '69e: 含人工驳回(4h)的自动收口单将有效工时从 8h 改小至 2h 时，必须收缩上限为 6h（2h+4h）'
+      );
+
+      const delMixedRes = await req(`/api/timesheets/${mixedValidTsId}`, { method: 'DELETE' }, adminToken);
+      assert.equal(delMixedRes.status, 200, `69e 混合单撤回有效报工失败: ${JSON.stringify(delMixedRes.data)}`);
+      const mAfterDel = db
+        .prepare(`SELECT dispatch_status, dispatch_hours FROM dispatches WHERE id = ?`)
+        .get(mixedDispId) as any;
+      assert.equal(mAfterDel.dispatch_status, '已完成');
+      assert.equal(
+        Number(mAfterDel.dispatch_hours),
+        4,
+        '69e: 含人工驳回(4h)的自动收口单删除有效报工后，必须收缩上限至 4h 且保留已完成状态待重批'
+      );
+    } finally {
+      db.prepare(`DELETE FROM timesheets WHERE id IN (?, ?, ?, ?)`).run(
+        autoRejTsId,
+        activeTsId,
+        mixedManualRejTsId,
+        mixedValidTsId
+      );
+      db.prepare(`DELETE FROM dispatches WHERE project_id = ?`).run(projId);
+      db.prepare(`DELETE FROM weekly_quotas WHERE engineer_id = 1 AND week_code = '2097-W33'`).run();
+      db.prepare(`DELETE FROM project_stages WHERE project_id = ?`).run(projId);
+      db.prepare(`DELETE FROM project_members WHERE project_id = ?`).run(projId);
+      db.prepare(`DELETE FROM projects WHERE id = ?`).run(projId);
+    }
+  }
+
+  // 69f: 主计划中止（POST /api/master-plan/apply targetStatus='已终止'）锁月原子回滚 + 撤销自动收口单计入 revokedDispatches
+  {
+    const bizName =
+      (db.prepare(`SELECT name FROM business_lines WHERE is_active = 1 LIMIT 1`).get() as any)?.name ||
+      '新能源锂电产线';
+    const pRes = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '69f主计划中止回滚与计数测试',
+          customerBusiness: bizName,
+          projectCategory: '技术研发类',
+          templateCategory: 'A类-全新研发',
+          leadEngineerId: 1,
+          budgetHours: 80,
+          planStartDate: '2097-09-01',
+          planD3Date: '2097-11-01',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(pRes.status, 201);
+    const projId = Number(pRes.data.id);
+    const snapId = Number(
+      db
+        .prepare(
+          `INSERT INTO attendance_snapshots (snapshot_code, month_code, engineer_id, should_attend_hours, actual_attend_hours, leave_hours, available_cost_hours, is_latest, is_settled)
+           VALUES ('ATT-69F-1', '2097-09', 1, 176, 176, 0, 176, 1, 1)`
+        )
+        .run().lastInsertRowid
+    );
+    const msId = Number(
+      db
+        .prepare(
+          `INSERT INTO monthly_settlements (settlement_code, month_code, engineer_id, snapshot_id, attendance_available_hours, is_confirmed)
+           VALUES ('STL-69F-1', '2097-09', 1, ?, 176, 1)`
+        )
+        .run(snapId).lastInsertRowid
+    );
+    const autoDispId = Number(
+      db
+        .prepare(
+          `INSERT INTO dispatches (dispatch_code, week_code, project_id, stage_name, engineer_id, job_role, headcount, exp_level, dispatch_hours, dispatch_type, date_type, dispatch_dates, plan_start_date, due_date, report_cycle, dispatch_status, is_auto_settled, coord_status, unit_rate, created_by)
+           VALUES ('DSP-69F-AUTO', '2097-W37', ?, '需求评审', 1, '机械', 1, '资深工程师', 8, '周计划', '工作日', '["2097-09-12"]', '2097-09-12', '2097-09-15', '2097-W37', '已完成', 1, '无需协调', 500, 'admin')`
+        )
+        .run(projId).lastInsertRowid
+    );
+    const lockedPendTsId = Number(
+      db
+        .prepare(
+          `INSERT INTO timesheets (timesheet_code, dispatch_id, project_id, engineer_id, week_code, work_date, hours, work_category, work_content, status)
+           VALUES ('TS-69F-LPEND', ?, ?, 1, '2097-W37', '2097-09-12', 8, '项目有效工时', '锁月待审', '待审')`
+        )
+        .run(autoDispId, projId).lastInsertRowid
+    );
+    try {
+      // 1) 已确认锁月存在待审报工时，主计划终止必须整单拦截并原子回滚
+      const blockedMp = await req(
+        '/api/master-plan/apply',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            sourceType: 'manual_drag',
+            items: [],
+            projectStatusChanges: [
+              { projectId: projId, targetStatus: '已终止', decision: '采纳', reason: '69f锁月阻断测试' },
+            ],
+          }),
+        },
+        adminToken
+      );
+      assert.equal(blockedMp.status, 400, `69f 主计划中止命中已锁月待审报工应返回 400，实际=${blockedMp.status}`);
+      const pStillActive = db.prepare(`SELECT status FROM projects WHERE id = ?`).get(projId) as any;
+      assert.equal(pStillActive.status, '进行中', '69f: 主计划中止回滚后项目状态不得变更');
+
+      // 2) 解除月结确认后执行项目中止，自动收口单撤销必须准确计入 revokedDispatches 且记录异常修订
+      db.prepare(`DELETE FROM monthly_settlements WHERE id = ?`).run(msId);
+      const termOk = await req(
+        `/api/projects/${projId}/terminate`,
+        { method: 'POST', body: JSON.stringify({ reason: '69f解锁后终止计数' }) },
+        adminToken
+      );
+      assert.equal(termOk.status, 200, `69f 解锁后终止失败: ${JSON.stringify(termOk.data)}`);
+      assert.equal(Number(termOk.data.revokedDispatches), 1, '69f: 撤销已自动收口派工必须计入 revokedDispatches');
+      const dRevRow = db
+        .prepare(`SELECT dispatch_status, revision_flag, coord_status FROM dispatches WHERE id = ?`)
+        .get(autoDispId) as any;
+      assert.equal(dRevRow.dispatch_status, '已撤销');
+      assert.equal(dRevRow.revision_flag, '异常修订');
+      assert.equal(dRevRow.coord_status, '无需协调');
+    } finally {
+      db.prepare(`DELETE FROM timesheets WHERE id = ?`).run(lockedPendTsId);
+      db.prepare(`DELETE FROM dispatches WHERE project_id = ?`).run(projId);
+      db.prepare(`DELETE FROM weekly_quotas WHERE engineer_id = 1 AND week_code = '2097-W37'`).run();
+      db.prepare(`DELETE FROM monthly_settlements WHERE id = ?`).run(msId);
+      db.prepare(`DELETE FROM attendance_snapshots WHERE id = ?`).run(snapId);
+      db.prepare(`DELETE FROM master_plan_adjustments WHERE project_id = ?`).run(projId);
+      db.prepare(`DELETE FROM project_stages WHERE project_id = ?`).run(projId);
+      db.prepare(`DELETE FROM project_members WHERE project_id = ?`).run(projId);
+      db.prepare(`DELETE FROM projects WHERE id = ?`).run(projId);
+    }
+  }
+
+  // 69g: 共享 splitCsvRecords 支持考勤快照 CSV 引号内换行字段不拆行
+  {
+    const eng1 = db.prepare(`SELECT engineer_code, name FROM engineers WHERE id = 1`).get() as {
+      engineer_code: string;
+      name: string;
+    };
+    const csvWithMultilineSource = [
+      '工号,姓名,月份,应出勤工时,实际出勤工时,请假工时,来源',
+      `${eng1.engineer_code},${eng1.name},2097-11,176,176,0,"钉钉导出\n多行备注"`,
+    ].join('\r\n');
+    try {
+      const impRes = await req(
+        '/api/attendance-snapshots/import-csv',
+        {
+          method: 'POST',
+          body: JSON.stringify({ csvText: csvWithMultilineSource, monthCode: '2097-11' }),
+        },
+        adminToken
+      );
+      assert.equal(impRes.status, 200, `69g 多行引号 CSV 导入失败: ${JSON.stringify(impRes.data)}`);
+      assert.equal(Number(impRes.data.imported), 1, '69g: 引号内含换行的 CSV 行应被整体解析为 1 条记录');
+      assert.equal((impRes.data.errors || []).length, 0, `69g: 不应产生拆行错误: ${JSON.stringify(impRes.data.errors)}`);
+    } finally {
+      db.prepare(`DELETE FROM attendance_snapshots WHERE engineer_id = 1 AND month_code = '2097-11'`).run();
+    }
+  }
+
+  // 69h: 项目中止/主计划中止对 is_auto_settled=1 且含人工驳回报工单必须释放配额（不保留人工驳回），成员退组仍保留人工驳回待重批
+  {
+    const bizName =
+      (db.prepare(`SELECT name FROM business_lines WHERE is_active = 1 LIMIT 1`).get() as any)?.name ||
+      '新能源锂电产线';
+
+    // 1) POST /api/projects/:id/terminate: 含纯人工驳回单 -> 撤销；含通过(4h)+人工驳回(8h) -> 收缩至 4h，释放周配额
+    const pTermRes = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '69h项目中止释放人工驳回自动收口配额测试',
+          customerBusiness: bizName,
+          projectCategory: '技术研发类',
+          templateCategory: 'A类-全新研发',
+          leadEngineerId: 1,
+          budgetHours: 100,
+          planStartDate: '2097-10-01',
+          planD3Date: '2097-12-01',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(pTermRes.status, 201);
+    const pTermId = Number(pTermRes.data.id);
+    const dRejOnlyId = Number(
+      db
+        .prepare(
+          `INSERT INTO dispatches (dispatch_code, week_code, project_id, stage_name, engineer_id, job_role, headcount, exp_level, dispatch_hours, dispatch_type, date_type, dispatch_dates, plan_start_date, due_date, report_cycle, dispatch_status, is_auto_settled, coord_status, unit_rate, created_by)
+           VALUES ('DSP-69H-REJONLY', '2097-W42', ?, '需求评审', 1, '机械', 1, '资深工程师', 8, '周计划', '工作日', '["2097-10-14"]', '2097-10-14', '2097-10-18', '2097-W42', '已完成', 1, '无需协调', 500, 'admin')`
+        )
+        .run(pTermId).lastInsertRowid
+    );
+    const dMixedId = Number(
+      db
+        .prepare(
+          `INSERT INTO dispatches (dispatch_code, week_code, project_id, stage_name, engineer_id, job_role, headcount, exp_level, dispatch_hours, dispatch_type, date_type, dispatch_dates, plan_start_date, due_date, report_cycle, dispatch_status, is_auto_settled, coord_status, unit_rate, created_by)
+           VALUES ('DSP-69H-MIXED', '2097-W42', ?, '需求评审', 1, '机械', 1, '资深工程师', 12, '周计划', '工作日', '["2097-10-15"]', '2097-10-14', '2097-10-18', '2097-W42', '已完成', 1, '无需协调', 500, 'admin')`
+        )
+        .run(pTermId).lastInsertRowid
+    );
+    const tsRejOnlyId = Number(
+      db
+        .prepare(
+          `INSERT INTO timesheets (timesheet_code, dispatch_id, project_id, engineer_id, week_code, work_date, hours, work_category, work_content, status, reject_reason)
+           VALUES ('TS-69H-MREJ1', ?, ?, 1, '2097-W42', '2097-10-14', 8, '项目有效工时', '人工驳回报工', '驳回', '人工驳回：工时核验有误')`
+        )
+        .run(dRejOnlyId, pTermId).lastInsertRowid
+    );
+    const tsOkId = Number(
+      db
+        .prepare(
+          `INSERT INTO timesheets (timesheet_code, dispatch_id, project_id, engineer_id, week_code, work_date, hours, work_category, work_content, status)
+           VALUES ('TS-69H-OK', ?, ?, 1, '2097-W42', '2097-10-15', 4, '项目有效工时', '已通过工时', '通过')`
+        )
+        .run(dMixedId, pTermId).lastInsertRowid
+    );
+    const tsMixedRejId = Number(
+      db
+        .prepare(
+          `INSERT INTO timesheets (timesheet_code, dispatch_id, project_id, engineer_id, week_code, work_date, hours, work_category, work_content, status, reject_reason)
+           VALUES ('TS-69H-MREJ2', ?, ?, 1, '2097-W42', '2097-10-15', 8, '项目有效工时', '人工驳回拆分项', '驳回', '人工驳回：拆分口径不符')`
+        )
+        .run(dMixedId, pTermId).lastInsertRowid
+    );
+
+    // 2) POST /api/master-plan/apply targetStatus='已终止': 同样释放人工驳回对应的自动收口派工
+    const pMpRes = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '69h主计划中止释放人工驳回自动收口测试',
+          customerBusiness: bizName,
+          projectCategory: '技术研发类',
+          templateCategory: 'A类-全新研发',
+          leadEngineerId: 1,
+          budgetHours: 80,
+          planStartDate: '2097-10-01',
+          planD3Date: '2097-12-01',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(pMpRes.status, 201);
+    const pMpId = Number(pMpRes.data.id);
+    const dMpAutoId = Number(
+      db
+        .prepare(
+          `INSERT INTO dispatches (dispatch_code, week_code, project_id, stage_name, engineer_id, job_role, headcount, exp_level, dispatch_hours, dispatch_type, date_type, dispatch_dates, plan_start_date, due_date, report_cycle, dispatch_status, is_auto_settled, coord_status, unit_rate, created_by)
+           VALUES ('DSP-69H-MP', '2097-W43', ?, '需求评审', 1, '机械', 1, '资深工程师', 8, '周计划', '工作日', '["2097-10-21"]', '2097-10-21', '2097-10-25', '2097-W43', '已完成', 1, '无需协调', 500, 'admin')`
+        )
+        .run(pMpId).lastInsertRowid
+    );
+    const tsMpRejId = Number(
+      db
+        .prepare(
+          `INSERT INTO timesheets (timesheet_code, dispatch_id, project_id, engineer_id, week_code, work_date, hours, work_category, work_content, status, reject_reason)
+           VALUES ('TS-69H-MPREJ', ?, ?, 1, '2097-W43', '2097-10-21', 8, '项目有效工时', '主计划中止人工驳回单', '驳回', '人工驳回：待补充说明')`
+        )
+        .run(dMpAutoId, pMpId).lastInsertRowid
+    );
+
+    // 3) 对照：在研项目成员退组（preserveManualRejections=true）仍保留人工驳回报工对应的自动收口派工上限
+    const pExitRes = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '69h成员退组保留人工驳回待重批对照测试',
+          customerBusiness: bizName,
+          projectCategory: '技术研发类',
+          templateCategory: 'A类-全新研发',
+          leadEngineerId: 1,
+          budgetHours: 80,
+          planStartDate: '2097-10-01',
+          planD3Date: '2097-12-01',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(pExitRes.status, 201);
+    const pExitId = Number(pExitRes.data.id);
+    const exitEngRow = db
+      .prepare(
+        `SELECT id FROM engineers
+         WHERE is_active = 1 AND id != 1 AND (resource_type = 'FLOAT' OR home_business = ?)
+         ORDER BY id ASC LIMIT 1`
+      )
+      .get(bizName) as { id: number } | undefined;
+    assert.ok(exitEngRow?.id, '69h: 未找到可用于退组对照测试的在岗工程师');
+    const exitEngId = Number(exitEngRow.id);
+    const addMemRes = await req(
+      `/api/projects/${pExitId}/members`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: exitEngId,
+          memberRole: '协助工程师',
+          assignedJobRole: '机械',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(addMemRes.status, 201, `69h 加人失败: ${JSON.stringify(addMemRes.data)}`);
+    const exitMemberId = Number(addMemRes.data.id);
+    const dExitAutoId = Number(
+      db
+        .prepare(
+          `INSERT INTO dispatches (dispatch_code, week_code, project_id, stage_name, engineer_id, job_role, headcount, exp_level, dispatch_hours, dispatch_type, date_type, dispatch_dates, plan_start_date, due_date, report_cycle, dispatch_status, is_auto_settled, coord_status, unit_rate, created_by)
+           VALUES ('DSP-69H-EXIT', '2097-W44', ?, '需求评审', ?, '机械', 1, '工程师', 8, '周计划', '工作日', '["2097-10-28"]', '2097-10-28', '2097-11-01', '2097-W44', '已完成', 1, '无需协调', 400, 'admin')`
+        )
+        .run(pExitId, exitEngId).lastInsertRowid
+    );
+    const tsExitRejId = Number(
+      db
+        .prepare(
+          `INSERT INTO timesheets (timesheet_code, dispatch_id, project_id, engineer_id, week_code, work_date, hours, work_category, work_content, status, reject_reason)
+           VALUES ('TS-69H-EXREJ', ?, ?, ?, '2097-W44', '2097-10-28', 8, '项目有效工时', '退组前人工驳回待重批', '驳回', '人工驳回：请核对任务描述')`
+        )
+        .run(dExitAutoId, pExitId, exitEngId).lastInsertRowid
+    );
+
+    // 4) 对照：在研项目 Core 借用归还（preserveManualRejections=true）同样保留人工驳回报工对应的自动收口派工上限
+    const coreEngRow = db
+      .prepare(
+        `SELECT id, home_business FROM engineers
+         WHERE is_active = 1 AND resource_type = 'CORE' AND TRIM(COALESCE(home_business, '')) != ''
+         ORDER BY id ASC LIMIT 1`
+      )
+      .get() as { id: number; home_business: string } | undefined;
+    assert.ok(coreEngRow?.id, '69h: 未找到可用于 Core 借用归还对照测试的在岗 CORE 工程师');
+    const coreEngId = Number(coreEngRow.id);
+    const otherBizRow = db
+      .prepare(
+        `SELECT name FROM business_lines WHERE is_active = 1 AND name != ? ORDER BY id ASC LIMIT 1`
+      )
+      .get(coreEngRow.home_business) as { name: string } | undefined;
+    assert.ok(otherBizRow?.name, '69h: 未找到跨业务线用于 Core 借用归还对照测试');
+    const leadForBrwRow = db
+      .prepare(
+        `SELECT id FROM engineers
+         WHERE is_active = 1 AND id != ? AND (resource_type = 'FLOAT' OR home_business = ?)
+         ORDER BY id ASC LIMIT 1`
+      )
+      .get(coreEngId, otherBizRow.name) as { id: number } | undefined;
+    assert.ok(leadForBrwRow?.id, '69h: 未找到可用于 Core 借用归还对照项目的主责工程师');
+    const pBrwRes = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '69hCore借用归还保留人工驳回待重批对照测试',
+          customerBusiness: otherBizRow.name,
+          projectCategory: '技术研发类',
+          templateCategory: 'A类-全新研发',
+          leadEngineerId: Number(leadForBrwRow.id),
+          budgetHours: 80,
+          planStartDate: '2097-10-01',
+          planD3Date: '2097-12-01',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(pBrwRes.status, 201, `69h Core借用对照立项失败: ${JSON.stringify(pBrwRes.data)}`);
+    const pBrwId = Number(pBrwRes.data.id);
+    const brwCreateRes = await req(
+      '/api/borrow-requests',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          engineerId: coreEngId,
+          toProjectId: pBrwId,
+          startDate: '2097-11-01',
+          expectedReturnDate: '2097-11-20',
+          assignedJobRole: '机械',
+          riskAssessment: '69h Core借用归还保留人工驳回对照测试',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(brwCreateRes.status, 201, `69h 创建Core借用申请失败: ${JSON.stringify(brwCreateRes.data)}`);
+    const brwId = Number(brwCreateRes.data.id);
+    const brwApproveRes = await req(
+      `/api/borrow-requests/${brwId}/review`,
+      { method: 'POST', body: JSON.stringify({ decision: '通过', comment: '69h批准借用' }) },
+      adminToken
+    );
+    assert.equal(brwApproveRes.status, 200, `69h 审批通过Core借用失败: ${JSON.stringify(brwApproveRes.data)}`);
+    const dBrwAutoId = Number(
+      db
+        .prepare(
+          `INSERT INTO dispatches (dispatch_code, week_code, project_id, stage_name, engineer_id, job_role, headcount, exp_level, dispatch_hours, dispatch_type, date_type, dispatch_dates, plan_start_date, due_date, report_cycle, dispatch_status, is_auto_settled, coord_status, unit_rate, created_by)
+           VALUES ('DSP-69H-BRW', '2097-W45', ?, '需求评审', ?, '机械', 1, '资深工程师', 8, '周计划', '工作日', '["2097-11-04"]', '2097-11-04', '2097-11-08', '2097-W45', '已完成', 1, '无需协调', 500, 'admin')`
+        )
+        .run(pBrwId, coreEngId).lastInsertRowid
+    );
+    const tsBrwRejId = Number(
+      db
+        .prepare(
+          `INSERT INTO timesheets (timesheet_code, dispatch_id, project_id, engineer_id, week_code, work_date, hours, work_category, work_content, status, reject_reason)
+           VALUES ('TS-69H-BRWREJ', ?, ?, ?, '2097-W45', '2097-11-04', 8, '项目有效工时', '归还前人工驳回待重批', '驳回', '人工驳回：请核对工时明细')`
+        )
+        .run(dBrwAutoId, pBrwId, coreEngId).lastInsertRowid
+    );
+
+    // 5) 项目归档（终态不可重批）：对已有 is_auto_settled=1 且含人工驳回单同样必须撤销/收缩，防止虚增归档项目派工统计
+    const pArchRes = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '69h项目归档清理人工驳回自动收口单测试',
+          customerBusiness: bizName,
+          projectCategory: '技术研发类',
+          templateCategory: 'A类-全新研发',
+          leadEngineerId: 1,
+          budgetHours: 100,
+          planStartDate: '2097-11-01',
+          planD3Date: '2097-12-20',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(pArchRes.status, 201);
+    const pArchId = Number(pArchRes.data.id);
+    const dArchRejOnlyId = Number(
+      db
+        .prepare(
+          `INSERT INTO dispatches (dispatch_code, week_code, project_id, stage_name, engineer_id, job_role, headcount, exp_level, dispatch_hours, dispatch_type, date_type, dispatch_dates, plan_start_date, due_date, report_cycle, dispatch_status, is_auto_settled, coord_status, unit_rate, created_by)
+           VALUES ('DSP-69H-AREJ', '2097-W46', ?, '需求评审', 1, '机械', 1, '资深工程师', 8, '周计划', '工作日', '["2097-11-11"]', '2097-11-11', '2097-11-15', '2097-W46', '已完成', 1, '无需协调', 500, 'admin')`
+        )
+        .run(pArchId).lastInsertRowid
+    );
+    const dArchMixedId = Number(
+      db
+        .prepare(
+          `INSERT INTO dispatches (dispatch_code, week_code, project_id, stage_name, engineer_id, job_role, headcount, exp_level, dispatch_hours, dispatch_type, date_type, dispatch_dates, plan_start_date, due_date, report_cycle, dispatch_status, is_auto_settled, coord_status, unit_rate, created_by)
+           VALUES ('DSP-69H-AMIX', '2097-W46', ?, '需求评审', 1, '机械', 1, '资深工程师', 12, '周计划', '工作日', '["2097-11-12"]', '2097-11-11', '2097-11-15', '2097-W46', '已完成', 1, '无需协调', 500, 'admin')`
+        )
+        .run(pArchId).lastInsertRowid
+    );
+    const tsArchRejOnlyId = Number(
+      db
+        .prepare(
+          `INSERT INTO timesheets (timesheet_code, dispatch_id, project_id, engineer_id, week_code, work_date, hours, work_category, work_content, status, reject_reason)
+           VALUES ('TS-69H-AREJ1', ?, ?, 1, '2097-W46', '2097-11-11', 8, '项目有效工时', '归档前人工驳回', '驳回', '人工驳回：工时核验有误')`
+        )
+        .run(dArchRejOnlyId, pArchId).lastInsertRowid
+    );
+    const tsArchOkId = Number(
+      db
+        .prepare(
+          `INSERT INTO timesheets (timesheet_code, dispatch_id, project_id, engineer_id, week_code, work_date, hours, work_category, work_content, status)
+           VALUES ('TS-69H-AOK', ?, ?, 1, '2097-W46', '2097-11-12', 4, '项目有效工时', '归档已通过工时', '通过')`
+        )
+        .run(dArchMixedId, pArchId).lastInsertRowid
+    );
+    const tsArchMixedRejId = Number(
+      db
+        .prepare(
+          `INSERT INTO timesheets (timesheet_code, dispatch_id, project_id, engineer_id, week_code, work_date, hours, work_category, work_content, status, reject_reason)
+           VALUES ('TS-69H-AREJ2', ?, ?, 1, '2097-W46', '2097-11-12', 8, '项目有效工时', '归档前人工驳回拆分', '驳回', '人工驳回：口径不符')`
+        )
+        .run(dArchMixedId, pArchId).lastInsertRowid
+    );
+
+    try {
+      const termRes = await req(
+        `/api/projects/${pTermId}/terminate`,
+        { method: 'POST', body: JSON.stringify({ reason: '69h项目中止释放人工驳回上限' }) },
+        adminToken
+      );
+      assert.equal(termRes.status, 200, `69h 项目中止失败: ${JSON.stringify(termRes.data)}`);
+      assert.equal(Number(termRes.data.revokedDispatches), 1, '69h: 纯人工驳回自动收口单应撤销并计入 revokedDispatches');
+      assert.equal(Number(termRes.data.settledDispatches), 1, '69h: 混合人工驳回自动收口单收缩工时应计入 settledDispatches');
+
+      const dRejOnlyAfter = db
+        .prepare(`SELECT dispatch_status, coord_status, revision_flag FROM dispatches WHERE id = ?`)
+        .get(dRejOnlyId) as any;
+      assert.equal(
+        dRejOnlyAfter.dispatch_status,
+        '已撤销',
+        '69h: 项目中止时 is_auto_settled=1 且仅存人工驳回报工单的派工必须自动撤销，不得永久占用周配额'
+      );
+      assert.equal(dRejOnlyAfter.coord_status, '无需协调');
+      assert.equal(dRejOnlyAfter.revision_flag, '异常修订');
+
+      const dMixedAfter = db
+        .prepare(`SELECT dispatch_status, dispatch_hours, coord_status, coord_note, revision_flag FROM dispatches WHERE id = ?`)
+        .get(dMixedId) as any;
+      assert.equal(dMixedAfter.dispatch_status, '已完成');
+      assert.equal(
+        Number(dMixedAfter.dispatch_hours),
+        4,
+        '69h: 项目中止时含通过(4h)+人工驳回(8h)的自动收口单必须收缩至 4h，不得保留人工驳回工时'
+      );
+      assert.equal(dMixedAfter.coord_status, '无需协调');
+      assert.equal(dMixedAfter.revision_flag, '异常修订');
+      assert.ok(String(dMixedAfter.coord_note || '').includes('4h'), '69h: 自动收口单收缩后 coord_note 应同步刷新为 4h');
+
+      const { getEngineerWeeklyQuotaSummary } = await import('./helpers.js');
+      const qAfterTerm = getEngineerWeeklyQuotaSummary(1, '2097-W42', { readonly: true });
+      assert.equal(
+        Number(qAfterTerm.dispatchedHours),
+        4,
+        '69h: 项目中止后周配额 dispatchedHours 应同步释放至 4h'
+      );
+
+      // 重启项目回到「进行中」后，d.dispatch_hours 直接计入周配额，仍须精准等于 4h（验证未复活泄漏工时）
+      const restartRes = await req(
+        `/api/projects/${pTermId}/restart`,
+        { method: 'POST', body: JSON.stringify({ reason: '69h重启验证无幽灵配额复活' }) },
+        adminToken
+      );
+      assert.equal(restartRes.status, 200, `69h 项目重启失败: ${JSON.stringify(restartRes.data)}`);
+      const qAfterRestart = getEngineerWeeklyQuotaSummary(1, '2097-W42', { readonly: true });
+      assert.equal(
+        Number(qAfterRestart.dispatchedHours),
+        4,
+        '69h: 项目中止后重启回到进行中，周配额 dispatchedHours 仍须保持 4h，不得复活历史驳回泄漏工时'
+      );
+
+      const mpTermRes = await req(
+        '/api/master-plan/apply',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            sourceType: 'manual_drag',
+            items: [],
+            projectStatusChanges: [
+              { projectId: pMpId, targetStatus: '已终止', decision: '采纳', reason: '69h主计划中止释放人工驳回上限' },
+            ],
+          }),
+        },
+        adminToken
+      );
+      assert.equal(mpTermRes.status, 200, `69h 主计划中止失败: ${JSON.stringify(mpTermRes.data)}`);
+      const dMpAfter = db
+        .prepare(`SELECT dispatch_status, coord_status, revision_flag FROM dispatches WHERE id = ?`)
+        .get(dMpAutoId) as any;
+      assert.equal(
+        dMpAfter.dispatch_status,
+        '已撤销',
+        '69h: 主计划中止同样必须撤销仅存人工驳回报工单的自动收口派工'
+      );
+      assert.equal(dMpAfter.coord_status, '无需协调');
+      assert.equal(dMpAfter.revision_flag, '异常修订');
+
+      const exitRes = await req(
+        `/api/projects/${pExitId}/members/${exitMemberId}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ memberStatus: '已退出', changeReason: '69h退组保留人工驳回对照' }),
+        },
+        adminToken
+      );
+      assert.equal(exitRes.status, 200, `69h 成员退组失败: ${JSON.stringify(exitRes.data)}`);
+      const dExitAfter = db
+        .prepare(`SELECT dispatch_status, dispatch_hours FROM dispatches WHERE id = ?`)
+        .get(dExitAutoId) as any;
+      assert.equal(
+        dExitAfter.dispatch_status,
+        '已完成',
+        '69h: 在研项目成员退组仍须保留含人工驳回报工的自动收口派工以待后续重批'
+      );
+      assert.equal(Number(dExitAfter.dispatch_hours), 8);
+
+      const brwReturnRes = await req(
+        `/api/borrow-requests/${brwId}/review`,
+        { method: 'POST', body: JSON.stringify({ decision: '已归还', comment: '69h借用归还对照' }) },
+        adminToken
+      );
+      assert.equal(brwReturnRes.status, 200, `69h Core借用归还失败: ${JSON.stringify(brwReturnRes.data)}`);
+      const dBrwAfter = db
+        .prepare(`SELECT dispatch_status, dispatch_hours FROM dispatches WHERE id = ?`)
+        .get(dBrwAutoId) as any;
+      assert.equal(
+        dBrwAfter.dispatch_status,
+        '已完成',
+        '69h: 在研项目 Core 借用归还仍须保留含人工驳回报工的自动收口派工以待后续重批'
+      );
+      assert.equal(Number(dBrwAfter.dispatch_hours), 8);
+
+      const archRes = await req(
+        `/api/projects/${pArchId}`,
+        { method: 'PATCH', body: JSON.stringify({ status: '归档' }) },
+        adminToken
+      );
+      assert.equal(archRes.status, 200, `69h 项目归档失败: ${JSON.stringify(archRes.data)}`);
+      const dArchRejAfter = db
+        .prepare(`SELECT dispatch_status, coord_status FROM dispatches WHERE id = ?`)
+        .get(dArchRejOnlyId) as any;
+      assert.equal(
+        dArchRejAfter.dispatch_status,
+        '已撤销',
+        '69h: 项目归档时 is_auto_settled=1 且仅存人工驳回报工的派工必须自动撤销'
+      );
+      assert.equal(dArchRejAfter.coord_status, '无需协调');
+      const dArchMixAfter = db
+        .prepare(`SELECT dispatch_status, dispatch_hours, coord_status FROM dispatches WHERE id = ?`)
+        .get(dArchMixedId) as any;
+      assert.equal(dArchMixAfter.dispatch_status, '已完成');
+      assert.equal(
+        Number(dArchMixAfter.dispatch_hours),
+        4,
+        '69h: 项目归档时含通过(4h)+人工驳回(8h)的自动收口单必须收缩至 4h，避免虚增归档派工统计'
+      );
+      assert.equal(dArchMixAfter.coord_status, '无需协调');
+    } finally {
+      db.prepare(`DELETE FROM timesheets WHERE id IN (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        tsRejOnlyId,
+        tsOkId,
+        tsMixedRejId,
+        tsMpRejId,
+        tsExitRejId,
+        tsBrwRejId,
+        tsArchRejOnlyId,
+        tsArchOkId,
+        tsArchMixedRejId
+      );
+      db.prepare(`DELETE FROM dispatches WHERE project_id IN (?, ?, ?, ?, ?)`).run(pTermId, pMpId, pExitId, pBrwId, pArchId);
+      db.prepare(`DELETE FROM weekly_quotas WHERE engineer_id = 1 AND week_code IN ('2097-W42', '2097-W43', '2097-W46')`).run();
+      db.prepare(`DELETE FROM weekly_quotas WHERE engineer_id = ? AND week_code = '2097-W44'`).run(exitEngId);
+      db.prepare(`DELETE FROM weekly_quotas WHERE engineer_id = ? AND week_code = '2097-W45'`).run(coreEngId);
+      db.prepare(`DELETE FROM master_plan_adjustments WHERE project_id = ?`).run(pMpId);
+      db.prepare(`DELETE FROM project_stages WHERE project_id IN (?, ?, ?, ?, ?)`).run(pTermId, pMpId, pExitId, pBrwId, pArchId);
+      db.prepare(`DELETE FROM project_members WHERE project_id IN (?, ?, ?, ?, ?)`).run(pTermId, pMpId, pExitId, pBrwId, pArchId);
+      db.prepare(`DELETE FROM borrow_requests WHERE id = ?`).run(brwId);
+      db.prepare(`DELETE FROM projects WHERE id IN (?, ?, ?, ?, ?)`).run(pTermId, pMpId, pExitId, pBrwId, pArchId);
+    }
+  }
+
+  console.log('✅ Test 69 (共享高风险内核收敛、参数边界容错与管理员锁月同步回归验证 69a-69h) 验证通过');
 }
 
 run().catch((err) => {

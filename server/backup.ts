@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { db, DB_PATH, writeAuditLog } from './db.js';
+import { parseSafeInt } from './helpers.js';
 import { getLocalDateStr, getLocalDateTimeStr } from '../src/shared/domain.js';
 
 export type BackupSource =
@@ -66,13 +67,6 @@ export function parseBackupFilename(
   return null;
 }
 
-function clampInt(raw: string | undefined, fallback: number, min: number, max: number): number {
-  if (raw === undefined || raw.trim() === '') return fallback;
-  const n = Number(raw);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.min(max, Math.max(min, Math.trunc(n)));
-}
-
 export function getBackupDir(): string {
   const custom = process.env.ERS_BACKUP_DIR?.trim();
   const dir = custom ? path.resolve(custom) : path.join(path.dirname(DB_PATH), 'backups');
@@ -84,9 +78,9 @@ export function getBackupDir(): string {
 
 export function getBackupConfig(): BackupConfig {
   const enabled = process.env.ERS_BACKUP_ENABLED !== 'false';
-  const hour = clampInt(process.env.ERS_BACKUP_HOUR, 2, 0, 23);
-  const minute = clampInt(process.env.ERS_BACKUP_MINUTE, 30, 0, 59);
-  const retentionDays = clampInt(process.env.ERS_BACKUP_RETENTION_DAYS, 30, 1, 365);
+  const hour = parseSafeInt(process.env.ERS_BACKUP_HOUR, 2, 0, 23);
+  const minute = parseSafeInt(process.env.ERS_BACKUP_MINUTE, 30, 0, 59);
+  const retentionDays = parseSafeInt(process.env.ERS_BACKUP_RETENTION_DAYS, 30, 1, 365);
   const hh = String(hour).padStart(2, '0');
   const mm = String(minute).padStart(2, '0');
   return {

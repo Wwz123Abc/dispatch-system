@@ -49,8 +49,13 @@ export interface TocHeading {
 function loadCatalog(): ManualCatalogItem[] {
   const catalogPath = path.join(DOCS_DIR, 'manuals-catalog.json');
   if (!fs.existsSync(catalogPath)) return [];
-  const raw = fs.readFileSync(catalogPath, 'utf8');
-  return JSON.parse(raw) as ManualCatalogItem[];
+  try {
+    const raw = fs.readFileSync(catalogPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as ManualCatalogItem[]) : [];
+  } catch {
+    return [];
+  }
 }
 
 function loadManifest(): ManualsManifest {

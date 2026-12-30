@@ -63,7 +63,11 @@ npm start
 - 项目技术说明手册（架构、数据表、算法口径与 API 清单）详见 `docs/11-项目技术说明手册.md`
 - 开发交接与线上现状基线详见 `docs/HANDOFF.md`
 
-## 7. 自动化测试（68 项 E2E 全流程回归）
+## 7. 自动化测试与发布门禁（69 项 E2E + 前端浏览器冒烟 + Diff 审查）
 ```bash
+npm run typecheck
+npm run audit:diff
+npm run build
 npm run test:e2e
+npm run test:smoke
 ```
