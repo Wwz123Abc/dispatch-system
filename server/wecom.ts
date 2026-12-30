@@ -48,6 +48,7 @@ let cachedTokenKey = '';
 let cachedAccessToken = '';
 let cachedTokenExpiresAt = 0;
 let tokenRefreshPromise: Promise<string> | null = null;
+let tokenRefreshKey = '';
 
 function invalidateWecomTokenCache(): void {
   cachedTokenKey = '';
@@ -95,11 +96,12 @@ export async function getWecomAccessToken(forceRefresh = false): Promise<string>
     return cachedAccessToken;
   }
 
-  if (tokenRefreshPromise) {
+  if (tokenRefreshPromise && !forceRefresh && tokenRefreshKey === key) {
     return tokenRefreshPromise;
   }
 
-  tokenRefreshPromise = (async () => {
+  tokenRefreshKey = key;
+  const myPromise = (async () => {
     const url = `https://qyapi.weixin.qq.com/cgi-bin/gettoken?corpid=${encodeURIComponent(
       cfg.corp_id.trim()
     )}&corpsecret=${encodeURIComponent(cfg.app_secret.trim())}`;
@@ -115,16 +117,21 @@ export async function getWecomAccessToken(forceRefresh = false): Promise<string>
         `获取企业微信 access_token 失败 (${data.errcode ?? resp.status}): ${data.errmsg || '未知错误'}`
       );
     }
-    cachedTokenKey = key;
-    cachedAccessToken = data.access_token;
-    cachedTokenExpiresAt = Math.floor(Date.now() / 1000) + Number(data.expires_in || 7200);
-    return cachedAccessToken;
+    if (tokenRefreshKey === key) {
+      cachedTokenKey = key;
+      cachedAccessToken = data.access_token;
+      cachedTokenExpiresAt = Math.floor(Date.now() / 1000) + Number(data.expires_in || 7200);
+    }
+    return data.access_token;
   })();
+  tokenRefreshPromise = myPromise;
 
   try {
-    return await tokenRefreshPromise;
+    return await myPromise;
   } finally {
-    tokenRefreshPromise = null;
+    if (tokenRefreshPromise === myPromise) {
+      tokenRefreshPromise = null;
+    }
   }
 }
 
@@ -1263,7 +1270,7 @@ async function runWecomRemindersTick(): Promise<void> {
       }[];
 
       for (const eu of engUsers) {
-        const qSummary = getEngineerWeeklyQuotaSummary(eu.engineer_id, weekCode);
+        const qSummary = getEngineerWeeklyQuotaSummary(eu.engineer_id, weekCode, { readonly: true });
         const minTarget = Number(qSummary?.maxReportableHours ?? 0);
         if (Number(qSummary?.effectiveWeekdayHours ?? 0) <= 0 || minTarget <= 0) continue;
         if (Number(eu.week_hours || 0) >= minTarget) continue;

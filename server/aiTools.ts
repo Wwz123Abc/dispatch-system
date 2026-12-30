@@ -841,7 +841,7 @@ export function executeAiTool(
 
     const currWeek = getCurrentWeekCode();
     const mapped = rows.map((e) => {
-      const quota = getEngineerWeeklyQuotaSummary(e.id, currWeek);
+      const quota = getEngineerWeeklyQuotaSummary(e.id, currWeek, { readonly: true });
       const activeProjects = db
         .prepare(
           `SELECT p.project_code, p.name, p.status, pm.member_role
@@ -1121,10 +1121,10 @@ export function executeAiTool(
          JOIN projects p ON p.id = t.project_id
          JOIN users pmu ON pmu.id = p.pm_user_id
          JOIN engineers e ON e.id = t.engineer_id
-         WHERE t.status = '待审' AND pmu.engineer_id = t.engineer_id
+         WHERE t.status = '待审' AND pmu.engineer_id = t.engineer_id AND t.engineer_id != ?
          ORDER BY t.id DESC LIMIT 10`
       )
-      .all();
+      .all(dispSelfEngId);
     const pendingPmSelfOvertime = db
       .prepare(
         `SELECT q.week_code, e.name as engineer_name,
@@ -1136,10 +1136,11 @@ export function executeAiTool(
          LEFT JOIN users spm ON spm.id = sp.pm_user_id
          LEFT JOIN projects sup ON sup.id = q.sun_project_id
          LEFT JOIN users supm ON supm.id = sup.pm_user_id
-         WHERE (q.sat_overtime_status = '待批' AND spm.engineer_id = q.engineer_id)
-            OR (q.sun_overtime_status = '待批' AND supm.engineer_id = q.engineer_id)`
+         WHERE ((q.sat_overtime_status = '待批' AND spm.engineer_id = q.engineer_id)
+            OR (q.sun_overtime_status = '待批' AND supm.engineer_id = q.engineer_id))
+           AND q.engineer_id != ?`
       )
-      .all();
+      .all(dispSelfEngId);
 
     return {
       toolName,

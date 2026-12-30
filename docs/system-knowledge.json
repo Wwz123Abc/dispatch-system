@@ -1,6 +1,6 @@
 {
   "version": "v2.6.3",
-  "generatedAt": "2026-12-28 08:24:57",
+  "generatedAt": "2026-12-30 02:42:35",
   "menus": [
     {
       "key": "dashboard",
@@ -2630,6 +2630,11 @@
     {
       "module": "authAndMaster",
       "status": 400,
+      "message": "显示姓名不能为空"
+    },
+    {
+      "module": "authAndMaster",
+      "status": 400,
       "message": "重置密码长度不少于 6 位"
     },
     {
@@ -3390,12 +3395,27 @@
     {
       "module": "projectsAndDispatch",
       "status": 400,
+      "message": "项目总预算工时 (<...>h) 不可低于已完成/锁定阶段合计 (<...>h)"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "全部阶段均已完成或锁定，项目总预算工时须等于各阶段合计 (<...>h)"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
       "message": "请填写中止/关闭原因（如：售前未中标、客户暂停）"
     },
     {
       "module": "projectsAndDispatch",
       "status": 400,
       "message": "项目当前状态为「<...>」，仅「进行中」或「暂停」项目可执行中止"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
+      "message": "该项目存在涉及已锁月份的待审批报工单，请先审批或驳回后再终止项目"
     },
     {
       "module": "projectsAndDispatch",
@@ -4390,6 +4410,11 @@
     {
       "module": "projectsAndDispatch",
       "status": 400,
+      "message": "任务截止日期 <...> 不能早于开始日期 <...>"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
       "message": "该派工单名下已有 <...> 条报工记录（含已驳回记录），禁止跨「<...> ↔ <...>」变更派工日期类型"
     },
     {
@@ -4659,6 +4684,11 @@
     },
     {
       "module": "timesheetsAndSettlement",
+      "status": 403,
+      "message": "权限不足：项目经理仅可查看本人所负责项目在组成员的可报派工单"
+    },
+    {
+      "module": "timesheetsAndSettlement",
       "status": 400,
       "message": "无效月份格式：<...>（应为 YYYY-MM）"
     },
@@ -4721,6 +4751,16 @@
       "module": "timesheetsAndSettlement",
       "status": 403,
       "message": "权限不足：项目负责人仅可处理本人负责项目的报工"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "项目「<...>」当前状态为「<...>」，不可修改历史报工工时"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "工程师「<...>」档案已停用，不可修改报工工时"
     },
     {
       "module": "timesheetsAndSettlement",
@@ -4901,6 +4941,11 @@
       "module": "timesheetsAndSettlement",
       "status": 400,
       "message": "当前报工单状态为「<...>」，已通过记录不可直接撤回"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "项目「<...>」当前状态为「<...>」，不可撤回历史报工"
     },
     {
       "module": "timesheetsAndSettlement",
@@ -5121,6 +5166,11 @@
       "module": "timesheetsAndSettlement",
       "status": 400,
       "message": "实际出勤工时与请假工时必须为 0~744 之间的数字"
+    },
+    {
+      "module": "timesheetsAndSettlement",
+      "status": 400,
+      "message": "请假工时 (<...>h) 不能大于实际出勤工时 (<...>h)"
     },
     {
       "module": "timesheetsAndSettlement",

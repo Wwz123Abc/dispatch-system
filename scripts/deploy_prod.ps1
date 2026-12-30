@@ -33,6 +33,7 @@ STAMP=$(date +%Y%m%d_%H%M%S)
 docker exec ers-dispatch-system node -e "
 const { DatabaseSync } = require('node:sqlite');
 const db = new DatabaseSync('/app/data/ers_platform.sqlite');
+db.exec('PRAGMA busy_timeout = 10000;');
 db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
 db.exec(\"VACUUM INTO '/app/data/backups/pre_deploy_${STAMP}.sqlite'\");
 "
@@ -66,14 +67,21 @@ sed -i 's/\r$//' scripts/backup_sqlite.sh scripts/restore_backup.sh scripts/heal
 chmod +x scripts/backup_sqlite.sh scripts/restore_backup.sh scripts/health_monitor.sh
 docker compose build
 docker compose up -d
-for i in $(seq 1 15); do
+HEALTHY=0
+for i in $(seq 1 40); do
   st=$(docker inspect --format '{{.State.Health.Status}}' ers-dispatch-system 2>/dev/null || echo starting)
   if [ "$st" = "healthy" ]; then
+    HEALTHY=1
     echo "Container healthy!"
     break
   fi
   sleep 2
 done
+if [ "$HEALTHY" -ne 1 ]; then
+  echo "Container did not become healthy in time (status=$st)"
+  docker logs --tail 40 ers-dispatch-system || true
+  exit 1
+fi
 docker ps --filter name=ers-dispatch-system --format "{{.Names}} {{.Status}}"
 docker exec ers-dispatch-system node -e "
 const fs = require('node:fs');

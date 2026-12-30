@@ -107,19 +107,26 @@ export function pruneExpiredBackups(retentionDays = getBackupConfig().retentionD
   const dir = getBackupDir();
   const cutoffMs = Date.now() - retentionDays * 86_400_000;
   let pruned = 0;
-  for (const entry of fs.readdirSync(dir)) {
-    if (!isSafeBackupFilename(entry)) continue;
-    const fullPath = path.join(dir, entry);
-    try {
-      const stat = fs.statSync(fullPath);
-      if (stat.isFile() && stat.mtimeMs < cutoffMs) {
-        fs.unlinkSync(fullPath);
-        pruned++;
+    for (const entry of fs.readdirSync(dir)) {
+      if (!isSafeBackupFilename(entry)) continue;
+      const fullPath = path.join(dir, entry);
+      try {
+        const stat = fs.statSync(fullPath);
+        if (stat.isFile() && stat.mtimeMs < cutoffMs) {
+          fs.unlinkSync(fullPath);
+          for (const sidecar of [`${fullPath}-wal`, `${fullPath}-shm`]) {
+            try {
+              if (fs.existsSync(sidecar)) fs.unlinkSync(sidecar);
+            } catch {
+              // ignore
+            }
+          }
+          pruned++;
+        }
+      } catch {
+        // ignore single file unlink errors
       }
-    } catch {
-      // ignore single file unlink errors
     }
-  }
   return pruned;
 }
 
@@ -149,6 +156,11 @@ export function createBackupSnapshot(
     db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
     db.exec(`VACUUM INTO '${targetPath.replace(/'/g, "''")}'`);
   } catch (err: any) {
+    try {
+      if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath);
+    } catch {
+      // ignore cleanup error
+    }
     const cp = db.prepare('PRAGMA wal_checkpoint(TRUNCATE);').get() as { busy?: number } | undefined;
     if (Number(cp?.busy ?? 1) !== 0) {
       throw new Error(`数据库当前有写入占用且 VACUUM INTO 失败，为保证一致性已中止备份：${err?.message || ''}`);

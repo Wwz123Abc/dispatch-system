@@ -27,6 +27,7 @@ docker exec ers-dispatch-system node -e "
 const fs = require('node:fs');
 const { DatabaseSync } = require('node:sqlite');
 const db = new DatabaseSync('/app/data/ers_platform.sqlite');
+db.exec('PRAGMA busy_timeout = 10000;');
 db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
 db.exec(\"VACUUM INTO '${BACKUP_IN_CONTAINER}'\");
 db.close();
@@ -43,8 +44,10 @@ console.log('Verified backup integrity=ok, engineers=' + engCnt);
 
 # 2. 收敛主备份权限并生成 SHA-256 校验文件
 if [ -f "${PRIMARY_FILE}" ]; then
+  sudo -n chown ehr:ehr "${PRIMARY_FILE}" 2>/dev/null || true
   sudo -n chmod 600 "${PRIMARY_FILE}" 2>/dev/null || chmod 600 "${PRIMARY_FILE}" 2>/dev/null || true
   sha256sum "${PRIMARY_FILE}" > "${PRIMARY_FILE}.sha256" 2>/dev/null || sudo -n sh -c "sha256sum '${PRIMARY_FILE}' > '${PRIMARY_FILE}.sha256'"
+  sudo -n chown ehr:ehr "${PRIMARY_FILE}.sha256" 2>/dev/null || true
   sudo -n chmod 600 "${PRIMARY_FILE}.sha256" 2>/dev/null || chmod 600 "${PRIMARY_FILE}.sha256" 2>/dev/null || true
 fi
 

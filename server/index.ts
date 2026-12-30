@@ -58,6 +58,7 @@ export function createApp() {
         ]);
         callback(null, defaultProdOrigins.has(origin));
       },
+      credentials: true,
     })
   );
   app.use(express.json({ limit: '5mb' }));
@@ -69,7 +70,7 @@ export function createApp() {
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'same-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-    if (req.path.startsWith('/api')) {
+    if (req.path.toLowerCase().startsWith('/api')) {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.setHeader('Pragma', 'no-cache');
     }

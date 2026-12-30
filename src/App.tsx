@@ -690,7 +690,11 @@ export default function App() {
             <div className="flex items-center justify-between">
               <h3 className="font-semibold text-slate-900">修改登录密码</h3>
               <button
-                onClick={() => setShowPwdModal(false)}
+                onClick={() => {
+                  setShowPwdModal(false);
+                  setPwdForm({ oldPassword: '', newPassword: '' });
+                  setPwdMsg(null);
+                }}
                 className="text-slate-400 hover:text-slate-600 cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -734,7 +738,11 @@ export default function App() {
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setShowPwdModal(false)}
+                  onClick={() => {
+                    setShowPwdModal(false);
+                    setPwdForm({ oldPassword: '', newPassword: '' });
+                    setPwdMsg(null);
+                  }}
                   className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
                 >
                   取消

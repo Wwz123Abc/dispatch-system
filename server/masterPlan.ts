@@ -60,7 +60,7 @@ export function buildMasterResourcePlan(params: MasterPlanParams) {
       weekBuckets.push(dateToWeekCode(addDays(baseMonday, i * 7)));
     }
   } else {
-    const startMonth = baseMonday.slice(0, 7);
+    const startMonth = addDays(baseMonday, 3).slice(0, 7);
     for (let i = 0; i < horizon; i++) {
       monthBuckets.push(addMonths(startMonth, i));
     }

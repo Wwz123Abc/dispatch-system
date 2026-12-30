@@ -182,6 +182,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
       );
       setCoreEngineers(cores);
     } catch (err: any) {
+      if (seq !== loadSeqRef.current) return;
       setToast({ type: 'err', text: err?.message || '加载派工协调数据失败' });
     }
   };
@@ -333,7 +334,13 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
     setCoordTarget(d);
     const isSelfCoord =
       user.role !== 'admin' && Boolean(user.engineerId) && Number(d.engineer_id) === Number(user.engineerId);
-    setCoordAction(d.dispatch_status === '超派工待协调' && user.role !== 'pm' && !isSelfCoord ? '确认放行' : '已减派');
+    setCoordAction(
+      d.dispatch_status === '超派工待协调' && user.role !== 'pm' && !isSelfCoord
+        ? '确认放行'
+        : Number(d.dispatch_hours || 0) <= 1
+        ? '已顺延'
+        : '已减派'
+    );
     setCoordHours(d.dispatch_hours);
     setCoordNote('');
     setCoordNewEngId('');
@@ -471,6 +478,14 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
         }),
       });
       setShowBorrowModal(false);
+      setBorrowForm({
+        engineerId: '',
+        toProjectId: '',
+        startDate: getLocalDateStr(),
+        expectedReturnDate: getLocalDateOffsetStr(14),
+        assignedJobRole: '系统工程师',
+        riskAssessment: '',
+      });
       await loadAll();
       setToast({ type: 'ok', text: `借用审批单 ${res.approvalCode} 已发起，等待调度审批` });
     } catch (err: any) {
@@ -1106,12 +1121,14 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                       (user.role !== 'pm' || Number(p.pm_user_id || 0) === Number(user.id))
                   );
                   const firstCore = coreEngineers[0];
-                  setBorrowForm((prev) => ({
-                    ...prev,
+                  setBorrowForm({
                     engineerId: firstCore?.id ? String(firstCore.id) : '',
-                    assignedJobRole: firstCore?.job_role || prev.assignedJobRole,
+                    assignedJobRole: firstCore?.job_role || '系统工程师',
                     toProjectId: activeProj?.id ? String(activeProj.id) : '',
-                  }));
+                    startDate: getLocalDateStr(),
+                    expectedReturnDate: getLocalDateOffsetStr(14),
+                    riskAssessment: '',
+                  });
                   setShowBorrowModal(true);
                 }}
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium rounded-lg cursor-pointer"
@@ -1437,11 +1454,18 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                         const proj = projects.find(
                           (p) => String(p.id) === batchHeader.projectId
                         );
+                        const activeStage =
+                          projectStages.find(
+                            (s: any) =>
+                              s.stage_name === proj?.current_stage && s.stage_status !== '已完成'
+                          ) ||
+                          projectStages.find((s: any) => s.stage_status !== '已完成') ||
+                          projectStages[0];
                         setBatchRows((prev) => [
                           ...prev,
                           makeBlankRow(
                             projectMembers[0],
-                            proj?.current_stage || projectStages[0]?.stage_name || ''
+                            activeStage?.stage_name || proj?.current_stage || ''
                           ),
                         ]);
                       }}
@@ -1902,7 +1926,9 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                       : '允许超容量执行'}
                     ）
                   </option>
-                  <option value="已减派">减派工时</option>
+                  <option value="已减派" disabled={Number(coordTarget.dispatch_hours || 0) <= 1}>
+                    减派工时{Number(coordTarget.dispatch_hours || 0) <= 1 ? '（当前 1h 不可再减）' : ''}
+                  </option>
                   <option value="已改派" disabled={coordMembers.length === 0}>
                     改派给同项目组其他人{coordMembers.length === 0 ? '（无可用成员）' : ''}
                   </option>
@@ -2308,6 +2334,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                   <input
                     type="date"
                     required
+                    min={borrowForm.startDate || undefined}
                     value={borrowForm.expectedReturnDate}
                     onChange={(e) =>
                       setBorrowForm({ ...borrowForm, expectedReturnDate: e.target.value })

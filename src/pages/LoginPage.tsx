@@ -181,9 +181,15 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       const res = await fetch(
         `/api/wecom/auth/url?mode=${mode}&redirectTab=${encodeURIComponent(targetTab)}`
       );
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: any = null;
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        data = null;
+      }
       if (!res.ok || !data?.authUrl) {
-        throw new Error(data?.error || '获取企业微信登录链接失败');
+        throw new Error(data?.error || `获取企业微信登录链接失败 (${res.status})`);
       }
       window.location.href = data.authUrl;
     } catch (err: any) {

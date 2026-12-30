@@ -282,7 +282,11 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
   const handleBatchSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (batchSubmitting) return;
-    const selected = batchRows.filter((r) => r.checked && r.hours > 0);
+    if (!batchWorkDate) {
+      setToast({ type: 'err', text: '请选择统一报工日期' });
+      return;
+    }
+    const selected = batchRows.filter((r) => r.checked);
     if (selected.length === 0) {
       setToast({ type: 'err', text: '请至少勾选一条有效工时明细' });
       return;
@@ -316,7 +320,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
         }),
       });
       setShowBatchModal(false);
-      await load();
+      await load().catch(() => {});
       const batchResList = Array.isArray(res?.results) ? res.results : [];
       const approvedCnt = batchResList.filter((x: any) => x.status === '通过').length;
       const pendingCnt = batchResList.filter((x: any) => x.status === '待审').length;
@@ -344,7 +348,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
       setForm((prev) =>
         days.some((d) => d.date === prev.workDate) ? prev : { ...prev, workDate: days[0].date }
       );
-      if (ledgerMonth && !days.some((d) => d.date.slice(0, 7) === ledgerMonth)) {
+      if (!isReadOnlyHr && ledgerMonth && !days.some((d) => d.date.slice(0, 7) === ledgerMonth)) {
         setLedgerMonth(days[0].date.slice(0, 7));
       }
     }
@@ -468,7 +472,11 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
     if (day === 0 || day === 6) previewTriggers.push('周末报工');
   }
   if (form.isOvertime) previewTriggers.push('勾选加班申请');
-  if (!isWeeklyCycle && dayExistingHours + Number(form.hours || 0) > 8 + 1e-6) {
+  if (!isWeeklyCycle && dayExistingHours + Number(form.hours || 0) > 24 + 1e-6) {
+    previewTriggers.push(
+      `单日累计 ${(dayExistingHours + Number(form.hours || 0)).toFixed(1)}h > 24h 硬上限（提交将被拦截）`
+    );
+  } else if (!isWeeklyCycle && dayExistingHours + Number(form.hours || 0) > 8 + 1e-6) {
     previewTriggers.push(
       `单日累计 ${(dayExistingHours + Number(form.hours || 0)).toFixed(1)}h > 8h`
     );
@@ -523,7 +531,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
               method: 'POST',
               body: JSON.stringify({ decision: '驳回', rejectReason: vals.rejectReason }),
             });
-            await load();
+            await load().catch(() => {});
             setToast({ type: 'ok', text: `报工单已更新为：${res.status || '驳回'}` });
           } catch (err: any) {
             setToast({ type: 'err', text: err?.message || '审批失败' });
@@ -540,7 +548,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
         method: 'POST',
         body: JSON.stringify({ decision, rejectReason: '' }),
       });
-      await load();
+      await load().catch(() => {});
       setToast({ type: 'ok', text: `报工单已更新为：${res.status || decision}` });
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '审批失败' });
@@ -574,7 +582,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
             method: 'PATCH',
             body: JSON.stringify({ hours: Number(vals.hours) }),
           });
-          await load();
+          await load().catch(() => {});
           setToast({ type: 'ok', text: `已更正为 ${vals.hours}h 并记入审计日志` });
         } catch (err: any) {
           setToast({ type: 'err', text: err?.message || '更正失败' });
@@ -593,7 +601,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
       onConfirm: async () => {
         try {
           await apiFetch(`/api/timesheets/${ts.id}`, { method: 'DELETE' });
-          await load();
+          await load().catch(() => {});
           setToast({ type: 'ok', text: `报工单 ${ts.timesheet_code} 已撤回` });
         } catch (err: any) {
           setToast({ type: 'err', text: err?.message || '撤回失败' });
@@ -1674,6 +1682,7 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                   <label className="block font-medium text-slate-700 mb-1">统一报工日期</label>
                   <input
                     type="date"
+                    required
                     value={batchWorkDate}
                     onChange={(e) => {
                       const nextDate = e.target.value;

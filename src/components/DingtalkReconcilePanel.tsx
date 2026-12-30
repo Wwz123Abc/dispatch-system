@@ -110,16 +110,26 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
     setExpandedIds((prev) => ({ ...prev, [eid]: !prev[eid] }));
   };
 
+  const [uploadingCsv, setUploadingCsv] = useState(false);
+  const monthCodeRef = useRef(monthCode);
+  monthCodeRef.current = monthCode;
+
   const handleDingtalkCsvUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const text = await readCsvFileWithEncoding(file);
+    const inputEl = e.currentTarget;
+    const file = inputEl.files?.[0];
+    if (!file || uploadingCsv) {
+      inputEl.value = '';
+      return;
+    }
+    const reqMonth = monthCode;
+    setUploadingCsv(true);
     try {
+      const text = await readCsvFileWithEncoding(file);
       const res = await apiFetch('/api/dingtalk/import-csv', {
         method: 'POST',
-        body: JSON.stringify({ csvText: text, monthCode }),
+        body: JSON.stringify({ csvText: text, monthCode: reqMonth }),
       });
-      await load();
+      if (monthCodeRef.current === reqMonth) await load();
       const hasErrors = Array.isArray(res.errors) && res.errors.length > 0;
       const errTip = hasErrors
         ? `（${res.errors.length} 行失败：${res.errors.slice(0, 3).join('；')}）`
@@ -130,8 +140,10 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
       });
     } catch (err: any) {
       onToast({ type: 'err', text: err?.message || '钉钉 CSV 导入失败' });
+    } finally {
+      setUploadingCsv(false);
+      inputEl.value = '';
     }
-    e.target.value = '';
   };
 
   const handleSyncToSnapshots = () => {
@@ -346,6 +358,7 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
                 <input
                   type="file"
                   accept=".csv"
+                  disabled={uploadingCsv}
                   onChange={handleDingtalkCsvUpload}
                   className="hidden"
                 />
@@ -687,8 +700,10 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <h3 className="font-semibold text-slate-900">钉钉开放平台接口配置（预留直连同步）</h3>
               <button
+                type="button"
+                disabled={submittingConfig || syncingApi}
                 onClick={() => setShowConfigModal(false)}
-                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                className="text-slate-400 hover:text-slate-600 disabled:opacity-40 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -763,8 +778,9 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
                 <div className="flex gap-2">
                   <button
                     type="button"
+                    disabled={submittingConfig || syncingApi}
                     onClick={() => setShowConfigModal(false)}
-                    className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                    className="px-4 py-2 text-slate-600 hover:bg-slate-100 disabled:opacity-40 rounded-lg cursor-pointer"
                   >
                     关闭
                   </button>
@@ -825,8 +841,9 @@ export const DingtalkReconcilePanel: React.FC<DingtalkReconcilePanelProps> = ({
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={submittingVerify}
                   onClick={() => setVerifyTarget(null)}
-                  className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                  className="px-4 py-2 text-slate-600 hover:bg-slate-100 disabled:opacity-40 rounded-lg cursor-pointer"
                 >
                   取消
                 </button>

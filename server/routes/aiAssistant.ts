@@ -2,11 +2,11 @@ import { Router } from 'express';
 import { db } from '../db.js';
 import { requireAuth, requireRoles } from '../auth.js';
 import {
-  assertExternalLlmDnsSafe,
   getAiLlmConfig,
   getQuickPromptsForUser,
   isLlmReady,
   runAiAssistantStream,
+  safeExternalJsonPost,
   validateExternalLlmBaseUrl,
 } from '../aiAssistant.js';
 import { getLocalDateTimeStr } from '../../src/shared/domain.js';
@@ -189,6 +189,12 @@ aiAssistantRouter.post('/ai-assistant/chat', requireAuth, async (req, res) => {
 
   sendSse({ type: 'session', sessionId, title: sessionTitle });
 
+  const abortCtrl = new AbortController();
+  const onClose = () => {
+    if (!res.writableEnded) abortCtrl.abort();
+  };
+  res.on('close', onClose);
+
   try {
     const result = await runAiAssistantStream({
       user: req.user!,
@@ -196,6 +202,7 @@ aiAssistantRouter.post('/ai-assistant/chat', requireAuth, async (req, res) => {
       currentTab,
       history,
       sessionId,
+      signal: abortCtrl.signal,
       onEvent: (ev) => sendSse(ev),
     });
 
@@ -219,8 +226,11 @@ aiAssistantRouter.post('/ai-assistant/chat', requireAuth, async (req, res) => {
       db.prepare(`UPDATE ai_chat_sessions SET updated_at = ? WHERE id = ?`).run(doneStr, sessionId);
     }
   } catch (err: any) {
-    sendSse({ type: 'error', error: err?.message || '智能助手处理失败，请稍后重试' });
+    if (!abortCtrl.signal.aborted) {
+      sendSse({ type: 'error', error: err?.message || '智能助手处理失败，请稍后重试' });
+    }
   } finally {
+    res.off('close', onClose);
     if (!res.writableEnded) {
       res.end();
     }
@@ -251,7 +261,11 @@ aiAssistantRouter.post('/ai-llm/test', requireAuth, requireRoles('admin'), async
   }
   const apiKey = hasNewPlainKey ? rawInputKey : String(saved.api_key || '').trim();
   const modelName = String(req.body?.modelName || saved.model_name || 'deepseek-chat').trim();
-  const timeoutMs = Math.min(60000, Math.max(3000, Number(req.body?.timeoutMs || saved.timeout_ms || 15000)));
+  const rawTimeout =
+    req.body?.timeoutMs !== undefined && req.body?.timeoutMs !== null && String(req.body.timeoutMs).trim() !== ''
+      ? Number(req.body.timeoutMs)
+      : Number(saved.timeout_ms ?? 15000);
+  const timeoutMs = Math.min(60000, Math.max(3000, Number.isFinite(rawTimeout) ? rawTimeout : 15000));
 
   if (!apiKey) {
     res.status(400).json({ error: '请先填写有效的 API Key 再测试连通性' });
@@ -260,9 +274,7 @@ aiAssistantRouter.post('/ai-llm/test', requireAuth, requireRoles('admin'), async
 
   const startedAt = Date.now();
   try {
-    await assertExternalLlmDnsSafe(baseUrl);
-    const resp = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
+    const resp = await safeExternalJsonPost(`${baseUrl}/chat/completions`, {
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
@@ -273,8 +285,7 @@ aiAssistantRouter.post('/ai-llm/test', requireAuth, requireRoles('admin'), async
         max_tokens: 24,
         messages: [{ role: 'user', content: '请回复：连接正常' }],
       }),
-      redirect: 'error',
-      signal: AbortSignal.timeout(timeoutMs),
+      timeoutMs,
     });
     const latencyMs = Date.now() - startedAt;
     if (!resp.ok) {
@@ -296,8 +307,12 @@ aiAssistantRouter.post('/ai-llm/test', requireAuth, requireRoles('admin'), async
 
 // 5. 管理员：全员 AI 提问记录与热点洞察
 aiAssistantRouter.get('/ai-assistant/admin/logs', requireAuth, requireRoles('admin'), (req, res) => {
-  const limit = Math.min(100, Math.max(1, Number(req.query.limit || 30)));
-  const offset = Math.max(0, Number(req.query.offset || 0));
+  const rawLimit =
+    req.query.limit !== undefined && String(req.query.limit).trim() !== '' ? Number(req.query.limit) : 30;
+  const rawOffset =
+    req.query.offset !== undefined && String(req.query.offset).trim() !== '' ? Number(req.query.offset) : 0;
+  const limit = Math.min(100, Math.max(1, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 30));
+  const offset = Math.max(0, Number.isFinite(rawOffset) ? Math.trunc(rawOffset) : 0);
   const roleFilter = String(req.query.role || '').trim();
   const sourceFilter = String(req.query.sourceMode || '').trim();
   const keyword = String(req.query.keyword || '').trim();

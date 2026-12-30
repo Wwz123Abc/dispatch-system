@@ -28,7 +28,10 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
   const [dialogConfig, setDialogConfig] = useState<ActionDialogConfig | null>(null);
   const [calcSubmitting, setCalcSubmitting] = useState(false);
   const [lockSubmitting, setLockSubmitting] = useState(false);
+  const [uploadingCsv, setUploadingCsv] = useState(false);
   const loadSeqRef = useRef(0);
+  const monthCodeRef = useRef(monthCode);
+  monthCodeRef.current = monthCode;
 
   const sortedSettlements = useMemo(() => {
     const list = [...settlements];
@@ -85,21 +88,22 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
 
   const handleCalculate = async () => {
     if (calcSubmitting) return;
+    const reqMonth = monthCode;
     setCalcSubmitting(true);
     setToast(null);
     try {
       const res = await apiFetch('/api/settlements/calculate', {
         method: 'POST',
-        body: JSON.stringify({ monthCode }),
+        body: JSON.stringify({ monthCode: reqMonth }),
       });
-      await load();
+      if (monthCodeRef.current === reqMonth) await load();
       const skippedNote =
         Number(res.skippedConfirmedCount || 0) > 0
           ? `；已跳过保留 ${res.skippedConfirmedCount} 名已确认归档记录`
           : '';
       setToast({
         type: 'ok',
-        text: `已完成 ${monthCode} 月度结算重算（更新 ${res.count} 名工程师，按派工快照折算单价计价${skippedNote}）`,
+        text: `已完成 ${reqMonth} 月度结算重算（更新 ${res.count} 名工程师，按派工快照折算单价计价${skippedNote}）`,
       });
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '月度结算重算失败' });
@@ -184,15 +188,21 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
   };
 
   const handleCsvUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const text = await readCsvFileWithEncoding(file);
+    const inputEl = e.currentTarget;
+    const file = inputEl.files?.[0];
+    if (!file || uploadingCsv) {
+      inputEl.value = '';
+      return;
+    }
+    const reqMonth = monthCode;
+    setUploadingCsv(true);
     try {
+      const text = await readCsvFileWithEncoding(file);
       const res = await apiFetch('/api/attendance-snapshots/import-csv', {
         method: 'POST',
-        body: JSON.stringify({ csvText: text, monthCode }),
+        body: JSON.stringify({ csvText: text, monthCode: reqMonth }),
       });
-      await load();
+      if (monthCodeRef.current === reqMonth) await load();
       const rowErrs = Array.isArray(res.errors) ? res.errors : [];
       if (rowErrs.length > 0) {
         setToast({
@@ -207,8 +217,10 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
       }
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '导入失败' });
+    } finally {
+      setUploadingCsv(false);
+      inputEl.value = '';
     }
-    e.target.value = '';
   };
 
   const handleSettleLock = () => {
@@ -267,7 +279,7 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
           type: 'number',
           required: true,
           min: 0,
-          step: 0.5,
+          step: 'any',
           defaultValue: String(snap.actual_attend_hours ?? 0),
         },
         {
@@ -276,7 +288,7 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
           type: 'number',
           required: true,
           min: 0,
-          step: 0.5,
+          step: 'any',
           defaultValue: String(snap.leave_hours ?? 0),
         },
       ],
@@ -442,6 +454,7 @@ export const SettlementPage: React.FC<SettlementPageProps> = ({ user }) => {
                     <input
                       type="file"
                       accept=".csv"
+                      disabled={uploadingCsv}
                       onChange={handleCsvUpload}
                       className="hidden"
                     />

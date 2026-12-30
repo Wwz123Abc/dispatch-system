@@ -20,7 +20,7 @@ import {
 } from './helpers.js';
 import { getIsoWeekDays, getLocalDateStr, getLocalDateTimeStr, KEY_ROLE_TYPES, ROLE_SERIES } from '../src/shared/domain.js';
 import type { AuthPayload } from './auth.js';
-import { assertExternalLlmDnsSafe, validateExternalLlmBaseUrl } from './aiAssistant.js';
+import { safeExternalJsonPost, validateExternalLlmBaseUrl } from './aiAssistant.js';
 
 export interface StageAdjustmentInput {
   projectId: number;
@@ -583,15 +583,14 @@ async function generateOptionalLlmExplanation(
   }
 
   const baseUrl = String(cfg.api_base_url || 'https://api.deepseek.com/v1').replace(/\/+$/, '');
-  const timeoutMs = Math.min(60000, Math.max(3000, Number(cfg.timeout_ms || 15000)));
+  const rawTimeout = Number(cfg.timeout_ms ?? 15000);
+  const timeoutMs = Math.min(60000, Math.max(3000, Number.isFinite(rawTimeout) ? rawTimeout : 15000));
   try {
     const urlCheck = validateExternalLlmBaseUrl(baseUrl);
     if (!urlCheck.ok) {
       return { explanation: ruleExplanation, source: '规则引擎内置解释' };
     }
-    await assertExternalLlmDnsSafe(urlCheck.normalizedUrl);
-    const resp = await fetch(`${urlCheck.normalizedUrl}/chat/completions`, {
-      method: 'POST',
+    const resp = await safeExternalJsonPost(`${urlCheck.normalizedUrl}/chat/completions`, {
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${String(cfg.api_key).trim()}`,
@@ -612,7 +611,7 @@ async function generateOptionalLlmExplanation(
           },
         ],
       }),
-      signal: AbortSignal.timeout(timeoutMs),
+      timeoutMs,
     });
     if (!resp.ok) {
       return { explanation: ruleExplanation, source: '规则引擎内置解释' };
@@ -1372,6 +1371,11 @@ export function applyMasterPlanAdjustments(
           db.prepare(
             `UPDATE projects SET status = '暂停', is_open_pool = 0, notes = ? WHERE id = ?`
           ).run(newNotes, pid);
+          db.prepare(
+            `UPDATE project_claims
+             SET status = '已拒绝', reviewer_name = ?, review_comment = '主计划暂停项目自动关闭开放池认领', reviewed_at = ?
+             WHERE project_id = ? AND status = '待确认'`
+          ).run(user.displayName, getLocalDateTimeStr(), pid);
         } else if (targetStatus === '进行中') {
           db.prepare(`UPDATE projects SET status = '进行中', notes = ? WHERE id = ?`).run(
             newNotes,
@@ -1381,7 +1385,7 @@ export function applyMasterPlanAdjustments(
             `UPDATE project_stages SET entered_at = ? WHERE project_id = ? AND stage_name = ? AND stage_status = '进行中'`
           ).run(todayDateStr, pid, proj.current_stage);
         } else if (targetStatus === '已终止') {
-          // 完整收口：驳回待审报工（跳过已锁月/已确认月结工程师）、收口/撤销派工、退出在组人员、关闭开放池
+          // 若存在跨越已锁月份的待审批报工，拒绝直接终止项目（防止锁月+终态双锁导致次月月结死锁）
           const pendingMpTs = db
             .prepare(`SELECT id, engineer_id, work_date, report_cycle_type, week_code FROM timesheets WHERE project_id = ? AND status = '待审'`)
             .all(pid) as { id: number; engineer_id: number; work_date: string; report_cycle_type?: string; week_code?: string }[];
@@ -1390,7 +1394,11 @@ export function applyMasterPlanAdjustments(
               String(pts.report_cycle_type || '每日报工') === '每周报工' && isValidWeekCode(normalizeWeekCode(pts.week_code || ''))
                 ? Array.from(new Set(getIsoWeekDays(normalizeWeekCode(pts.week_code || '')).slice(0, 5).map((d) => d.slice(0, 7))))
                 : [String(pts.work_date || '').trim().slice(0, 7)].filter((m) => /^\d{4}-\d{2}$/.test(m));
-            if (getLockedMonthForEngineerMonths(pts.engineer_id, tsMonths, user.role)) continue;
+            if (getLockedMonthForEngineerMonths(pts.engineer_id, tsMonths, user.role)) {
+              throw new Error(`项目「${proj.name}」存在涉及已锁月份的待审批报工单，请先处理后再终止项目`);
+            }
+          }
+          for (const pts of pendingMpTs) {
             db.prepare(`UPDATE timesheets SET status = '驳回', reject_reason = ? WHERE id = ?`).run(
               `主计划中止自动驳回：${reasonClean}`,
               pts.id
@@ -1440,9 +1448,9 @@ export function applyMasterPlanAdjustments(
             } else if (disp.dispatch_status === '已完成' && Number(disp.is_auto_settled || 0) === 1) {
               const rAgg = db
                 .prepare(
-                  `SELECT COALESCE(SUM(hours), 0) as cum
+                  `SELECT COALESCE(SUM(CASE WHEN status != '驳回' THEN hours ELSE 0 END), 0) as cum
                    FROM timesheets
-                   WHERE dispatch_id = ? AND work_category = '项目有效工时' AND status != '驳回'`
+                   WHERE dispatch_id = ? AND work_category = '项目有效工时'`
                 )
                 .get(disp.id) as { cum: number };
               const remCum = Number((rAgg?.cum || 0).toFixed(2));
@@ -1450,7 +1458,7 @@ export function applyMasterPlanAdjustments(
                 db.prepare(
                   `UPDATE dispatches SET dispatch_status = '已撤销', coord_note = '主计划中止驳回待审后自动撤销' WHERE id = ?`
                 ).run(disp.id);
-              } else if (remCum < Number(disp.dispatch_hours || 0) - 1e-6) {
+              } else if (remCum > 0 && remCum < Number(disp.dispatch_hours || 0) - 1e-6) {
                 db.prepare(`UPDATE dispatches SET dispatch_hours = ? WHERE id = ?`).run(remCum, disp.id);
               }
             }

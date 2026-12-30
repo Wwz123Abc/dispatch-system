@@ -11,7 +11,7 @@ export interface ActionDialogField {
   options?: { value: string; label: string }[];
   min?: number;
   max?: number;
-  step?: number;
+  step?: number | 'any';
 }
 
 export interface ActionDialogConfig {

@@ -223,22 +223,40 @@ export function buildDingtalkReconciliation(
       fullWeekDtByEngDate.set(`${Number(r.engineer_id)}|${r.work_date}`, r);
     }
   }
+  const engHasMonthDtSet = new Set<string>();
+  const overlapMonths = Array.from(new Set(allOverlapDates.map((d) => d.slice(0, 7))));
+  if (overlapMonths.length > 0) {
+    const engMonthRows = db
+      .prepare(
+        `SELECT DISTINCT engineer_id, month_code FROM dingtalk_daily_records
+         WHERE month_code IN (${overlapMonths.map(() => '?').join(',')})`
+      )
+      .all(...overlapMonths) as { engineer_id: number; month_code: string }[];
+    for (const em of engMonthRows) {
+      engHasMonthDtSet.add(`${Number(em.engineer_id)}|${em.month_code}`);
+    }
+  }
   const computeWeeklyRatio = (eid: number, rowWeek: string, baseRatio: number): number => {
     if (baseRatio <= 0 || baseRatio >= 1) return baseRatio;
     const wkDays = getIsoWeekDays(rowWeek).slice(0, 5);
     let wkDtAll = 0;
     let wkDtInMonth = 0;
-    let hasOtherMonthDt = false;
+    let otherMonthCode = '';
     for (const dStr of wkDays) {
+      const mStr = dStr.slice(0, 7);
+      if (mStr !== monthCode && !otherMonthCode) otherMonthCode = mStr;
       const dRec = fullWeekDtByEngDate.get(`${eid}|${dStr}`);
       if (dRec) {
         const a = Number(dRec.actual_attend_hours || 0);
         wkDtAll += a;
-        if (dStr.slice(0, 7) === monthCode) wkDtInMonth += a;
-        else hasOtherMonthDt = true;
+        if (mStr === monthCode) wkDtInMonth += a;
       }
     }
-    return hasOtherMonthDt && wkDtAll > 0 ? wkDtInMonth / wkDtAll : baseRatio;
+    const bothMonthsSynced =
+      Boolean(otherMonthCode) &&
+      engHasMonthDtSet.has(`${eid}|${monthCode}`) &&
+      engHasMonthDtSet.has(`${eid}|${otherMonthCode}`);
+    return bothMonthsSynced && wkDtAll > 0 ? wkDtInMonth / wkDtAll : baseRatio;
   };
 
   const tsByEngDate = new Map<string, Record<string, any>[]>();

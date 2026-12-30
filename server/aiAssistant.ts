@@ -1,5 +1,7 @@
 import dns from 'node:dns/promises';
 import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -81,24 +83,39 @@ export function isLlmReady(cfg = getAiLlmConfig()): boolean {
   return Number(cfg.enabled) === 1 && Boolean(String(cfg.api_key || '').trim());
 }
 
+function decodeHexIpv4Pair(hiHex: string, loHex: string): string {
+  const hi = parseInt(hiHex, 16);
+  const lo = parseInt(loHex, 16);
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+}
+
 function isPrivateOrReservedIp(rawIp: string): boolean {
   let ip = String(rawIp || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
   const zoneIdx = ip.indexOf('%');
   if (zoneIdx >= 0) ip = ip.slice(0, zoneIdx);
   if (!ip) return true;
 
-  // Handle ::ffff:a.b.c.d or Node-normalized hex ::ffff:7f00:1
+  // Handle ::ffff:a.b.c.d, ::ffff:XXXX:XXXX, and IPv4-translated ::ffff:0:a.b.c.d / ::ffff:0:XXXX:XXXX
   if (ip.startsWith('::ffff:')) {
-    const tail = ip.slice('::ffff:'.length);
+    let tail = ip.slice('::ffff:'.length);
+    if (tail.startsWith('0:')) tail = tail.slice(2);
     if (net.isIPv4(tail)) {
       ip = tail;
     } else {
       const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
-      if (hexMatch) {
-        const hi = parseInt(hexMatch[1], 16);
-        const lo = parseInt(hexMatch[2], 16);
-        ip = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-      }
+      if (hexMatch) ip = decodeHexIpv4Pair(hexMatch[1], hexMatch[2]);
+    }
+  } else if (ip.startsWith('64:ff9b::') || ip.startsWith('64:ff9b:1:')) {
+    return true; // NAT64 well-known / local-use IPv4-embedded prefixes
+  } else if (ip.startsWith('::') && ip !== '::' && ip !== '::1') {
+    const tail = ip.slice(2);
+    if (net.isIPv4(tail)) {
+      ip = tail; // IPv4-compatible ::a.b.c.d
+    } else if (/^[0-9a-f]{1,4}$/.test(tail)) {
+      return true; // ::0.0.x.y (0.0.0.0/8 IPv4-compatible)
+    } else {
+      const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
+      if (hexMatch) ip = decodeHexIpv4Pair(hexMatch[1], hexMatch[2]);
     }
   }
 
@@ -121,6 +138,26 @@ function isPrivateOrReservedIp(rawIp: string): boolean {
     if (ip === '::' || ip === '::1') return true;
     if (/^f[cd][0-9a-f]{0,2}:/.test(ip)) return true; // fc00::/7 unique local
     if (/^fe[89ab][0-9a-f]:/.test(ip)) return true; // fe80::/10 link-local
+    if (/^fe[c-f][0-9a-f]:/.test(ip)) return true; // fec0::/10 deprecated site-local
+    if (/^ff[0-9a-f]{2}:/.test(ip)) return true; // ff00::/8 multicast
+    if (/^0*100::/.test(ip)) return true; // 100::/64 discard-only
+    if (/^2001:0*db8:/.test(ip)) return true; // 2001:db8::/32 documentation
+    if (ip.startsWith('2002:')) {
+      const expandIpv6Groups = (addr: string): string[] | null => {
+        const parts = addr.split('::');
+        if (parts.length > 2) return null;
+        const left = parts[0] ? parts[0].split(':') : [];
+        const right = parts.length === 2 && parts[1] ? parts[1].split(':') : [];
+        if (parts.length === 1) return left.length === 8 ? left : null;
+        const missing = 8 - (left.length + right.length);
+        if (missing < 1) return null;
+        return [...left, ...Array(missing).fill('0'), ...right];
+      };
+      const groups = expandIpv6Groups(ip);
+      if (groups && isPrivateOrReservedIp(decodeHexIpv4Pair(groups[1], groups[2]))) {
+        return true;
+      }
+    }
     return false;
   }
   return false;
@@ -139,7 +176,7 @@ export function validateExternalLlmBaseUrl(
       return { ok: false, error: 'AI 接口地址仅支持 http 或 https 协议' };
     }
     if (process.env.ERS_ALLOW_PRIVATE_LLM !== '1') {
-      const host = parsedUrl.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+      const host = parsedUrl.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
       const isIpLiteral = net.isIP(host) !== 0;
       const isPrivateOrLocal =
         host === 'localhost' ||
@@ -160,22 +197,135 @@ export function validateExternalLlmBaseUrl(
   }
 }
 
-export async function assertExternalLlmDnsSafe(normalizedUrl: string): Promise<void> {
-  if (process.env.ERS_ALLOW_PRIVATE_LLM === '1') return;
+export async function assertExternalLlmDnsSafe(
+  normalizedUrl: string
+): Promise<{ address: string; family: 4 | 6 }[] | null> {
+  if (process.env.ERS_ALLOW_PRIVATE_LLM === '1') return null;
   const parsedUrl = new URL(normalizedUrl);
-  const host = parsedUrl.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const host = parsedUrl.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (net.isIP(host) !== 0) {
     if (isPrivateOrReservedIp(host)) {
       throw new Error('安全限制：AI 接口地址不允许指向本机或内网私有地址');
     }
-    return;
+    return [{ address: host, family: net.isIPv6(host) ? 6 : 4 }];
   }
   const records = await dns.lookup(host, { all: true });
+  if (!records || records.length === 0) {
+    throw new Error('安全限制：AI 接口域名无法解析到有效 IP 地址');
+  }
   for (const rec of records) {
     if (isPrivateOrReservedIp(rec.address)) {
       throw new Error('安全限制：AI 接口域名解析结果指向内网或保留地址，已拦截');
     }
   }
+  return [...records]
+    .sort((a, b) => (a.family === b.family ? 0 : a.family === 4 ? -1 : 1))
+    .map((r) => ({ address: r.address, family: r.family === 6 ? 6 : 4 }));
+}
+
+export async function safeExternalJsonPost(
+  rawUrl: string,
+  opts: { headers: Record<string, string>; body: string; timeoutMs: number; signal?: AbortSignal }
+): Promise<{ ok: boolean; status: number; text: () => Promise<string>; json: () => Promise<any> }> {
+  const urlCheck = validateExternalLlmBaseUrl(rawUrl);
+  if (!urlCheck.ok) throw new Error(urlCheck.error);
+  const pinned = await assertExternalLlmDnsSafe(urlCheck.normalizedUrl);
+  const target = new URL(urlCheck.normalizedUrl);
+  const isHttps = target.protocol === 'https:';
+  const transport = isHttps ? https : http;
+  const safeTimeout = Math.min(60000, Math.max(1000, Number.isFinite(opts.timeoutMs) ? opts.timeoutMs : 15000));
+
+  return new Promise((resolve, reject) => {
+    if (opts.signal?.aborted) {
+      reject(new Error('请求已取消'));
+      return;
+    }
+    let settled = false;
+    let deadlineTimer: NodeJS.Timeout | null = null;
+    const finishErr = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      if (deadlineTimer) clearTimeout(deadlineTimer);
+      opts.signal?.removeEventListener('abort', onAbort);
+      reject(err);
+    };
+    const reqOpts: https.RequestOptions = {
+      protocol: target.protocol,
+      hostname: target.hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, ''),
+      port: target.port ? Number(target.port) : isHttps ? 443 : 80,
+      path: `${target.pathname}${target.search}`,
+      method: 'POST',
+      headers: {
+        ...opts.headers,
+        'Content-Length': String(Buffer.byteLength(opts.body)),
+      },
+      timeout: safeTimeout,
+      ...(pinned
+        ? {
+            lookup: (_host: string, lookupOpts: any, cb: any) => {
+              if (lookupOpts?.all) {
+                cb(null, pinned);
+              } else {
+                cb(null, pinned[0].address, pinned[0].family);
+              }
+            },
+          }
+        : {}),
+    };
+    const MAX_RESP_BYTES = 4 * 1024 * 1024;
+    const outReq = transport.request(reqOpts, (res) => {
+      const status = Number(res.statusCode || 0);
+      if (status >= 300 && status < 400) {
+        res.resume();
+        outReq.destroy();
+        finishErr(new Error(`安全限制：禁止重定向跳转 (HTTP ${status})`));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      res.on('data', (c) => {
+        const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
+        totalBytes += buf.length;
+        if (totalBytes > MAX_RESP_BYTES) {
+          res.resume();
+          outReq.destroy();
+          finishErr(new Error('AI 接口响应体过大，已中止'));
+          return;
+        }
+        chunks.push(buf);
+      });
+      res.on('end', () => {
+        if (settled) return;
+        settled = true;
+        if (deadlineTimer) clearTimeout(deadlineTimer);
+        opts.signal?.removeEventListener('abort', onAbort);
+        const rawText = Buffer.concat(chunks).toString('utf8');
+        resolve({
+          ok: status >= 200 && status < 300,
+          status,
+          text: async () => rawText,
+          json: async () => JSON.parse(rawText),
+        });
+      });
+      res.on('error', (err) => finishErr(err));
+    });
+    deadlineTimer = setTimeout(() => {
+      outReq.destroy();
+      finishErr(new Error('AI 接口请求超时'));
+    }, safeTimeout);
+    const onAbort = () => {
+      outReq.destroy(new Error('请求已取消'));
+      finishErr(new Error('请求已取消'));
+    };
+    opts.signal?.addEventListener('abort', onAbort, { once: true });
+    outReq.on('timeout', () => {
+      outReq.destroy(new Error('请求外部大模型超时'));
+      finishErr(new Error('请求外部大模型超时'));
+    });
+    outReq.on('error', (err) => finishErr(err));
+    outReq.write(opts.body);
+    outReq.end();
+  });
 }
 
 const TAB_LABELS: Record<string, { label: string; roles: UserRole[] }> = {
@@ -706,6 +856,7 @@ export async function runAiAssistantStream(params: {
   currentTab: string;
   history: { role: 'user' | 'assistant'; content: string }[];
   sessionId: number;
+  signal?: AbortSignal;
   onEvent: (ev: AiStreamEvent) => void;
 }): Promise<{
   fullText: string;
@@ -715,7 +866,7 @@ export async function runAiAssistantStream(params: {
   citations: ManualCitation[];
   suggestedNavs: SuggestedNav[];
 }> {
-  const { user, message, currentTab, history, sessionId, onEvent } = params;
+  const { user, message, currentTab, history, sessionId, signal, onEvent } = params;
   const cfg = getAiLlmConfig();
   const toolsUsedSet = new Set<string>();
   const citationsMap = new Map<string, ManualCitation>();
@@ -737,11 +888,10 @@ export async function runAiAssistantStream(params: {
       if (!urlCheck.ok) {
         throw new Error(urlCheck.error);
       }
-      await assertExternalLlmDnsSafe(urlCheck.normalizedUrl);
       let finalAnswer = '';
       for (let round = 0; round < 4; round++) {
-        const resp = await fetch(`${baseUrl}/chat/completions`, {
-          method: 'POST',
+        if (signal?.aborted) throw new Error('请求已取消');
+        const resp = await safeExternalJsonPost(`${urlCheck.normalizedUrl}/chat/completions`, {
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${String(cfg.api_key).trim()}`,
@@ -754,8 +904,8 @@ export async function runAiAssistantStream(params: {
             tools,
             tool_choice: round < 3 ? 'auto' : 'none',
           }),
-          redirect: 'error',
-          signal: AbortSignal.timeout(timeoutMs),
+          timeoutMs,
+          signal,
         });
         if (!resp.ok) {
           throw new Error(`HTTP ${resp.status}`);
@@ -796,9 +946,9 @@ export async function runAiAssistantStream(params: {
       }
 
       if (!finalAnswer) {
+        if (signal?.aborted) throw new Error('请求已取消');
         // 若最后一轮仍未给正文，再做一次无 tool 的总结调用
-        const finalResp = await fetch(`${baseUrl}/chat/completions`, {
-          method: 'POST',
+        const finalResp = await safeExternalJsonPost(`${urlCheck.normalizedUrl}/chat/completions`, {
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${String(cfg.api_key).trim()}`,
@@ -809,8 +959,8 @@ export async function runAiAssistantStream(params: {
             max_tokens: 1600,
             messages,
           }),
-          redirect: 'error',
-          signal: AbortSignal.timeout(timeoutMs),
+          timeoutMs,
+          signal,
         });
         if (!finalResp.ok) throw new Error(`HTTP ${finalResp.status}`);
         const finalJson = (await finalResp.json()) as any;
@@ -846,9 +996,12 @@ export async function runAiAssistantStream(params: {
         };
       }
     } catch (err: any) {
+      if (signal?.aborted) throw err;
       console.warn('[AI Assistant] LLM 调用失败，自动降级为本地智能诊断:', err?.message || err);
     }
   }
+
+  if (signal?.aborted) throw new Error('请求已取消');
 
   // 未启用/未配置 Key/异常时自动无缝降级为本地智能诊断
   const localRes = runLocalFallbackEngine(user, message, onEvent);

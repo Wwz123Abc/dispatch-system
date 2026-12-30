@@ -78,8 +78,9 @@ export const ManualsPage: React.FC<ManualsPageProps> = ({
   const consumedNavTickRef = useRef<number>(0);
 
   useEffect(() => {
-    if (!initialManualNav?.id || !initialManualNav.tick || manuals.length === 0) return;
+    if (!initialManualNav?.id || !initialManualNav.tick) return;
     if (consumedNavTickRef.current === initialManualNav.tick) return;
+    if (listLoading) return;
     const targetId = initialManualNav.id;
     const exactMatched = manuals.find(
       (m) =>
@@ -100,8 +101,15 @@ export const ManualsPage: React.FC<ManualsPageProps> = ({
     if (aliasTarget) {
       consumedNavTickRef.current = initialManualNav.tick;
       setSelectedId(aliasTarget.id);
+      return;
     }
-  }, [initialManualNav, manuals]);
+    if (searchQuery) {
+      setSearchQuery('');
+      setSearchInput('');
+      return;
+    }
+    consumedNavTickRef.current = initialManualNav.tick;
+  }, [initialManualNav, manuals, searchQuery, listLoading]);
 
   // 搜索防抖
   useEffect(() => {
@@ -154,6 +162,7 @@ export const ManualsPage: React.FC<ManualsPageProps> = ({
     let active = true;
     setDetailLoading(true);
     setNotice('');
+    setErrorMsg('');
     apiFetch<{
       manual: ManualMeta;
       content: string;
@@ -193,7 +202,7 @@ export const ManualsPage: React.FC<ManualsPageProps> = ({
   }, [manuals, user.role]);
 
   const handleNavigateManualByFile = (mdFileName: string) => {
-    const isChangelogReport = /^更新日志-\d{4}-\d{2}-\d{2}\.md$/i.test(mdFileName.trim());
+    const isChangelogReport = /^(?:系统)?更新日志-\d{4}-\d{2}-\d{2}\.md$/i.test(mdFileName.trim());
     const target = manuals.find(
       (m) =>
         m.mdFile === mdFileName ||

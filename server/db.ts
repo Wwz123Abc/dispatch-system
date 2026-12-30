@@ -522,6 +522,15 @@ export function initSchema(targetDb: DatabaseSync = db): void {
   `);
 
   // ==================== 1. 结构迁移（必须先于历史数据规范化与去重合并执行） ====================
+  // 1.0 唯一性保障：同一工程师同一时刻仅允许 1 个活跃登录账号
+  try {
+    targetDb.exec(
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_users_active_engineer_unique
+       ON users(engineer_id) WHERE engineer_id IS NOT NULL AND is_active = 1`
+    );
+  } catch {
+    // 兼容历史已存在重复活跃绑定，避免阻断启动
+  }
   // 1.1 为旧库 dispatches 补充 dispatch_dates 与 is_auto_settled 列并回填
   const dispCols = targetDb.prepare(`PRAGMA table_info(dispatches)`).all() as { name: string }[];
   if (!dispCols.some((c) => c.name === 'dispatch_dates')) {

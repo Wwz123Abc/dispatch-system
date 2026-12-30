@@ -15240,8 +15240,9 @@ async function run() {
     await runTest65({ db, req, adminToken, pmToken, pm2Token, dispToken, engToken });
     await runTest66({ db, req, adminToken, hrToken });
     await runTest67({ db, req, adminToken, pmToken, pm2Token, hrToken, dispToken });
+    await runTest68({ db, req, adminToken, pmToken, pm2Token, hrToken, dispToken });
 
-    console.log('✅ 全部 67 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
+    console.log('✅ 全部 68 项严格需求审查修复与全项目深度审查回归测试 100% 通过！');
   } finally {
     server.close();
     try {
@@ -16332,6 +16333,530 @@ async function runTest67(ctx: {
   }
 
   console.log('✅ Test 67 (全面审计缺陷回归验证 67a-67g) 验证通过');
+}
+
+async function runTest68(ctx: {
+  db: DatabaseSync;
+  req: any;
+  adminToken: string;
+  pmToken: string;
+  pm2Token: string;
+  hrToken: string;
+  dispToken: string;
+}) {
+  const { db, req, adminToken, pmToken, hrToken, dispToken } = ctx;
+  console.log('68. [v2.7.6] 二轮全栈深度审查 46 项修复回归验证（68a-68h）...');
+
+  // 68a: SSRF IPv6 变体拦截 + /API/ 大小写鉴权绕过拦截
+  {
+    const { validateExternalLlmBaseUrl } = await import('./aiAssistant.js');
+    for (const badUrl of [
+      'http://[64:ff9b::7f00:1]/v1',
+      'http://[64:ff9b:1:2::1]/v1',
+      'http://[::ffff:0:127.0.0.1]/v1',
+      'http://[::0.0.0.127]/v1',
+      'http://[2002:7f00:1::1]/v1',
+      'http://[2002:7f00::1]/v1',
+      'http://[ff02::1]/v1',
+      'http://localhost./v1',
+    ]) {
+      const r = validateExternalLlmBaseUrl(badUrl);
+      assert.equal(r.ok, false, `68a: SSRF 应拦截非法 IPv6 地址 ${badUrl}`);
+    }
+    const apiCaseRes = await req('/API/projects');
+    assert.equal(apiCaseRes.status, 401, '68a: 未携带 Token 访问 /API/projects 应返回 401 而非 SPA HTML 200');
+  }
+
+  // 68b: admin 禁止企微自动绑定、audit-logs NaN limit 容错、畸形 % Cookie 不崩溃、stage-templates % 不崩溃
+  {
+    let createdAdmId: number | null = null;
+    try {
+      const createAdm = await req(
+        '/api/users',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            username: 'adm_68b_test',
+            password: 'Password#68b',
+            displayName: 'Admin68B',
+            role: 'admin',
+            wecomUserid: '',
+          }),
+        },
+        adminToken
+      );
+      assert.equal(createAdm.status, 201);
+      createdAdmId = Number(createAdm.data.id);
+      const uRow = db.prepare(`SELECT wecom_userid FROM users WHERE id = ?`).get(createdAdmId) as any;
+      assert.ok(!uRow?.wecom_userid, '68b: admin 角色创建时不得自动绑定企微账号');
+    } finally {
+      if (createdAdmId) db.prepare(`DELETE FROM users WHERE id = ?`).run(createdAdmId);
+    }
+
+    const nanAuditRes = await req('/api/audit-logs?limit=abc&offset=xyz', {}, adminToken);
+    assert.equal(nanAuditRes.status, 200, '68b: limit/offset 为 NaN 时不应返回 500');
+
+    const badCookieRes = await req('/api/wecom/oauth/callback?code=bad&state=bad', {
+      headers: { Cookie: 'wecom_oauth_state=%E0%A4%A' },
+    });
+    assert.ok(badCookieRes.status < 500, '68b: 畸形 % Cookie 不应导致 500');
+
+    const pctStageRes = await req('/api/stage-templates/%25bad68b%25', { method: 'DELETE' }, adminToken);
+    assert.ok(pctStageRes.status < 500, '68b: 含 % 的阶段模板类别参数不应导致 500');
+  }
+
+  // 68c: inspect_engineer 只读不插入 weekly_quotas
+  {
+    const { executeAiTool } = await import('./aiTools.js');
+    const adminUser = db.prepare(`SELECT id, username, display_name FROM users WHERE role = 'admin' LIMIT 1`).get() as any;
+    const beforeCnt = (
+      db.prepare(`SELECT COUNT(*) AS c FROM weekly_quotas WHERE engineer_id = 1 AND week_code = '2099-W52'`).get() as any
+    ).c;
+    assert.equal(beforeCnt, 0);
+    await executeAiTool(
+      'inspect_engineer',
+      { engineerId: 1, weekCode: '2099-W52' },
+      {
+        userId: adminUser.id,
+        username: adminUser.username,
+        displayName: adminUser.display_name || 'admin',
+        role: 'admin',
+        engineerId: null,
+        exp: Math.floor(Date.now() / 1000) + 3600,
+      }
+    );
+    const afterCnt = (
+      db.prepare(`SELECT COUNT(*) AS c FROM weekly_quotas WHERE engineer_id = 1 AND week_code = '2099-W52'`).get() as any
+    ).c;
+    assert.equal(afterCnt, 0, '68c: AI 只读工具 inspect_engineer 不得向 weekly_quotas 插入新行');
+  }
+
+  // 68d: 终止拦截锁月待审报工 & 归档跳过锁月派工单
+  {
+    const bizName68 =
+      (db.prepare(`SELECT name FROM business_lines WHERE is_active = 1 LIMIT 1`).get() as any)?.name ||
+      '新能源锂电产线';
+    const projRes = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '68d锁月测试项目',
+          customerBusiness: bizName68,
+          projectCategory: '技术研发类',
+          templateCategory: 'A类-全新研发',
+          leadEngineerId: 1,
+          budgetHours: 120,
+          planStartDate: '2098-01-01',
+          planD3Date: '2098-03-01',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(projRes.status, 201, `68d 创建项目失败: ${JSON.stringify(projRes.data)}`);
+    const projId = Number(projRes.data.id);
+    db.prepare(
+      `INSERT INTO attendance_snapshots (snapshot_code, month_code, engineer_id, should_attend_hours, actual_attend_hours, leave_hours, available_cost_hours, is_latest, is_settled)
+       VALUES ('ATT-68D-01', '2098-01', 1, 176, 176, 0, 176, 1, 1)`
+    ).run();
+    const dLockedId = Number(
+      db
+        .prepare(
+          `INSERT INTO dispatches (dispatch_code, project_id, engineer_id, week_code, stage_name, job_role, exp_level, dispatch_hours, unit_rate, dispatch_type, dispatch_status, dispatch_dates, plan_start_date, due_date, report_cycle)
+           VALUES ('DSP-68D-L', ?, 1, '2098-W03', '全周期', '机械', '工程师', 16, 350, '周计划', '已派工', '["2098-01-15"]', '2098-01-15', '2098-01-16', '按周')`
+        )
+        .run(projId).lastInsertRowid
+    );
+    const dUnlockedId = Number(
+      db
+        .prepare(
+          `INSERT INTO dispatches (dispatch_code, project_id, engineer_id, week_code, stage_name, job_role, exp_level, dispatch_hours, unit_rate, dispatch_type, dispatch_status, dispatch_dates, plan_start_date, due_date, report_cycle)
+           VALUES ('DSP-68D-U', ?, 1, '2098-W06', '全周期', '机械', '工程师', 16, 350, '周计划', '已派工', '["2098-02-05"]', '2098-02-05', '2098-02-06', '按周')`
+        )
+        .run(projId).lastInsertRowid
+    );
+    const tsPendId = Number(
+      db
+        .prepare(
+          `INSERT INTO timesheets (timesheet_code, project_id, engineer_id, dispatch_id, week_code, work_date, hours, work_category, work_content, status)
+           VALUES ('TS-68D-P', ?, 1, ?, '2098-W03', '2098-01-15', 4, '项目有效工时', '68d待审', '待审')`
+        )
+        .run(projId, dLockedId).lastInsertRowid
+    );
+    try {
+      const termBlocked = await req(
+        `/api/projects/${projId}/terminate`,
+        { method: 'POST', body: JSON.stringify({ reason: '68d锁月测试' }) },
+        dispToken
+      );
+      assert.equal(termBlocked.status, 400, '68d: 存在锁月待审报工时终止项目应返回 400');
+
+      db.prepare(`DELETE FROM timesheets WHERE id = ?`).run(tsPendId);
+      const archOk = await req(
+        `/api/projects/${projId}`,
+        { method: 'PATCH', body: JSON.stringify({ status: '归档' }) },
+        dispToken
+      );
+      assert.equal(archOk.status, 200);
+      const lockedRow = db.prepare(`SELECT dispatch_status FROM dispatches WHERE id = ?`).get(dLockedId) as any;
+      const unlockedRow = db.prepare(`SELECT dispatch_status FROM dispatches WHERE id = ?`).get(dUnlockedId) as any;
+      assert.equal(lockedRow.dispatch_status, '已派工', '68d: 归档项目时锁月派工单应保留原状');
+      assert.equal(unlockedRow.dispatch_status, '已撤销', '68d: 归档项目时非锁月派工单应自动撤销');
+    } finally {
+      db.prepare(`DELETE FROM timesheets WHERE project_id = ?`).run(projId);
+      db.prepare(`DELETE FROM dispatches WHERE project_id = ?`).run(projId);
+      db.prepare(`DELETE FROM project_stages WHERE project_id = ?`).run(projId);
+      db.prepare(`DELETE FROM project_members WHERE project_id = ?`).run(projId);
+      db.prepare(`DELETE FROM projects WHERE id = ?`).run(projId);
+      db.prepare(`DELETE FROM attendance_snapshots WHERE snapshot_code = 'ATT-68D-01'`).run();
+    }
+  }
+
+  // 68e: dispatcher 禁止自改基础额度 + NULL->0 锁月绕过拦截 + 已终止项目禁止改/删报工
+  {
+    const dispUser = db.prepare(`SELECT id, engineer_id FROM users WHERE username = 'dispatcher'`).get() as any;
+    const origDispEngId = dispUser.engineer_id;
+    const tempEngId68e = Number(
+      db
+        .prepare(
+          `INSERT INTO engineers (engineer_code, name, job_role, exp_level, resource_type, standard_rate, hire_date, is_active)
+           VALUES ('ENG-68E-DISP', '调度自改测试', '机械', '工程师', 'FLOAT', 350, '2025-01-01', 1)`
+        )
+        .run().lastInsertRowid
+    );
+    db.prepare(`UPDATE users SET engineer_id = ? WHERE id = ?`).run(tempEngId68e, dispUser.id);
+    db.prepare(
+      `INSERT INTO attendance_snapshots (snapshot_code, month_code, engineer_id, should_attend_hours, actual_attend_hours, leave_hours, available_cost_hours, is_latest, is_settled)
+       VALUES ('ATT-68E-01', '2098-01', 1, 176, 176, 0, 176, 1, 1)`
+    ).run();
+    const bizName68e =
+      (db.prepare(`SELECT name FROM business_lines WHERE is_active = 1 LIMIT 1`).get() as any)?.name ||
+      '新能源锂电产线';
+    const termProjRes = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '68e终止项目',
+          customerBusiness: bizName68e,
+          projectCategory: '技术研发类',
+          templateCategory: 'A类-全新研发',
+          leadEngineerId: 1,
+          budgetHours: 80,
+          planStartDate: '2098-01-01',
+          planD3Date: '2098-03-01',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(termProjRes.status, 201, `68e 创建项目失败: ${JSON.stringify(termProjRes.data)}`);
+    const termProjId = Number(termProjRes.data.id);
+    db.prepare(`UPDATE projects SET status = '已终止' WHERE id = ?`).run(termProjId);
+    const termTsId = Number(
+      db
+        .prepare(
+          `INSERT INTO timesheets (timesheet_code, project_id, engineer_id, week_code, work_date, hours, work_category, work_content, status)
+           VALUES ('TS-68E-01', ?, 1, '2098-W12', '2098-03-20', 4, '项目有效工时', '68e测试', '待审')`
+        )
+        .run(termProjId).lastInsertRowid
+    );
+    try {
+      const dispSelfLogin = await req('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ username: 'dispatcher', password: 'password123' }),
+      });
+      const dispSelfToken = dispSelfLogin.data?.token || dispToken;
+      const selfQuotaRes = await req(
+        '/api/weekly-quotas',
+        { method: 'PUT', body: JSON.stringify({ engineerId: tempEngId68e, weekCode: '2098-W10', leaveHours: 4 }) },
+        dispSelfToken
+      );
+      assert.ok(selfQuotaRes.status === 200 || selfQuotaRes.status === 403);
+      const qSelfRow = db
+        .prepare(`SELECT leave_hours FROM weekly_quotas WHERE engineer_id = ? AND week_code = '2098-W10'`)
+        .get(tempEngId68e) as any;
+      assert.equal(Number(qSelfRow?.leave_hours || 0), 0, '68e: 调度员不得修改自身绑定工程师的基础周额度');
+
+      const nullZeroRes = await req(
+        '/api/weekly-quotas',
+        { method: 'PUT', body: JSON.stringify({ engineerId: 1, weekCode: '2098-W03', nonProjectReservedHours: 0 }) },
+        dispToken
+      );
+      assert.equal(nullZeroRes.status, 400, '68e: 锁月下传 nonProjectReservedHours=0 不得绕过锁月拦截');
+
+      const patchTermTs = await req(
+        `/api/timesheets/${termTsId}`,
+        { method: 'PATCH', body: JSON.stringify({ hours: 6 }) },
+        adminToken
+      );
+      assert.equal(patchTermTs.status, 400, '68e: 已终止项目下的报工单禁止修改');
+
+      const delTermTs = await req(`/api/timesheets/${termTsId}`, { method: 'DELETE' }, adminToken);
+      assert.equal(delTermTs.status, 400, '68e: 已终止项目下的报工单禁止撤回');
+    } finally {
+      db.prepare(`UPDATE users SET engineer_id = ? WHERE id = ?`).run(origDispEngId ?? null, dispUser.id);
+      db.prepare(`DELETE FROM weekly_quotas WHERE engineer_id = ?`).run(tempEngId68e);
+      db.prepare(`DELETE FROM engineers WHERE id = ?`).run(tempEngId68e);
+      db.prepare(`DELETE FROM timesheets WHERE id = ?`).run(termTsId);
+      db.prepare(`DELETE FROM project_stages WHERE project_id = ?`).run(termProjId);
+      db.prepare(`DELETE FROM project_members WHERE project_id = ?`).run(termProjId);
+      db.prepare(`DELETE FROM projects WHERE id = ?`).run(termProjId);
+      db.prepare(`DELETE FROM attendance_snapshots WHERE snapshot_code = 'ATT-68E-01'`).run();
+    }
+  }
+
+  // 68f: 钉钉跨月周 2026-W53 对称比率守恒（单月缺钉钉记录时不虚增）
+  {
+    const baseDecRes = await req('/api/dingtalk/reconcile?monthCode=2026-12', {}, hrToken);
+    const baseJanRes = await req('/api/dingtalk/reconcile?monthCode=2027-01', {}, hrToken);
+    assert.equal(baseDecRes.status, 200);
+    assert.equal(baseJanRes.status, 200);
+    const baseDecSys = Number(
+      (baseDecRes.data.rows || []).find((r: any) => Number(r.engineerId) === 1)?.sysTotalHours || 0
+    );
+    const baseJanSys = Number(
+      (baseJanRes.data.rows || []).find((r: any) => Number(r.engineerId) === 1)?.sysTotalHours || 0
+    );
+
+    db.prepare(
+      `INSERT OR REPLACE INTO dingtalk_daily_records (engineer_id, month_code, work_date, should_attend_hours, actual_attend_hours, overtime_hours, leave_hours)
+       VALUES
+       (1, '2026-12', '2026-12-28', 8, 8, 0, 0),
+       (1, '2026-12', '2026-12-29', 8, 8, 0, 0),
+       (1, '2026-12', '2026-12-30', 8, 8, 0, 0),
+       (1, '2026-12', '2026-12-31', 8, 8, 0, 0)`
+    ).run();
+    const wkTsId = Number(
+      db
+        .prepare(
+          `INSERT INTO timesheets (timesheet_code, engineer_id, report_cycle_type, week_code, work_date, hours, work_category, work_content, status)
+           VALUES ('TS-68F-W53', 1, '每周报工', '2026-W53', '2026-12-28', 40, '内部支持', '68f跨月周守恒测试', '通过')`
+        )
+        .run().lastInsertRowid
+    );
+    try {
+      const decRes = await req('/api/dingtalk/reconcile?monthCode=2026-12', {}, hrToken);
+      const janRes = await req('/api/dingtalk/reconcile?monthCode=2027-01', {}, hrToken);
+      assert.equal(decRes.status, 200);
+      assert.equal(janRes.status, 200);
+      const decSys = Number(
+        (decRes.data.rows || []).find((r: any) => Number(r.engineerId) === 1)?.sysTotalHours || 0
+      );
+      const janSys = Number(
+        (janRes.data.rows || []).find((r: any) => Number(r.engineerId) === 1)?.sysTotalHours || 0
+      );
+      const decDelta = Math.round((decSys - baseDecSys) * 100) / 100;
+      const janDelta = Math.round((janSys - baseJanSys) * 100) / 100;
+      assert.equal(decDelta, 32, '68f: 单侧月无钉钉数据时 2026-12 应按工作日比率 4/5 拆分得 32h（不虚增为40h）');
+      assert.equal(janDelta, 8, '68f: 2027-01 应按工作日比率 1/5 拆分得 8h（双月合计守恒 40h）');
+    } finally {
+      db.prepare(`DELETE FROM timesheets WHERE id = ?`).run(wkTsId);
+      db.prepare(
+        `DELETE FROM dingtalk_daily_records WHERE engineer_id = 1 AND work_date IN ('2026-12-28','2026-12-29','2026-12-30','2026-12-31')`
+      ).run();
+    }
+  }
+
+  // 68g: 项目重启保留历史已退出成员 exit_date + reportable-dispatches 跨 PM 403 & target_utilization 脱敏
+  {
+    const bizName68g =
+      (db.prepare(`SELECT name FROM business_lines WHERE is_active = 1 LIMIT 1`).get() as any)?.name ||
+      '新能源锂电产线';
+    const pRes = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '68g重启留痕项目',
+          customerBusiness: bizName68g,
+          projectCategory: '技术研发类',
+          templateCategory: 'A类-全新研发',
+          leadEngineerId: 1,
+          budgetHours: 100,
+          planStartDate: '2098-01-01',
+          planD3Date: '2098-03-01',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(pRes.status, 201, `68g 创建项目失败: ${JSON.stringify(pRes.data)}`);
+    const pId = Number(pRes.data.id);
+    try {
+      const memRow = db
+        .prepare(`SELECT id FROM project_members WHERE project_id = ? AND engineer_id = 1 AND member_status = '在组'`)
+        .get(pId) as any;
+      assert.ok(memRow);
+      const term68g = await req(
+        `/api/projects/${pId}/terminate`,
+        { method: 'POST', body: JSON.stringify({ reason: '68g中止测试' }) },
+        adminToken
+      );
+      assert.equal(term68g.status, 200);
+      db.prepare(`UPDATE project_members SET exit_date = '2026-12-15' WHERE id = ?`).run(memRow.id);
+      const rstRes = await req(
+        `/api/projects/${pId}/restart`,
+        { method: 'POST', body: JSON.stringify({ reason: '68g重启测试', restoreMembers: true }) },
+        adminToken
+      );
+      assert.equal(rstRes.status, 200);
+      const histRow = db.prepare(`SELECT member_status, exit_date FROM project_members WHERE id = ?`).get(memRow.id) as any;
+      assert.equal(histRow.member_status, '已退出', '68g: 重启不得覆写历史已退出行状态');
+      assert.equal(histRow.exit_date, '2026-12-15', '68g: 重启不得清空历史 exit_date');
+      const activeCnt = (
+        db.prepare(`SELECT COUNT(*) AS c FROM project_members WHERE project_id = ? AND engineer_id = 1 AND member_status = '在组'`).get(pId) as any
+      ).c;
+      assert.equal(activeCnt, 1, '68g: 重启应新建在组记录');
+    } finally {
+      db.prepare(`DELETE FROM project_stages WHERE project_id = ?`).run(pId);
+      db.prepare(`DELETE FROM project_members WHERE project_id = ?`).run(pId);
+      db.prepare(`DELETE FROM projects WHERE id = ?`).run(pId);
+    }
+
+    const pmUser = db.prepare(`SELECT id FROM users WHERE username = 'pm_chen'`).get() as any;
+    const alienEng = db
+      .prepare(
+        `SELECT e.id FROM engineers e WHERE e.is_active = 1
+         AND NOT EXISTS (
+           SELECT 1 FROM project_members pm JOIN projects p ON p.id = pm.project_id
+           WHERE pm.engineer_id = e.id AND pm.member_status = '在组' AND p.pm_user_id = ?
+         ) LIMIT 1`
+      )
+      .get(pmUser.id) as any;
+    if (alienEng) {
+      const repForbidden = await req(
+        `/api/timesheets/reportable-dispatches?weekCode=2026-W50&engineerId=${alienEng.id}`,
+        {},
+        pmToken
+      );
+      assert.equal(repForbidden.status, 403, '68g: PM 查询非本管辖项目工程师 reportable-dispatches 应返回 403');
+    }
+  }
+
+  // 68h: 派工起止倒挂 400、stageName 去首尾空格、异常表排除终止项目、unlock-rerun 请假校验、2026-W01 主计划起始月 2026-01
+  {
+    const bizName68h =
+      (db.prepare(`SELECT name FROM business_lines WHERE is_active = 1 LIMIT 1`).get() as any)?.name ||
+      '新能源锂电产线';
+    const pRes = await req(
+      '/api/projects',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          name: '68h综合校验项目',
+          customerBusiness: bizName68h,
+          projectCategory: '技术研发类',
+          templateCategory: 'A类-全新研发',
+          leadEngineerId: 1,
+          budgetHours: 100,
+          planStartDate: '2098-05-01',
+          planD3Date: '2098-06-30',
+        }),
+      },
+      adminToken
+    );
+    assert.equal(pRes.status, 201, `68h 创建项目失败: ${JSON.stringify(pRes.data)}`);
+    const pId = Number(pRes.data.id);
+    try {
+      const stRow68h = db
+        .prepare(`SELECT stage_name FROM project_stages WHERE project_id = ? ORDER BY id ASC LIMIT 1`)
+        .get(pId) as { stage_name: string } | undefined;
+      const realStage68h = stRow68h?.stage_name || '全周期';
+      const batchRes = await req(
+        '/api/dispatches/batch',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            projectId: pId,
+            weekCode: '2098-W20',
+            dispatchType: '周计划',
+            items: [
+              {
+                engineerId: 1,
+                stageName: `  ${realStage68h}  `,
+                jobRole: '机械',
+                expLevel: '工程师',
+                dispatchHours: 8,
+                dispatchDates: ['2098-05-14'],
+              },
+            ],
+          }),
+        },
+        adminToken
+      );
+      assert.equal(batchRes.status, 201, `68h 批量派工失败: ${JSON.stringify(batchRes.data)}`);
+      const dispId = Number(batchRes.data.createdIds?.[0] || batchRes.data.dispatches?.[0]?.id);
+      assert.ok(dispId > 0);
+      const dispRow = db.prepare(`SELECT stage_name FROM dispatches WHERE id = ?`).get(dispId) as any;
+      assert.equal(dispRow.stage_name, realStage68h, '68h: stageName 应去首尾空格落库');
+
+      const badDatesRes = await req(
+        `/api/dispatches/${dispId}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ dueDate: '2098-05-10', revisionReason: '68h倒挂日期测试' }),
+        },
+        adminToken
+      );
+      assert.equal(badDatesRes.status, 400, '68h: 派工 dueDate < plan_start_date 应返回 400');
+
+      const addStRes = await req(
+        `/api/projects/${pId}/stages`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ stageName: '68h新增阶段', plannedHours: 20 }),
+        },
+        adminToken
+      );
+      assert.equal(addStRes.status, 201, `68h 新增阶段失败: ${JSON.stringify(addStRes.data)}`);
+      const addedStRow = db
+        .prepare(`SELECT planned_cost FROM project_stages WHERE project_id = ? AND stage_name = '68h新增阶段'`)
+        .get(pId) as { planned_cost: number } | undefined;
+      assert.ok(Number(addedStRow?.planned_cost || 0) > 0, '68h: 新增有工时阶段时 planned_cost 不得冻结为 0');
+    } finally {
+      db.prepare(`DELETE FROM dispatches WHERE project_id = ?`).run(pId);
+      db.prepare(`DELETE FROM project_stages WHERE project_id = ?`).run(pId);
+      db.prepare(`DELETE FROM project_members WHERE project_id = ?`).run(pId);
+      db.prepare(`DELETE FROM projects WHERE id = ?`).run(pId);
+    }
+
+    const anomRes = await req('/api/reports/anomalies?monthCode=2026-12&weekCode=2026-W50', {}, adminToken);
+    assert.equal(anomRes.status, 200);
+    const overList = anomRes.data.overDispatched || [];
+    for (const row of overList) {
+      if (row.project_status) {
+        assert.ok(!['已终止', '归档'].includes(row.project_status), '68h: 异常报表不应包含已终止或归档项目');
+      }
+    }
+
+    const snapId = Number(
+      db
+        .prepare(
+          `INSERT INTO attendance_snapshots (snapshot_code, month_code, engineer_id, should_attend_hours, actual_attend_hours, leave_hours, available_cost_hours, import_source, is_latest, is_settled)
+           VALUES ('ATT-68H-01', '2098-04', 1, 176, 80, 0, 80, '人事考勤导入', 1, 1)`
+        )
+        .run().lastInsertRowid
+    );
+    try {
+      const badRerun = await req(
+        `/api/attendance-snapshots/${snapId}/unlock-rerun`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ reason: '68h请假超实际出勤测试', actualAttendHours: 80, leaveHours: 100 }),
+        },
+        adminToken
+      );
+      assert.equal(badRerun.status, 400, '68h: 非钉钉快照 unlock-rerun 请假大于实际出勤应返回 400');
+    } finally {
+      db.prepare(`DELETE FROM attendance_snapshots WHERE id = ?`).run(snapId);
+    }
+
+    const mpRes = await req('/api/master-plan?startWeek=2026-W01&horizon=3&granularity=month', {}, adminToken);
+    assert.equal(mpRes.status, 200);
+    const firstBucket = (mpRes.data.buckets || [])[0];
+    assert.equal(firstBucket, '2026-01', '68h: 2026-W01 按月起始月份应为 ISO 周四所在月 2026-01');
+  }
+
+  console.log('✅ Test 68 (二轮全栈深度审查 46 项修复回归验证 68a-68h) 验证通过');
 }
 
 run().catch((err) => {

@@ -128,6 +128,8 @@ export const WecomPendingImportTable: React.FC<WecomPendingImportTableProps> = (
       return (
         m.wxName.toLowerCase().includes(q) ||
         m.userid.toLowerCase().includes(q) ||
+        String(m.empNo || '').toLowerCase().includes(q) ||
+        String(m.deptPath || '').toLowerCase().includes(q) ||
         deptLabel.includes(q)
       );
     });

@@ -161,7 +161,8 @@ export function writeErrorEventLog(params: {
 }
 
 export function apiErrorTrackerMiddleware(req: Request, res: Response, next: NextFunction): void {
-  if (!req.path.startsWith('/api') || req.path.startsWith('/api/error-logs')) {
+  const lowerPath = req.path.toLowerCase();
+  if (!lowerPath.startsWith('/api') || lowerPath.startsWith('/api/error-logs')) {
     next();
     return;
   }

@@ -56,15 +56,32 @@ const COMMON_WEAK_PASSWORDS = [
   'ers123456',
 ];
 
+const weakPwdHashCache = new Map<string, boolean>();
+
+function parseSafeInt(raw: unknown, fallback: number, min = Number.MIN_SAFE_INTEGER, max = Number.MAX_SAFE_INTEGER): number {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(n)));
+}
+
 export function isWeakDefaultPasswordHash(passwordHash: string): boolean {
   if (!passwordHash) return false;
-  return COMMON_WEAK_PASSWORDS.some((pwd) => {
+  const cached = weakPwdHashCache.get(passwordHash);
+  if (cached !== undefined) return cached;
+  const isWeak = COMMON_WEAK_PASSWORDS.some((pwd) => {
     try {
       return verifyPassword(pwd, passwordHash);
     } catch {
       return false;
     }
   });
+  if (weakPwdHashCache.size >= 2000) {
+    const oldest = weakPwdHashCache.keys().next().value;
+    if (oldest !== undefined) weakPwdHashCache.delete(oldest);
+  }
+  weakPwdHashCache.set(passwordHash, isWeak);
+  return isWeak;
 }
 
 function validateNewPassword(newPassword: string, username: string): string | null {
@@ -365,12 +382,12 @@ authAndMasterRouter.post(
         resolvedDeptIds = wxHit.department || [];
         resolvedDeptPath = buildDeptPath(resolvedDeptIds, wecomDir!.deptMap);
       }
-    } else if (wecomDir?.ready) {
+    } else if (wecomDir?.ready && role !== 'admin') {
       const matched = matchWecomMember(wecomDir, {
         empNo: cleanUsername,
-        name: cleanDisplayName,
+        name: engineerId ? cleanDisplayName : '',
       });
-      if (matched) {
+      if (matched && (matched.matchBy === 'empNo' || Boolean(engineerId))) {
         const taken = db
           .prepare(`SELECT id FROM users WHERE LOWER(wecom_userid) = LOWER(?)`)
           .get(matched.member.userid);
@@ -385,8 +402,20 @@ authAndMasterRouter.post(
     const finalDept = String(department || '').trim() || resolvedDeptPath || '';
     const finalDeptIdsJson = JSON.stringify(resolvedDeptIds);
 
-    db.exec('BEGIN');
+    db.exec('BEGIN IMMEDIATE');
     try {
+      if (engineerId) {
+        const dupInTx = db
+          .prepare(`SELECT id, username FROM users WHERE engineer_id = ? AND is_active = 1`)
+          .get(Number(engineerId)) as { id: number; username: string } | undefined;
+        if (dupInTx) {
+          db.exec('ROLLBACK');
+          res.status(400).json({
+            error: `该工程师档案已绑定启用账号「${dupInTx.username}」，不可重复绑定`,
+          });
+          return;
+        }
+      }
       const result = db
         .prepare(
           `INSERT INTO users (username, password_hash, display_name, role, engineer_id, department, is_active, wecom_userid, wecom_bound_at, wecom_dept_ids)
@@ -487,6 +516,10 @@ authAndMasterRouter.patch(
         return;
       }
     }
+    if (displayName !== undefined && !String(displayName).trim()) {
+      res.status(400).json({ error: '显示姓名不能为空' });
+      return;
+    }
     if (nextEngId) {
       const dupEngUser = db
         .prepare(
@@ -530,13 +563,14 @@ authAndMasterRouter.patch(
       String(existing.wecom_userid || '').toLowerCase() !== String(nextWecomId || '').toLowerCase();
     db.exec('BEGIN');
     try {
+      const cleanDisplayNameUpdate = displayName !== undefined ? String(displayName).trim() : existing.display_name;
       db.prepare(
         `UPDATE users
          SET display_name = ?, role = ?, engineer_id = ?, department = ?, is_active = ?, wecom_userid = ?, wecom_bound_at = ?,
              wecom_dept_ids = CASE WHEN ? = 1 THEN '[]' ELSE wecom_dept_ids END
          WHERE id = ?`
       ).run(
-        displayName ?? existing.display_name,
+        cleanDisplayNameUpdate,
         nextRole,
         nextEngId,
         department ?? existing.department,
@@ -546,9 +580,9 @@ authAndMasterRouter.patch(
         wecomUnboundOrChanged ? 1 : 0,
         id
       );
-      if (nextEngId && !(existing.is_active === 0 && nextActive === 0)) {
-        db.prepare(`UPDATE engineers SET is_active = ? WHERE id = ?`).run(nextActive, nextEngId);
-      } else if (existing.engineer_id && existing.is_active === 1 && nextActive === 0 && !nextEngId) {
+      if (nextEngId && nextActive === 1 && !(existing.is_active === 0 && nextActive === 0)) {
+        db.prepare(`UPDATE engineers SET is_active = 1 WHERE id = ?`).run(nextEngId);
+      } else if (existing.engineer_id && existing.is_active === 1 && nextActive === 0) {
         db.prepare(`UPDATE engineers SET is_active = 0 WHERE id = ?`).run(existing.engineer_id);
       }
       if (
@@ -559,10 +593,10 @@ authAndMasterRouter.patch(
       ) {
         const nextDispName = String(displayName).trim();
         db.prepare(`UPDATE projects SET pm_name = ? WHERE pm_user_id = ?`).run(nextDispName, id);
-        db.prepare(`UPDATE master_plan_scenarios SET created_by = ? WHERE created_by = ?`).run(
-          nextDispName,
-          String(existing.display_name || '')
-        );
+        db.prepare(
+          `UPDATE master_plan_scenarios SET created_by = ?
+           WHERE created_by_user_id = ? OR (created_by_user_id IS NULL AND created_by = ?)`
+        ).run(nextDispName, id, String(existing.display_name || ''));
         if (nextEngId) {
           db.prepare(`UPDATE engineers SET name = ? WHERE id = ?`).run(nextDispName, nextEngId);
         }
@@ -2070,10 +2104,10 @@ authAndMasterRouter.post(
           resolvedBindUserId
         );
         if (prevBindName && prevBindName !== cleanEngName) {
-          db.prepare(`UPDATE master_plan_scenarios SET created_by = ? WHERE created_by = ?`).run(
-            cleanEngName,
-            prevBindName
-          );
+          db.prepare(
+            `UPDATE master_plan_scenarios SET created_by = ?
+             WHERE created_by_user_id = ? OR (created_by_user_id IS NULL AND created_by = ?)`
+          ).run(cleanEngName, resolvedBindUserId, prevBindName);
         }
       }
       db.exec('COMMIT');
@@ -2305,10 +2339,10 @@ authAndMasterRouter.put(
         for (const lu of linkedUsersForName) {
           db.prepare(`UPDATE projects SET pm_name = ? WHERE pm_user_id = ?`).run(nextEngName, lu.id);
           if (lu.display_name && lu.display_name !== nextEngName) {
-            db.prepare(`UPDATE master_plan_scenarios SET created_by = ? WHERE created_by = ?`).run(
-              nextEngName,
-              lu.display_name
-            );
+            db.prepare(
+              `UPDATE master_plan_scenarios SET created_by = ?
+               WHERE created_by_user_id = ? OR (created_by_user_id IS NULL AND created_by = ?)`
+            ).run(nextEngName, lu.id, lu.display_name);
           }
         }
       }
@@ -2545,8 +2579,8 @@ authAndMasterRouter.get(
   requireAuth,
   requireRoles('admin'),
   (req, res) => {
-    const limit = Math.min(500, Math.max(1, Number(req.query.limit || 100)));
-    const offset = Math.max(0, Number(req.query.offset || 0));
+    const limit = parseSafeInt(req.query.limit, 100, 1, 500);
+    const offset = parseSafeInt(req.query.offset, 0, 0);
     const mod = String(req.query.module || '').trim();
     const operator = String(req.query.operator || '').trim();
     const keyword = String(req.query.keyword || '').trim();
@@ -2633,8 +2667,8 @@ authAndMasterRouter.get(
   requireAuth,
   requireRoles('admin'),
   (req, res) => {
-    const limit = Math.min(200, Math.max(1, Number(req.query.limit || 30)));
-    const offset = Math.max(0, Number(req.query.offset || 0));
+    const limit = parseSafeInt(req.query.limit, 30, 1, 200);
+    const offset = parseSafeInt(req.query.offset, 0, 0);
     const { whereSql, params } = buildErrorLogsFilter(req.query as Record<string, any>);
 
     const totalRow = db
@@ -3195,14 +3229,16 @@ authAndMasterRouter.post(
             nextNotes,
             existing.id
           );
-          db.prepare(`UPDATE users SET display_name = ? WHERE engineer_id = ?`).run(name, existing.id);
-          for (const lu of linkedCsvUsers) {
-            db.prepare(`UPDATE projects SET pm_name = ? WHERE pm_user_id = ?`).run(name, lu.id);
-            if (lu.display_name && lu.display_name !== name) {
-              db.prepare(`UPDATE master_plan_scenarios SET created_by = ? WHERE created_by = ?`).run(
-                name,
-                lu.display_name
-              );
+          if (name !== String(existing.name || '').trim()) {
+            db.prepare(`UPDATE users SET display_name = ? WHERE engineer_id = ?`).run(name, existing.id);
+            for (const lu of linkedCsvUsers) {
+              db.prepare(`UPDATE projects SET pm_name = ? WHERE pm_user_id = ?`).run(name, lu.id);
+              if (lu.display_name && lu.display_name !== name) {
+                db.prepare(
+                  `UPDATE master_plan_scenarios SET created_by = ?
+                   WHERE created_by_user_id = ? OR (created_by_user_id IS NULL AND created_by = ?)`
+                ).run(name, lu.id, lu.display_name);
+              }
             }
           }
           targetEngId = existing.id;
@@ -3396,7 +3432,7 @@ authAndMasterRouter.patch(
         nextName,
         description !== undefined ? String(description) : existing.description,
         isActive !== undefined ? (isActive ? 1 : 0) : existing.is_active,
-        sortOrder !== undefined ? Number(sortOrder) : existing.sort_order,
+        sortOrder !== undefined ? parseSafeInt(sortOrder, Number(existing.sort_order || 0), 0, 99999) : existing.sort_order,
         id
       );
       if (nextName !== existing.name) {
@@ -3616,7 +3652,9 @@ authAndMasterRouter.patch(
       return;
     }
     const nextOrder =
-      req.body?.sortOrder !== undefined ? Number(req.body.sortOrder) : existing.sort_order;
+      req.body?.sortOrder !== undefined
+        ? parseSafeInt(req.body.sortOrder, Number(existing.sort_order || 0), 0, 99999)
+        : existing.sort_order;
 
     db.exec('BEGIN');
     try {
@@ -3801,7 +3839,9 @@ authAndMasterRouter.patch(
     const nextActive =
       req.body?.isActive !== undefined ? (req.body.isActive ? 1 : 0) : existing.is_active;
     const nextOrder =
-      req.body?.sortOrder !== undefined ? Number(req.body.sortOrder) : existing.sort_order;
+      req.body?.sortOrder !== undefined
+        ? parseSafeInt(req.body.sortOrder, Number(existing.sort_order || 0), 0, 99999)
+        : existing.sort_order;
 
     db.exec('BEGIN');
     try {
@@ -4003,7 +4043,7 @@ authAndMasterRouter.put(
   requireAuth,
   requireRoles('admin'),
   (req, res) => {
-    const category = decodeURIComponent(String(req.params.category || '')).trim();
+    const category = String(req.params.category || '').trim();
     if (!category || category.length > 40) {
       res.status(400).json({ error: '项目大类名称不能为空且不超过 40 个字符' });
       return;
@@ -4057,7 +4097,7 @@ authAndMasterRouter.patch(
   requireAuth,
   requireRoles('admin'),
   (req, res) => {
-    const oldName = decodeURIComponent(String(req.params.category || '')).trim();
+    const oldName = String(req.params.category || '').trim();
     const newName = String(req.body?.newName || '').trim();
     if ((PROJECT_CATEGORIES as readonly string[]).includes(oldName)) {
       res.status(400).json({ error: '内置项目大类不支持重命名' });
@@ -4108,7 +4148,7 @@ authAndMasterRouter.delete(
   requireAuth,
   requireRoles('admin'),
   (req, res) => {
-    const category = decodeURIComponent(String(req.params.category || '')).trim();
+    const category = String(req.params.category || '').trim();
     if ((PROJECT_CATEGORIES as readonly string[]).includes(category)) {
       res.status(400).json({ error: '系统内置默认阶段模板分类不可删除' });
       return;

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Building2,
   CheckSquare,
@@ -113,23 +113,30 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
   const [draftIds, setDraftIds] = useState<Set<number>>(() => new Set(selectedIds.map(Number)));
   const [batchSelectHint, setBatchSelectHint] = useState('');
 
+  const wasOpenRef = useRef(false);
+
   useEffect(() => {
-    if (open && multiple) {
+    if (open && !wasOpenRef.current && multiple) {
       setDraftIds(new Set((selectedIds || []).map((x) => Number(x))));
     }
+    wasOpenRef.current = open;
   }, [open, multiple, selectedIds]);
 
   useEffect(() => {
-    if (onlyResourceType) setTypeFilter(onlyResourceType);
+    setTypeFilter(onlyResourceType || 'ALL');
   }, [onlyResourceType]);
 
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        setOpen(false);
+      }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [open]);
 
   const existingSet = useMemo(
@@ -672,7 +679,10 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
-                      onClick={() => setExpandedIds(new Set(allParentIds))}
+                      onClick={() => {
+                        setExpandedIds(new Set(allParentIds));
+                        setManualCollapsedIds(new Set());
+                      }}
                       className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-white border border-slate-200 hover:bg-slate-100 cursor-pointer"
                       title="展开全部"
                     >
@@ -680,7 +690,11 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setExpandedIds(new Set(roots.map((r) => r.id)))}
+                      onClick={() => {
+                        const rootSet = new Set(roots.map((r) => r.id));
+                        setExpandedIds(rootSet);
+                        setManualCollapsedIds(new Set(Array.from(allParentIds).filter((pid) => !rootSet.has(pid))));
+                      }}
                       className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-white border border-slate-200 hover:bg-slate-100 cursor-pointer"
                       title="收起至一级"
                     >
@@ -716,7 +730,7 @@ export const EngineerTreePicker: React.FC<EngineerTreePickerProps> = ({
                     roots.map((r) => renderDeptNode(r))
                   )}
 
-                  {unboundCount > 0 && (
+                  {(unboundCount > 0 || selectedDeptKey === 'UNBOUND') && (
                     <div
                       onClick={() => setSelectedDeptKey('UNBOUND')}
                       className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs cursor-pointer mt-1 border-t border-slate-200/80 pt-2 ${

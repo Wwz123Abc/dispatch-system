@@ -127,7 +127,10 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
     }
   }, [messages, activeToolLabel, open]);
 
+  const loadSessionSeqRef = useRef(0);
+
   const handleLoadSession = async (sid: number) => {
+    const seq = ++loadSessionSeqRef.current;
     if (streaming) abortRef.current?.abort();
     setShowHistory(false);
     setErrorMsg('');
@@ -137,6 +140,7 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
         session: SessionSummary;
         messages: any[];
       }>(`/api/ai-assistant/sessions/${sid}/messages`);
+      if (seq !== loadSessionSeqRef.current) return;
       setActiveSessionId(sid);
       setMessages(
         (res.messages || []).map((m) => ({
@@ -149,11 +153,13 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
         }))
       );
     } catch (err: any) {
+      if (seq !== loadSessionSeqRef.current) return;
       setErrorMsg(err?.message || '加载历史对话失败');
     }
   };
 
   const handleNewChat = () => {
+    loadSessionSeqRef.current++;
     if (streaming) abortRef.current?.abort();
     setActiveSessionId(0);
     setMessages([]);
@@ -165,6 +171,7 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
   const sendMessage = async (textToSend?: string) => {
     const clean = (textToSend ?? input).trim();
     if (!clean || streaming) return;
+    loadSessionSeqRef.current++;
 
     setErrorMsg('');
     if (!textToSend) setInput('');
@@ -229,71 +236,85 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
       const decoder = new TextDecoder('utf-8');
       let buffer = '';
 
+      const processRawEvent = (rawEv: string) => {
+        if (controller.signal.aborted) return;
+        const dataLine = rawEv
+          .split(/\r?\n/)
+          .find((l) => l.startsWith('data: '));
+        if (!dataLine) return;
+        let ev: any;
+        try {
+          ev = JSON.parse(dataLine.slice(6));
+        } catch {
+          return;
+        }
+
+        if (ev.type === 'session' && ev.sessionId) {
+          setActiveSessionId(Number(ev.sessionId));
+        } else if (ev.type === 'tool') {
+          setActiveToolLabel(ev.label || '正在查询系统...');
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === botMsgId
+                ? {
+                    ...m,
+                    toolLabels: Array.from(new Set([...(m.toolLabels || []), ev.label])),
+                  }
+                : m
+            )
+          );
+        } else if (ev.type === 'delta') {
+          setActiveToolLabel('');
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === botMsgId ? { ...m, content: m.content + String(ev.text || '') } : m
+            )
+          );
+        } else if (ev.type === 'done') {
+          setActiveToolLabel('');
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === botMsgId
+                ? {
+                    ...m,
+                    content: ev.fullText || m.content,
+                    sourceMode: ev.sourceMode,
+                    toolsUsed: ev.toolsUsed || [],
+                    citations: ev.citations || [],
+                    suggestedNavs: ev.suggestedNavs || [],
+                    streaming: false,
+                  }
+                : m
+            )
+          );
+        } else if (ev.type === 'error') {
+          throw new Error(ev.error || '生成回复失败');
+        }
+      };
+
       while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done) {
+          buffer += decoder.decode();
+          if (buffer.trim()) {
+            for (const rawEv of buffer.split(/\r?\n\r?\n/)) {
+              if (rawEv.trim()) processRawEvent(rawEv);
+            }
+          }
+          break;
+        }
         buffer += decoder.decode(value, { stream: true });
-        const events = buffer.split('\n\n');
+        const events = buffer.split(/\r?\n\r?\n/);
         buffer = events.pop() || '';
-
         for (const rawEv of events) {
-          const dataLine = rawEv
-            .split('\n')
-            .find((l) => l.startsWith('data: '));
-          if (!dataLine) continue;
-          let ev: any;
-          try {
-            ev = JSON.parse(dataLine.slice(6));
-          } catch {
-            continue;
-          }
-
-          if (ev.type === 'session' && ev.sessionId) {
-            setActiveSessionId(Number(ev.sessionId));
-          } else if (ev.type === 'tool') {
-            setActiveToolLabel(ev.label || '正在查询系统...');
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === botMsgId
-                  ? {
-                      ...m,
-                      toolLabels: Array.from(new Set([...(m.toolLabels || []), ev.label])),
-                    }
-                  : m
-              )
-            );
-          } else if (ev.type === 'delta') {
-            setActiveToolLabel('');
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === botMsgId ? { ...m, content: m.content + String(ev.text || '') } : m
-              )
-            );
-          } else if (ev.type === 'done') {
-            setActiveToolLabel('');
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === botMsgId
-                  ? {
-                      ...m,
-                      content: ev.fullText || m.content,
-                      sourceMode: ev.sourceMode,
-                      toolsUsed: ev.toolsUsed || [],
-                      citations: ev.citations || [],
-                      suggestedNavs: ev.suggestedNavs || [],
-                      streaming: false,
-                    }
-                  : m
-              )
-            );
-          } else if (ev.type === 'error') {
-            throw new Error(ev.error || '生成回复失败');
-          }
+          processRawEvent(rawEv);
         }
       }
-      loadBootstrap();
+      if (!controller.signal.aborted) {
+        loadBootstrap();
+      }
     } catch (err: any) {
-      if (err?.name === 'AbortError') {
+      if (err?.name === 'AbortError' || controller.signal.aborted) {
         setActiveToolLabel('');
         setMessages((prev) =>
           prev.map((m) =>
@@ -328,9 +349,11 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
             : m
         )
       );
-      setStreaming(false);
-      setActiveToolLabel('');
-      abortRef.current = null;
+      if (abortRef.current === controller) {
+        setStreaming(false);
+        setActiveToolLabel('');
+        abortRef.current = null;
+      }
     }
   };
 
@@ -614,7 +637,7 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
+                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                       e.preventDefault();
                       sendMessage();
                     }

@@ -584,7 +584,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
     showCreate,
   ]);
 
-  const openDetail = async (id: number, opts?: { preserveTransientFeedback?: boolean }) => {
+  const openDetail = async (id: number, opts?: { preserveTransientFeedback?: boolean; rethrow?: boolean }) => {
     const seq = ++detailReqSeqRef.current;
     const sameProj = Boolean(opts?.preserveTransientFeedback) && Number(detail?.project?.id) === Number(id);
     try {
@@ -652,6 +652,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
       });
     } catch (err: any) {
       if (seq !== detailReqSeqRef.current) return;
+      if (opts?.rethrow) throw err;
       setToast({ type: 'err', text: err?.message || '加载项目详情失败' });
     }
   };
@@ -702,7 +703,7 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
         }),
       });
       try {
-        await openDetail(detail.project.id);
+        await openDetail(detail.project.id, { rethrow: true });
       } catch (detailErr: any) {
         if (detailErr?.status === 403 || String(detailErr?.message || '').includes('无权')) {
           setDetail(null);
@@ -1482,6 +1483,15 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
       setSubmitting(false);
     }
   };
+
+  useEffect(() => {
+    setProjBizFilter('');
+    setProjCustomerFilter('');
+    setProjDeptFilter('');
+    setProjProductFilter('');
+    setProjBdFilter('');
+    setProjBuFilter('');
+  }, [viewMode]);
 
   const isEngineer = user.role === 'engineer';
   const myActiveProjects = projects.filter(
@@ -2744,10 +2754,11 @@ export const ProjectsPage: React.FC<ProjectsPageProps> = ({ user, initialViewMod
                       </label>
                       <select
                         value={createForm.pmUserId}
+                        disabled={user.role === 'pm'}
                         onChange={(e) =>
                           setCreateForm({ ...createForm, pmUserId: e.target.value })
                         }
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-600"
                       >
                         {pmOptions.map((pm) => (
                           <option key={pm.id} value={pm.id}>

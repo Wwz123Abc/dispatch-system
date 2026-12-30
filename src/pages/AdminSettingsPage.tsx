@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Shield, Plus, Save, Trash2, Download, Edit3, KeyRound, Search, X, Database, Clock, AlertTriangle, Copy, ChevronDown, ChevronUp } from 'lucide-react';
 import { apiFetch, downloadCsv } from '../api';
 import { ActionDialog, type ActionDialogConfig } from '../components/ActionDialog';
@@ -167,8 +167,13 @@ export const AdminSettingsPage: React.FC = () => {
   const [userRoleFilter, setUserRoleFilter] = useState<'all' | 'pm_engineer' | 'pm' | 'engineer' | 'admin' | 'dispatcher' | 'hr'>('all');
 
   const LOG_PAGE_SIZE = 30;
+  const loadSeqRef = useRef(0);
+  const logSeqRef = useRef(0);
+  const errLogSeqRef = useRef(0);
+  const aiLogSeqRef = useRef(0);
 
   const loadLogs = async (page = logPage, mod = logModule, kw = logKeyword) => {
+    const seq = ++logSeqRef.current;
     try {
       const params = new URLSearchParams({
         limit: String(LOG_PAGE_SIZE),
@@ -177,10 +182,12 @@ export const AdminSettingsPage: React.FC = () => {
       if (mod) params.set('module', mod);
       if (kw.trim()) params.set('keyword', kw.trim());
       const lRes = await apiFetch(`/api/audit-logs?${params.toString()}`);
+      if (seq !== logSeqRef.current) return;
       setLogs(lRes.logs || []);
       setLogTotal(Number(lRes.total || 0));
       if (Array.isArray(lRes.modules)) setLogModules(lRes.modules);
     } catch (err: any) {
+      if (seq !== logSeqRef.current) return;
       setMsg(err?.message || '加载审计日志失败');
     }
   };
@@ -227,18 +234,21 @@ export const AdminSettingsPage: React.FC = () => {
     }
   ) => {
     setErrLoading(true);
+    const seq = ++errLogSeqRef.current;
     try {
       const params = buildErrorLogParams(page, overrides);
       const res = await apiFetch(`/api/error-logs?${params.toString()}`);
+      if (seq !== errLogSeqRef.current) return;
       setErrLogs(res.logs || []);
       setErrLogTotal(Number(res.total || 0));
       if (Array.isArray(res.modules)) setErrLogModules(res.modules);
       if (Array.isArray(res.eventTypes)) setErrLogTypes(res.eventTypes);
       if (res.summary) setErrLogSummary(res.summary);
     } catch (err: any) {
+      if (seq !== errLogSeqRef.current) return;
       setMsg(err?.message || '加载异常与拦截日志失败');
     } finally {
-      setErrLoading(false);
+      if (seq === errLogSeqRef.current) setErrLoading(false);
     }
   };
 
@@ -254,6 +264,7 @@ export const AdminSettingsPage: React.FC = () => {
   };
 
   const load = async (targetStageCat?: string) => {
+    const seq = ++loadSeqRef.current;
     try {
       const [uRes, eRes, bRes, tRes, tsRes, lRes, blRes, stRes, bkRes, wxLogRes] = await Promise.all([
         apiFetch('/api/users'),
@@ -267,6 +278,7 @@ export const AdminSettingsPage: React.FC = () => {
         apiFetch('/api/admin/backups'),
         apiFetch('/api/wecom/notify-logs?limit=30').catch(() => ({ logs: [] })),
       ]);
+      if (seq !== loadSeqRef.current) return;
       setWecomLogs(wxLogRes?.logs || []);
       setBackups(bkRes.backups || []);
       setErrLogPage(0);
@@ -314,6 +326,7 @@ export const AdminSettingsPage: React.FC = () => {
           .map((s: any) => ({ stageName: s.stage_name, notes: s.notes || '' }))
       );
     } catch (err: any) {
+      if (seq !== loadSeqRef.current) return;
       setMsg(err?.message || '加载系统配置失败');
     }
   };
@@ -431,6 +444,7 @@ export const AdminSettingsPage: React.FC = () => {
     overrideRole = aiLogRole,
     overrideMode = aiLogMode
   ) => {
+    const seq = ++aiLogSeqRef.current;
     setAiLogsLoading(true);
     try {
       const qs = new URLSearchParams({
@@ -443,13 +457,15 @@ export const AdminSettingsPage: React.FC = () => {
       const res = await apiFetch<{ total: number; stats: any; logs: any[] }>(
         `/api/ai-assistant/admin/logs?${qs.toString()}`
       );
+      if (seq !== aiLogSeqRef.current) return;
       setAiLogs(res.logs || []);
       setAiLogsTotal(Number(res.total || 0));
       if (res.stats) setAiLogsStats(res.stats);
     } catch (err: any) {
+      if (seq !== aiLogSeqRef.current) return;
       setMsg(err?.message || '查询 AI 对话日志失败');
     } finally {
-      setAiLogsLoading(false);
+      if (seq === aiLogSeqRef.current) setAiLogsLoading(false);
     }
   };
 
@@ -598,15 +614,24 @@ export const AdminSettingsPage: React.FC = () => {
     });
   };
 
-  const handleDeleteTemplate = async (id: number) => {
-    setMsg('');
-    try {
-      await apiFetch(`/api/templates/${id}`, { method: 'DELETE' });
-      await load();
-      setMsg('模板明细行已删除');
-    } catch (err: any) {
-      setMsg(err?.message || '删除模板明细失败');
-    }
+  const handleDeleteTemplate = (id: number) => {
+    setDialogConfig({
+      title: '删除岗位模板明细',
+      description: '确认删除该条岗位模板明细行？此操作不可撤销。',
+      confirmText: '确认删除',
+      tone: 'rose',
+      onConfirm: async () => {
+        setMsg('');
+        try {
+          await apiFetch(`/api/templates/${id}`, { method: 'DELETE' });
+          await load();
+          setMsg('模板明细行已删除');
+        } catch (err: any) {
+          setMsg(err?.message || '删除模板明细失败');
+          throw err;
+        }
+      },
+    });
   };
 
   useEffect(() => {
@@ -729,6 +754,14 @@ export const AdminSettingsPage: React.FC = () => {
 
   return (
     <>
+      {msg && (
+        <div className="m-0! fixed top-4 right-4 z-[60] max-w-md shadow-lg flex items-center justify-between gap-3 p-3.5 bg-indigo-50 border border-indigo-200 text-indigo-800 rounded-xl text-xs">
+          <span>{msg}</span>
+          <button onClick={() => setMsg('')} className="underline cursor-pointer shrink-0">
+            关闭
+          </button>
+        </div>
+      )}
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -753,15 +786,6 @@ export const AdminSettingsPage: React.FC = () => {
           一键备份数据库 (.sqlite)
         </button>
       </div>
-
-      {msg && (
-        <div className="fixed top-4 right-4 z-[60] max-w-md shadow-lg flex items-center justify-between gap-3 p-3.5 bg-indigo-50 border border-indigo-200 text-indigo-800 rounded-xl text-xs">
-          <span>{msg}</span>
-          <button onClick={() => setMsg('')} className="underline cursor-pointer shrink-0">
-            关闭
-          </button>
-        </div>
-      )}
 
       <div className="flex gap-1.5 sm:gap-2 overflow-x-auto whitespace-nowrap no-scrollbar border-b border-slate-200 text-xs sm:text-sm">
         {[
@@ -1438,15 +1462,24 @@ export const AdminSettingsPage: React.FC = () => {
                       </button>
                       <button
                         type="button"
-                        onClick={async () => {
-                          setMsg('');
-                          try {
-                            await apiFetch(`/api/business-lines/${b.id}`, { method: 'DELETE' });
-                            await load();
-                            setMsg('业务线已删除');
-                          } catch (err: any) {
-                            setMsg(err?.message || '删除失败');
-                          }
+                        onClick={() => {
+                          setDialogConfig({
+                            title: `删除业务线「${b.name}」`,
+                            description: '确认删除该业务线字典项？若已被项目引用可能会被拦截。',
+                            confirmText: '确认删除',
+                            tone: 'rose',
+                            onConfirm: async () => {
+                              setMsg('');
+                              try {
+                                await apiFetch(`/api/business-lines/${b.id}`, { method: 'DELETE' });
+                                await load();
+                                setMsg('业务线已删除');
+                              } catch (err: any) {
+                                setMsg(err?.message || '删除失败');
+                                throw err;
+                              }
+                            },
+                          });
                         }}
                         className="px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 rounded cursor-pointer"
                       >
@@ -1661,7 +1694,7 @@ export const AdminSettingsPage: React.FC = () => {
                   value={logKeyword}
                   onChange={(e) => setLogKeyword(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                       setLogPage(0);
                       loadLogs(0, logModule, logKeyword);
                     }
@@ -1811,7 +1844,7 @@ export const AdminSettingsPage: React.FC = () => {
                     value={errFilterKw}
                     onChange={(e) => setErrFilterKw(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                         setErrLogPage(0);
                         loadErrorLogs(0);
                       }
@@ -2078,7 +2111,7 @@ export const AdminSettingsPage: React.FC = () => {
                               </span>
                               <button
                                 type="button"
-                                onClick={() => {
+                                onClick={async () => {
                                   const txt = [
                                     `时间: ${row.created_at}`,
                                     `操作人: ${row.operator_name} (${row.operator_username || '-'} / ${row.operator_role || '-'}) IP=${row.client_ip || '-'}`,
@@ -2089,8 +2122,13 @@ export const AdminSettingsPage: React.FC = () => {
                                   ]
                                     .filter(Boolean)
                                     .join('\n');
-                                  navigator.clipboard?.writeText(txt);
-                                  setMsg('已复制该条拦截排查信息到剪贴板');
+                                  try {
+                                    if (!navigator.clipboard?.writeText) throw new Error('no clipboard');
+                                    await navigator.clipboard.writeText(txt);
+                                    setMsg('已复制该条拦截排查信息到剪贴板');
+                                  } catch {
+                                    setMsg('浏览器不支持或无剪贴板权限，请手动复制');
+                                  }
                                 }}
                                 className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 cursor-pointer"
                               >
@@ -3057,7 +3095,7 @@ export const AdminSettingsPage: React.FC = () => {
                 value={aiLogKw}
                 onChange={(e) => setAiLogKw(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                     e.preventDefault();
                     setAiLogPage(0);
                     void loadAiLogs(0);
@@ -3290,8 +3328,9 @@ export const AdminSettingsPage: React.FC = () => {
               </h3>
               <button
                 type="button"
-                onClick={() => setEditUserTarget(null)}
-                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                disabled={editUserBusy}
+                onClick={() => { if (!editUserBusy) setEditUserTarget(null); }}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer disabled:opacity-40"
               >
                 <X className="w-4 h-4" />
               </button>

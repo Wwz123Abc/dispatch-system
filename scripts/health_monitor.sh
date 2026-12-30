@@ -16,6 +16,7 @@ log() {
 }
 
 # 1. 容器与本地健康探测（连续两次失败则自动尝试拉起容器）
+HEALTH_OK=1
 if ! curl -sf --max-time 5 http://127.0.0.1:3080/api/health >/dev/null 2>&1; then
   sleep 5
   if ! curl -sf --max-time 5 http://127.0.0.1:3080/api/health >/dev/null 2>&1; then
@@ -25,6 +26,7 @@ if ! curl -sf --max-time 5 http://127.0.0.1:3080/api/health >/dev/null 2>&1; the
     if curl -sf --max-time 5 http://127.0.0.1:3080/api/health >/dev/null 2>&1; then
       log "[RECOVERED] ers-dispatch-system 自动拉起恢复成功"
     else
+      HEALTH_OK=0
       log "[CRITICAL] ers-dispatch-system 自动拉起后仍不可用，请立即人工排查！"
     fi
   fi
@@ -55,4 +57,9 @@ if [ -z "${RECENT_BAK}" ]; then
   log "[WARN] 最近 26 小时内未检测到新的定时备份文件，请检查 cron 与应用定时备份"
 fi
 
-log "[OK] health=up disk=${DISK_USE}% cert_days=${DAYS_LEFT:-unknown}"
+if [ "${HEALTH_OK}" -eq 1 ]; then
+  log "[OK] health=up disk=${DISK_USE}% cert_days=${DAYS_LEFT:-unknown}"
+else
+  log "[FAIL] health=down disk=${DISK_USE}% cert_days=${DAYS_LEFT:-unknown}"
+  exit 1
+fi

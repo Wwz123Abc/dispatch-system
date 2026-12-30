@@ -222,11 +222,11 @@
   },
   {
     "id": "changelog-report",
-    "title": "更新日志-2026-12-28",
-    "shortTitle": "更新日志-2026-12-28",
+    "title": "更新日志-2026-12-30",
+    "shortTitle": "更新日志-2026-12-30",
     "category": "通用与变更",
-    "mdFile": "更新日志-2026-12-28.md",
-    "docxFile": "更新日志-2026-12-28.docx",
+    "mdFile": "更新日志-2026-12-30.md",
+    "docxFile": "更新日志-2026-12-30.docx",
     "roles": [
       "admin"
     ],

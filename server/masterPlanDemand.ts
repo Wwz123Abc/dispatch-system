@@ -439,7 +439,7 @@ export function buildDemandSupplyPlan(params: DemandSupplyPlanParams) {
       coverWeeks.push(wc);
     }
   } else {
-    const [sy, sm] = startMonday.slice(0, 7).split('-').map(Number);
+    const [sy, sm] = addDaysIso(startMonday, 3).slice(0, 7).split('-').map(Number);
     for (let i = 0; i < horizon; i++) {
       const d = new Date(Date.UTC(sy, sm - 1 + i, 1));
       displayBuckets.push(d.toISOString().slice(0, 7));

@@ -30,11 +30,18 @@ function renderInline(
   highlightQuery: string,
   onNavigateManual?: (mdFileName: string) => void
 ): React.ReactNode[] {
-  // 支持 <br> 换行拆分
-  const segments = text.split(/<br\s*\/?>/gi);
+  // 先保护行内代码 `...`，再按 <br> 拆分换行
+  const codePlaceholders: string[] = [];
+  const safeText = text.replace(/`[^`]+`/g, (m) => {
+    const token = `\u0000CODE${codePlaceholders.length}\u0000`;
+    codePlaceholders.push(m);
+    return token;
+  });
+  const segments = safeText.split(/<br\s*\/?>/gi);
   const out: React.ReactNode[] = [];
 
-  segments.forEach((seg, segIdx) => {
+  segments.forEach((rawSeg, segIdx) => {
+    const seg = rawSeg.replace(/\u0000CODE(\d+)\u0000/g, (_m, idx) => codePlaceholders[Number(idx)] || '');
     if (segIdx > 0) {
       out.push(<br key={`br-${segIdx}`} />);
     }
@@ -174,8 +181,8 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({
       continue;
     }
 
-    // 标题 H1 - H4
-    const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    // 标题 H1 - H6
+    const hMatch = trimmed.match(/^(#{1,6})\s+(.+)$/);
     if (hMatch) {
       const level = hMatch[1].length;
       const rawText = hMatch[2].trim();
@@ -214,11 +221,23 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({
             {renderInline(rawText, highlightQuery, onNavigateManual)}
           </h3>
         );
-      } else {
+      } else if (level === 4) {
         blocks.push(
           <h4 key={`h4-${i}`} className="text-sm font-semibold text-slate-800 mt-4 mb-1.5">
             {renderInline(rawText, highlightQuery, onNavigateManual)}
           </h4>
+        );
+      } else if (level === 5) {
+        blocks.push(
+          <h5 key={`h5-${i}`} className="text-[13px] font-semibold text-slate-800 mt-3 mb-1">
+            {renderInline(rawText, highlightQuery, onNavigateManual)}
+          </h5>
+        );
+      } else {
+        blocks.push(
+          <h6 key={`h6-${i}`} className="text-xs font-semibold text-slate-600 mt-2.5 mb-1">
+            {renderInline(rawText, highlightQuery, onNavigateManual)}
+          </h6>
         );
       }
       i++;
@@ -347,7 +366,7 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({
     while (
       i < lines.length &&
       lines[i].trim() !== '' &&
-      !lines[i].trim().startsWith('#') &&
+      !/^#{1,6}\s+/.test(lines[i].trim()) &&
       !lines[i].trim().startsWith('>') &&
       !lines[i].trim().startsWith('```') &&
       !/^(-{3,}|\*{3,})$/.test(lines[i].trim()) &&

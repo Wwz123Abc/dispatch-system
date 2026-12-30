@@ -1,6 +1,15 @@
 # 工程师资源调度与工时绩效结算系统 — 系统更新日志
 
-> **维护约定**：按日期（`YYYY-MM-DD`）**每天汇总更新**；当日有功能新增、业务规则调整、缺陷修复或运维变更时，统一追加并归并到当日日期标题（`## YYYY-MM-DD`）下，突出核心变更点，不再按版本号拆段。面向管理层每日汇报的精炼版见 [更新日志-2026-12-28](./更新日志-2026-12-28.md)。
+> **维护约定**：按日期（`YYYY-MM-DD`）**每天汇总更新**；当日有功能新增、业务规则调整、缺陷修复或运维变更时，统一追加并归并到当日日期标题（`## YYYY-MM-DD`）下，突出核心变更点，不再按版本号拆段。面向管理层每日汇报的精炼版见 [更新日志-2026-12-30](./更新日志-2026-12-30.md)。
+
+---
+
+## 2026-12-30
+
+- **二轮全栈深度审查 46 项问题（5 P0 + 24 P1 + 17 P2）系统性闭环修复（Suite 68）**：
+  - **SSRF、认证安全、企微与运维脚本加固（`aiAssistant.ts` / `routes/aiAssistant.ts` / `index.ts` / `errorLogger.ts` / `db.ts` / `wecom.ts` / `routes/wecom.ts` / `backup.ts` / `scripts/*`）**：封堵 `64:ff9b::/96` NAT64、`::ffff:0:*`、`2002::/16` 6to4、`fec0::/10`、`ff00::/8` 等 IPv6 SSRF 变体并导出 `safeExternalJsonPost` 执行 DNS IP 固定（Pinning）与禁用 `3xx` 重定向；流式对话支持客户端断连 `AbortController` 及时取消；全链路 `/api` 前缀校验改为大小写不敏感拦截 `/API/` 绕过，补充 CORS `credentials: true`；`users` 新增活跃 `engineer_id` 部分唯一索引防双绑定；`POST /api/users` 禁止 `admin` 角色自动绑定企微；修复 `parseCookies` 畸形 `%` 与 `NaN` 分页参数引发 `ERR_SQLITE_ERROR` 500 异常；`POST /wecom/sync/preview` 剥离数据库写副作用；加固备份清理（`-wal`/`-shm` 与失败残留）、`busy_timeout=10000`、`restore_backup.sh` 容器快照与 `health_monitor.sh` / `deploy_prod.ps1` 真实状态校验。
+  - **核心业务状态机、锁月与算法精度修复（`helpers.ts` / `aiTools.ts` / `masterPlan.ts` / `masterPlanDemand.ts` / `masterPlanBalance.ts` / `projectsAndDispatch.ts` / `timesheetsAndSettlement.ts` / `dingtalk.ts`）**：`getEngineerWeeklyQuotaSummary` 支持只读模式（`inspect_engineer` 等只读路径不再自动写库）；项目归档/终止/退出/借用归还全链路统一锁月保护（存在锁月 `'待审'` 报工拒绝终止、归档跳过锁月派工、保留 `rejCnt > 0` 派工、成员退出/归还汇总对齐）；项目重启保留历史退出行 `exit_date` 并新建 `'在组'` 行；禁止非管理员 `dispatcher` 自改基础周额度及 `NULL -> 0` 绕过锁月；禁止修改/撤回已终止/归档项目下报工；`reportable-dispatches` 与 `dashboard/overview` 严格跨 PM 隔离并脱敏 `target_utilization`；钉钉跨月周 `2026-W53` 比率计算采用双月对称守恒；主计划 `2026-W01` 按 ISO 周四正确归属 `2026-01`；补充派工 `dueDate >= startDate`、`stageName` 去空白、非钉钉考勤 `leaveHours <= actualAttendHours` 与异常表排除终止/归档项目。
+  - **全量前端页面竞态、防呆与体验闭环（`ActionDialog` / `MarkdownViewer` / `AiAssistantWidget` / `EngineerTreePicker` / `EngineerDeptTreeSidebar` / `WecomPendingImportTable` / `DingtalkReconcilePanel` / `LoginPage` / `App` / 全量 10 个核心业务页面）**：统一补齐异步加载序列号防竞态与提交防重锁（`AdminSettingsPage`、`EngineersPage`、`DispatchPage`、`TimesheetsPage`、`SettlementPage`、`MaintenanceQualityPage`、`ReportsPage`、`ManualsPage`、`AiAssistantWidget`）；修复 `ReportsPage` 异常周次输入阻塞差异看板、`ManualsPage` 搜索状态下引用跳转失效与日志匹配、`ProjectsPage` 详情刷新异常吞没及 PM 自锁、`MasterPlanPage` 部分勾选草稿误全量保存、`DispatchPage` 1h 派工减派边界与已完成阶段跳过、`TimesheetsPage` 批报勾选校验与 HR 周次解耦、`EngineerDeptTreeSidebar` 搜索下手动折叠状态与 `EngineerTreePicker` 级联 `Escape`/组内搜索。
 
 ---
 

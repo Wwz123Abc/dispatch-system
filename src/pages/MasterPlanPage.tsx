@@ -3632,15 +3632,14 @@ export const MasterPlanPage: React.FC<MasterPlanPageProps> = ({ user, onNavigate
                   setScenarioSaving(true);
                   setModalError('');
                   try {
-                    const saveStages =
-                      checkedStageItems.length > 0 ? checkedStageItems : simProposalItems;
-                    const saveStatuses =
-                      checkedStatusItems.length > 0 || checkedStageItems.length > 0
-                        ? checkedStatusItems.map((c: any) => ({
-                            projectId: Number(c.projectId),
-                            targetStatus: c.afterStatus || c.targetStatus,
-                          }))
-                        : simStatusChanges;
+                    const hasPartialSelection = checkedStageItems.length > 0 || checkedStatusItems.length > 0;
+                    const saveStages = hasPartialSelection ? checkedStageItems : simProposalItems;
+                    const saveStatuses = (hasPartialSelection ? checkedStatusItems : simStatusChanges).map(
+                      (c: any) => ({
+                        projectId: Number(c.projectId),
+                        targetStatus: c.afterStatus || c.targetStatus,
+                      })
+                    );
                     const res = await apiFetch('/api/master-plan/scenarios', {
                       method: 'POST',
                       body: JSON.stringify({

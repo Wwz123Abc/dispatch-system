@@ -168,6 +168,11 @@ export const EngineerDeptTreeSidebar: React.FC<EngineerDeptTreeSidebarProps> = (
   const [deptSearch, setDeptSearch] = useState('');
   const [hideEmptyDepts, setHideEmptyDepts] = useState(true);
   const [expandedIds, setExpandedIds] = useState<Set<number>>(new Set());
+  const [manualCollapsedIds, setManualCollapsedIds] = useState<Set<number>>(new Set());
+
+  useEffect(() => {
+    setManualCollapsedIds(new Set());
+  }, [deptSearch]);
 
   const { roots, nodeMap, engDeptIdsMap } = useMemo(
     () => resolveEngineerDeptInfo(engineers, departments, engineerDeptMap),
@@ -252,6 +257,26 @@ export const EngineerDeptTreeSidebar: React.FC<EngineerDeptTreeSidebarProps> = (
 
   const toggleExpand = (id: number, e: React.MouseEvent) => {
     e.stopPropagation();
+    if (deptSearch.trim()) {
+      const currentlyExpanded =
+        (visibleNodesMap.searchExpanded.has(id) || expandedIds.has(id)) && !manualCollapsedIds.has(id);
+      if (currentlyExpanded) {
+        setManualCollapsedIds((prev) => new Set(prev).add(id));
+        setExpandedIds((prev) => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+      } else {
+        setManualCollapsedIds((prev) => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+        setExpandedIds((prev) => new Set(prev).add(id));
+      }
+      return;
+    }
     setExpandedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -269,17 +294,21 @@ export const EngineerDeptTreeSidebar: React.FC<EngineerDeptTreeSidebarProps> = (
       }
     }
     setExpandedIds(all);
+    setManualCollapsedIds(new Set());
   };
 
   const collapseAll = () => {
     setExpandedIds(new Set());
+    setManualCollapsedIds(new Set(visibleNodesMap.visible));
   };
 
   const renderNode = (node: DeptTreeNode, depth: number): React.ReactNode => {
     if (!visibleNodesMap.visible.has(node.id)) return null;
     const visibleChildren = node.children.filter((c) => visibleNodesMap.visible.has(c.id));
     const hasChildren = visibleChildren.length > 0;
-    const isExpanded = deptSearch.trim() ? visibleNodesMap.searchExpanded.has(node.id) || expandedIds.has(node.id) : expandedIds.has(node.id);
+    const isExpanded = deptSearch.trim()
+      ? (visibleNodesMap.searchExpanded.has(node.id) || expandedIds.has(node.id)) && !manualCollapsedIds.has(node.id)
+      : expandedIds.has(node.id);
     const isSelected = selectedDept === node.id;
     const cnt = deptCounts.get(node.id) || 0;
 

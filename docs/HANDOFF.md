@@ -1,7 +1,7 @@
 # 工程师资源调度与工时绩效结算系统（`v2.6.3`）— 开发交接文档（`docs/HANDOFF.md`）
 
-> **交接基准**：Git `main` 分支 `868305b`（远程 `origin/main` 已同步，正式环境已上线且健康检查通过）。  
-> **文档日期**：2026-12-25 · **正式访问入口**：`https://dispatch.colibri.com.cn:15081` · **正式服务器**：`172.16.9.62:/opt/dispatch-system`（容器 `ers-dispatch-system`）
+> **交接基准**：Git `main` 分支（已推进至 2026-12-30 `Suite 68`，远程 `origin/main` 同步部署）。  
+> **文档日期**：2026-12-30 · **正式访问入口**：`https://dispatch.colibri.com.cn:15081` · **正式服务器**：`172.16.9.62:/opt/dispatch-system`（容器 `ers-dispatch-system`）
 
 ---
 
@@ -35,7 +35,7 @@
 | `server/masterPlan.ts` / `masterPlanDemand.ts` / `masterPlanBalance.ts` | 人力资源主计划引擎：需求切片（`buildMasterPlanDemand`）、24 周/12 月供需测算（`buildMasterResourcePlan`）、AI 自动平衡建议与约束保护（`adviseMasterPlanBalance`） |
 | `server/aiAssistant.ts` / `aiTools.ts` | 内置 Agentic AI 智能助手（支持 OpenAI 兼容大模型 + 本地知识降级、SSRF 防护、会话隔离、只读查库工具 `inspect_project` / `inspect_engineer` / `inspect_pending_approvals` 等） |
 | `server/zipBuilder.ts` | 零依赖流式 `.zip` 构建器（用于在线打包导出全套手册 Word） |
-| `server/verify.ts` | **67 项**全流程自动化 E2E 回归测试套件（`npm run test:e2e`，强制禁止直连默认生产库） |
+| `server/verify.ts` | **68 项**全流程自动化 E2E 回归测试套件（`npm run test:e2e`，强制禁止直连默认生产库） |
 | `server/routes/authAndMaster.ts` | 登录（10 次失败锁 5 分钟 `429`）、改密、用户 RBAC、工程师档案/导入/画像、基准工价、模板库、业务线、阶段模板、审计/异常日志、热备 |
 | `server/routes/projectsAndDispatch.ts` | 项目/售前/转正/中止/重启/归档、成员批量与 CSV 导入、开放池与认领、Core 借用审批与归还、周额度与周末加班、周派工与 5 态协调、主计划模拟/草稿/正式回写、AI 配置 |
 | `server/routes/timesheetsAndSettlement.ts` | 每日/每周报工、批量代报、一审/驳回/改工时/退回重报、考勤 CSV 导入/锁月/管理员解锁更正版、月结重算/确认/撤销、维保与质量、四段差异与异常报表 |
@@ -83,7 +83,7 @@
 
 ## 三、 已完成进度
 
-最近已完成并验证的核心里程碑（`Suites 55–67`）：
+最近已完成并验证的核心里程碑（`Suites 55–68`）：
 
 | 模块 / 里程碑 | 对应文件 | 验证状态 |
 | :--- | :--- | :--- |
@@ -94,6 +94,7 @@
 | **文档同步与生产部署** | 全套 14 份 `.md` + `.docx` + `操作手册.zip` + `system-knowledge.json` | **已通过**（`docs:sync` / `docs:check` 一致 `v2.6.3`；正式环境 `ers-dispatch-system` 健康、`DB integrity=ok`、`https://dispatch.colibri.com.cn:15081/api/health` 200 OK） |
 | **登录页文案与双栏视觉排版优化**（`868305b`） | `src/pages/LoginPage.tsx`、`src/pages/LoginPage.css`、`docs/*` | **已通过**（移除 `· 实景驾驶舱`、优化眉标/主副标题层级与双栏间距、三端 `1440×900` / `1280×800` / `390×844` 浏览器实机核验通过、`66 / 66` E2E 通过并已上线） |
 | **全栈深度审查 38 项缺陷闭环修复**（`Suite 67`） | `server/*.ts`、`server/routes/*.ts`、`src/**`、`scripts/nginx-dispatch-prod.conf.template`、`docs/*` | **已通过**（修复 22 P1 + 16 P2 问题；`typecheck`、`build`、`docs:sync`/`docs:check` 与 `npm run test:e2e` **67 / 67** 通过） |
+| **二轮全栈深度审查 46 项缺陷闭环修复**（`Suite 68`） | `server/*.ts`、`server/routes/*.ts`、`scripts/*`、`src/**`、`docs/*` | **已通过**（修复 5 P0 + 24 P1 + 17 P2 问题及二轮复审补充修复；`typecheck`、`build`、`docs:sync`/`docs:check` 与 `npm run test:e2e` **68 / 68** 通过） |
 
 **已实测与未在真实外部环境直接实测的边界**：
 1. **公网已实测通过项**：公网 HTTPS（`TLS 1.3`，证书 `CN=dispatch.colibri.com.cn` 有效期至 `2027-07-03`）、企微域名校验文件、企微 QR/OAuth 跳转链接、容器内直连企微 `gettoken` / `agent/get` / `department/simplelist`（实时 949 部门）、线上真实企微 OAuth 登录与 `36/36` 条消息卡片推送成功记录、Gemini `gemini-3.5-flash-lite` 连通（`885ms`）、线上 14 次 JWT `401` 过期拦截记录。
@@ -105,11 +106,11 @@
 ## 四、 当前进行中 / 未完成
 
 - **当前无任何进行中或阻塞任务，无报错**。
-- 本地仓库与 GitHub `origin/main`（`868305b`）及正式环境容器一致。
+- 本地仓库与 GitHub `origin/main` 及正式环境容器保持同步。
 - **生产库实时状态（2026-12-25 SSH 只读核实）**：
   - 业务线 5 条全启用：`新能源锂电产线`、`半导体封装线`、`汽车电子装配`、`消费电子检测`、`BD1研发`（`id=34`）。
   - 系统账号 `25` 人（100% 启用且 100% 绑定企微：`admin` 4、`dispatcher` 1、`hr` 2、`pm` 3、`engineer` 15）；工程师 `18` 人（`9` 名 `CORE` 归属 `BD1研发`、`9` 名 `FLOAT`）；进行中正式项目 `3` 个（`PD-MYLAR01`、`PD-0LFDB01`、`PD-0MWCA20`）；`dispatches = 23` 条，`timesheets / attendance_snapshots / dingtalk_daily_records / monthly_settlements = 0`。
-  - 顺带发现（非阻塞）：Nginx 与 Express 同时下发了 `X-Content-Type-Options` 等 4 个安全响应头（公网响应各出现两次），后续可顺手去重；企微实时部门数 `949`，本地缓存 `946`（可按需点一次通讯录同步）。
+  - 注：Nginx 与 Express 响应头重复问题已在 `Suite 67` 通过 `scripts/nginx-dispatch-prod.conf.template` 中的 `proxy_hide_header` 完成去重；企微实时部门数 `949`，本地缓存 `946`（可按需点一次通讯录同步）。
 
 ---
 
@@ -147,10 +148,10 @@ $env:ERS_DB_PATH="$env:TEMP\ers_demo.sqlite"; $env:ERS_AUTO_SEED="true"; $env:ER
 # 3. 同步 14 份 Word 手册、ZIP、清单与 AI 知识库，并校验一致性
 npm run docs:sync; if ($LASTEXITCODE -eq 0) { npm run docs:check }
 
-# 4. 类型检查、生产构建与全量 67 项 E2E 回归测试
+# 4. 类型检查、生产构建与全量 68 项 E2E 回归测试
 npm run typecheck; if ($LASTEXITCODE -eq 0) { npm run build }; if ($LASTEXITCODE -eq 0) { npm run test:e2e }
 
-# 5. 一键正式环境部署（含文档同步、67项E2E、远程SQLite热备、Docker重建与HTTPS校验）
+# 5. 一键正式环境部署（含文档同步、68项E2E、远程SQLite热备、Docker重建与HTTPS校验）
 powershell -ExecutionPolicy Bypass -File .\scripts\deploy_prod.ps1
 
 # 6. 正式环境公网健康检查

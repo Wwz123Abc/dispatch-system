@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Search, UserCheck, AlertTriangle, X, FileText, Download, Upload, Building2, Trash2, Tag, Pencil, Check } from 'lucide-react';
 import { apiFetch, downloadCsv, fmtMoney, fmtPct, readCsvFileWithEncoding, type CurrentUser } from '../api';
 import { EngineerDeptTreeSidebar, resolveEngineerDeptInfo } from '../components/EngineerDeptTreeSidebar';
@@ -122,7 +122,12 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
     资深工程师: calcStandardRate(DEFAULT_LEVEL_CONFIG.资深工程师.benchmarkRate, DEFAULT_LEVEL_CONFIG.资深工程师.targetUtilization),
   });
 
+  const loadSeqRef = useRef(0);
+  const dossierSeqRef = useRef(0);
+  const [togglingId, setTogglingId] = useState<number | null>(null);
+
   const load = async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
       const [res, blRes, bmRes, orgRes, tagRes] = await Promise.all([
@@ -134,6 +139,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
           : Promise.resolve({ departments: [], engineerDeptMap: {}, source: '', updatedAt: '' }),
         apiFetch('/api/engineer-tags').catch(() => ({ groups: [], tags: [], categories: [] })),
       ]);
+      if (seq !== loadSeqRef.current) return;
       setEngineers(res.engineers || []);
       setBusinessLines(blRes.businessLines || []);
       setTagGroups(Array.isArray(tagRes.groups) ? tagRes.groups : []);
@@ -168,12 +174,14 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
       }
       if (user.role === 'engineer' && user.engineerId) {
         const dRes = await apiFetch(`/api/engineers/${user.engineerId}/dossier`);
+        if (seq !== loadSeqRef.current) return;
         setDossier(dRes);
       }
     } catch (err: any) {
+      if (seq !== loadSeqRef.current) return;
       setPageErr(err?.message || '加载工程师档案失败');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   };
 
@@ -293,6 +301,8 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
   };
 
   const handleDeleteGroup = async (g: EngineerTagGroupItem) => {
+    if (tagLibBusy) return;
+    if (!window.confirm(`确认删除标签组「${g.name}」吗？组内标签也将一并移除。`)) return;
     setTagLibBusy(true);
     setTagLibErr('');
     try {
@@ -361,6 +371,8 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
   };
 
   const handleDeleteTagInLib = async (t: EngineerTagItem) => {
+    if (tagLibBusy) return;
+    if (!window.confirm(`确认删除标签「${t.name}」吗？`)) return;
     setTagLibBusy(true);
     setTagLibErr('');
     try {
@@ -461,11 +473,14 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
   };
 
   const openDossier = async (id: number) => {
+    const seq = ++dossierSeqRef.current;
     setPageErr('');
     try {
       const res = await apiFetch(`/api/engineers/${id}/dossier`);
+      if (seq !== dossierSeqRef.current) return;
       setDossier(res);
     } catch (err: any) {
+      if (seq !== dossierSeqRef.current) return;
       setPageErr(err?.message || '加载工程师能力档案失败');
     }
   };
@@ -567,9 +582,8 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
     return ids.some((did) => node.subtreeIds.has(did));
   };
 
-  const sidebarEngineers = useMemo(
-    () => engineers.filter((e) => matchesSearchAndAttrs(e) && matchesStatusFilter(e, statusFilter)),
-    [engineers, search, typeFilter, tagFilter, statusFilter, engineerTags]
+  const sidebarEngineers = engineers.filter(
+    (e) => matchesSearchAndAttrs(e) && matchesStatusFilter(e, statusFilter)
   );
 
   const baseFiltered = engineers.filter((e) => matchesSearchAndAttrs(e) && matchesDeptFilter(e));
@@ -1239,8 +1253,11 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                       {(user.role === 'admin' || user.role === 'hr') && Number(e.is_active ?? 1) === 1 && (
                         <button
                           type="button"
+                          disabled={togglingId === e.id}
                           onClick={async () => {
+                            if (togglingId === e.id) return;
                             if (!window.confirm(`确认停用工程师「${e.name}（${e.engineer_code}）」吗？停用后将冻结登录账号，历史项目/工时/结算完整保留。`)) return;
+                            setTogglingId(e.id);
                             setPageErr('');
                             try {
                               await apiFetch(`/api/engineers/${e.id}`, {
@@ -1251,9 +1268,11 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                               await load();
                             } catch (err: any) {
                               setPageErr(err?.message || '停用失败');
+                            } finally {
+                              setTogglingId(null);
                             }
                           }}
-                          className="px-2.5 py-1.5 text-xs font-medium text-amber-700 bg-amber-50 hover:bg-amber-100 rounded-lg cursor-pointer"
+                          className="px-2.5 py-1.5 text-xs font-medium text-amber-700 bg-amber-50 hover:bg-amber-100 rounded-lg cursor-pointer disabled:opacity-50"
                         >
                           停用
                         </button>
@@ -1261,7 +1280,10 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                       {(user.role === 'admin' || user.role === 'hr') && Number(e.is_active ?? 1) === 0 && (
                         <button
                           type="button"
+                          disabled={togglingId === e.id}
                           onClick={async () => {
+                            if (togglingId === e.id) return;
+                            setTogglingId(e.id);
                             setPageErr('');
                             try {
                               await apiFetch(`/api/engineers/${e.id}`, {
@@ -1272,9 +1294,11 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                               await load();
                             } catch (err: any) {
                               setPageErr(err?.message || '恢复启用失败');
+                            } finally {
+                              setTogglingId(null);
                             }
                           }}
-                          className="px-2.5 py-1.5 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg cursor-pointer"
+                          className="px-2.5 py-1.5 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg cursor-pointer disabled:opacity-50"
                         >
                           恢复启用
                         </button>
@@ -2495,7 +2519,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
                               setGroupTagDrafts((prev) => ({ ...prev, [g.id]: e.target.value }))
                             }
                             onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
+                              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                                 e.preventDefault();
                                 void handleAddTagUnderGroup(g.id);
                               }
@@ -2522,8 +2546,9 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
             <div className="px-5 py-3 border-t border-slate-200 flex justify-end bg-slate-50">
               <button
                 type="button"
-                onClick={() => setShowTagModal(false)}
-                className="px-4 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
+                disabled={tagLibBusy}
+                onClick={() => { if (!tagLibBusy) setShowTagModal(false); }}
+                className="px-4 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-40"
               >
                 完成
               </button>

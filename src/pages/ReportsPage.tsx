@@ -14,38 +14,54 @@ export const ReportsPage: React.FC = () => {
   const [stageVariance, setStageVariance] = useState<any[]>([]);
   const [anomalies, setAnomalies] = useState<any>(null);
   const [loadErr, setLoadErr] = useState('');
-  const loadSeqRef = useRef(0);
+  const varianceSeqRef = useRef(0);
+  const anomaliesSeqRef = useRef(0);
 
-  const load = async () => {
-    const seq = ++loadSeqRef.current;
+  const loadVariance = async () => {
+    const seq = ++varianceSeqRef.current;
     setLoadErr('');
     try {
       const vParams = new URLSearchParams();
       if (series) vParams.set('templateCategory', series);
       if (lifecycle !== 'all') vParams.set('lifecycle', lifecycle);
       const vQ = vParams.toString() ? `?${vParams.toString()}` : '';
-      const [vRes, aRes, tsRes] = await Promise.all([
+      const [vRes, tsRes] = await Promise.all([
         apiFetch(`/api/reports/variance${vQ}`),
-        apiFetch(
-          `/api/reports/anomalies?monthCode=${encodeURIComponent(anomMonth)}&weekCode=${encodeURIComponent(anomWeek)}`
-        ),
         apiFetch('/api/template-sets'),
       ]);
-      if (seq !== loadSeqRef.current) return;
+      if (seq !== varianceSeqRef.current) return;
       setProjectVariance(vRes.projectVariance || []);
       setStageVariance(vRes.stageVariance || []);
-      setAnomalies(aRes);
       setTemplateSets(tsRes.templateSets || []);
     } catch (err: any) {
-      if (seq !== loadSeqRef.current) return;
+      if (seq !== varianceSeqRef.current) return;
       setLoadErr(err?.message || '加载报表数据失败');
     }
   };
 
-  useEffect(() => {
+  const loadAnomalies = async () => {
     if (anomWeek && !/^\d{4}-W\d{2}$/i.test(anomWeek.trim())) return;
-    load();
-  }, [series, lifecycle, anomMonth, anomWeek]);
+    const seq = ++anomaliesSeqRef.current;
+    setLoadErr('');
+    try {
+      const aRes = await apiFetch(
+        `/api/reports/anomalies?monthCode=${encodeURIComponent(anomMonth)}&weekCode=${encodeURIComponent(anomWeek)}`
+      );
+      if (seq !== anomaliesSeqRef.current) return;
+      setAnomalies(aRes);
+    } catch (err: any) {
+      if (seq !== anomaliesSeqRef.current) return;
+      setLoadErr(err?.message || '加载异常监控数据失败');
+    }
+  };
+
+  useEffect(() => {
+    loadVariance();
+  }, [series, lifecycle]);
+
+  useEffect(() => {
+    loadAnomalies();
+  }, [anomMonth, anomWeek]);
 
   return (
     <div className="space-y-5">
@@ -76,7 +92,7 @@ export const ReportsPage: React.FC = () => {
               <input
                 type="month"
                 value={anomMonth}
-                onChange={(e) => setAnomMonth(e.target.value)}
+                onChange={(e) => setAnomMonth(e.target.value || getCurrentMonthCode())}
                 className="px-2.5 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
                 title="异常核查月份"
               />

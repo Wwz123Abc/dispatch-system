@@ -91,16 +91,32 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
         if (user.role === 'pm' && Number(p.pm_user_id || 0) !== Number(user.id)) return false;
         return true;
       });
-      if (!mntForm.projectId && validProjects.length > 0) {
-        const pid = String(validProjects[0].id);
-        setMntForm((prev) => ({ ...prev, projectId: pid }));
-        setQualForm((prev) => ({ ...prev, projectId: pid }));
+      if (validProjects.length > 0) {
+        const firstPid = String(validProjects[0].id);
+        setMntForm((prev) =>
+          prev.projectId && validProjects.some((p: any) => String(p.id) === String(prev.projectId))
+            ? prev
+            : { ...prev, projectId: firstPid }
+        );
+        setQualForm((prev) =>
+          prev.projectId && validProjects.some((p: any) => String(p.id) === String(prev.projectId))
+            ? prev
+            : { ...prev, projectId: firstPid }
+        );
       }
       const activeEngs = (eRes.engineers || []).filter((e: any) => Number(e.is_active ?? 1) === 1);
-      if (!mntForm.engineerId && activeEngs.length > 0) {
-        const eid = String(activeEngs[0].id);
-        setMntForm((prev) => ({ ...prev, engineerId: eid }));
-        setQualForm((prev) => ({ ...prev, engineerId: eid }));
+      if (activeEngs.length > 0) {
+        const firstEid = String(activeEngs[0].id);
+        setMntForm((prev) =>
+          prev.engineerId && activeEngs.some((e: any) => String(e.id) === String(prev.engineerId))
+            ? prev
+            : { ...prev, engineerId: firstEid }
+        );
+        setQualForm((prev) =>
+          prev.engineerId && activeEngs.some((e: any) => String(e.id) === String(prev.engineerId))
+            ? prev
+            : { ...prev, engineerId: firstEid }
+        );
       }
     } catch (err: any) {
       setToast({ type: 'err', text: err?.message || '加载维保与质量数据失败' });
@@ -185,6 +201,7 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
         ...prev,
         dcnMaterialCost: 0,
         dcnLaborCost: 0,
+        description: '',
         resolution: '',
       }));
       await load();
@@ -225,11 +242,27 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
     });
   };
 
+  const [mntTsLoading, setMntTsLoading] = useState(false);
   const mntTsSeqRef = useRef(0);
+
+  useEffect(() => {
+    const hasOpenModal = showMntModal || showQualModal || Boolean(mntTsTarget);
+    if (!hasOpenModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || submitting) return;
+      if (mntTsTarget) setMntTsTarget(null);
+      else if (showQualModal) setShowQualModal(false);
+      else if (showMntModal) setShowMntModal(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showMntModal, showQualModal, mntTsTarget, submitting]);
 
   const openMntTimesheet = async (m: any) => {
     const seq = ++mntTsSeqRef.current;
     setMntTsTarget(m);
+    setMntDispatches([]);
+    setMntTsLoading(true);
     const todayStr = getLocalDateStr();
     const curWeekCode = dateStrToWeekCode(todayStr);
     const defaultH = Math.min(24, Math.max(1, Math.round(Number(m.planned_hours || 4))));
@@ -237,6 +270,17 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
       user.role === 'pm' && Number(m.engineer_id) !== Number(user.engineerId || -1);
     const isDispatcherProxyForOther =
       user.role === 'dispatcher' && Number(m.engineer_id) !== Number(user.engineerId || -1);
+    setMntTsForm({
+      workDate: todayStr,
+      hours: defaultH,
+      workCategory: isDispatcherProxyForOther
+        ? '内部支持'
+        : isPmProxyForOther
+        ? '项目有效工时'
+        : '内部支持',
+      dispatchId: '',
+      workContent: `[维保 ${m.order_code}] ${m.description}`,
+    });
     try {
       const dRes = await apiFetch(`/api/dispatches?projectId=${m.project_id}`);
       if (seq !== mntTsSeqRef.current) return;
@@ -260,6 +304,7 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
         workContent: `[维保 ${m.order_code}] ${m.description}`,
       });
     } catch (err: any) {
+      if (seq !== mntTsSeqRef.current) return;
       setMntDispatches([]);
       setMntTsForm({
         workDate: getLocalDateStr(),
@@ -273,6 +318,8 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
         workContent: `[维保 ${m.order_code}] ${m.description}`,
       });
       setToast({ type: 'err', text: err?.message || '读取关联派工单失败' });
+    } finally {
+      if (seq === mntTsSeqRef.current) setMntTsLoading(false);
     }
   };
 
@@ -308,6 +355,20 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
 
   return (
     <>
+      {toast && (
+        <div
+          className={`m-0! fixed top-4 right-4 z-[60] max-w-md shadow-lg flex items-center justify-between gap-3 p-3.5 rounded-xl border text-xs ${
+            toast.type === 'err'
+              ? 'bg-rose-50 border-rose-200 text-rose-700'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+          }`}
+        >
+          <span>{toast.text}</span>
+          <button onClick={() => setToast(null)} className="underline cursor-pointer">
+            关闭
+          </button>
+        </div>
+      )}
       <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -341,21 +402,6 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
           </div>
         )}
       </div>
-
-      {toast && (
-        <div
-          className={`fixed top-4 right-4 z-[60] max-w-md shadow-lg flex items-center justify-between gap-3 p-3.5 rounded-xl border text-xs ${
-            toast.type === 'err'
-              ? 'bg-rose-50 border-rose-200 text-rose-700'
-              : 'bg-emerald-50 border-emerald-200 text-emerald-800'
-          }`}
-        >
-          <span>{toast.text}</span>
-          <button onClick={() => setToast(null)} className="underline cursor-pointer">
-            关闭
-          </button>
-        </div>
-      )}
 
       <div className="flex gap-2 overflow-x-auto whitespace-nowrap no-scrollbar border-b border-slate-200 text-sm">
         <button
@@ -513,10 +559,16 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
                   </td>
                   {user.role !== 'engineer' && (
                     <td className="px-4 py-3 tabular-nums">
-                      <div>合计 {fmtMoney(q.dcn_material_cost + q.dcn_labor_cost)}</div>
-                      <div className="text-slate-400">
-                        料 {fmtMoney(q.dcn_material_cost)} / 工 {fmtMoney(q.dcn_labor_cost)}
-                      </div>
+                      {q.dcn_material_cost === undefined && q.dcn_labor_cost === undefined ? (
+                        <span className="text-slate-400">权限已脱敏</span>
+                      ) : (
+                        <>
+                          <div>合计 {fmtMoney((q.dcn_material_cost || 0) + (q.dcn_labor_cost || 0))}</div>
+                          <div className="text-slate-400">
+                            料 {fmtMoney(q.dcn_material_cost || 0)} / 工 {fmtMoney(q.dcn_labor_cost || 0)}
+                          </div>
+                        </>
+                      )}
                     </td>
                   )}
                   <td className="px-4 py-3 font-semibold text-rose-600">-{q.penalty_points}</td>
@@ -557,11 +609,21 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
 
       </div>
       {showMntModal && (
-        <div className="m-0! fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+        <div
+          className="m-0! fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !submitting) setShowMntModal(false);
+          }}
+        >
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
             <div className="flex justify-between items-center">
               <h3 className="font-semibold text-slate-900">新建维保工单</h3>
-              <button onClick={() => setShowMntModal(false)} className="cursor-pointer">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => { if (!submitting) setShowMntModal(false); }}
+                className="cursor-pointer disabled:opacity-40"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -666,11 +728,21 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
       )}
 
       {showQualModal && (
-        <div className="m-0! fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+        <div
+          className="m-0! fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !submitting) setShowQualModal(false);
+          }}
+        >
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
             <div className="flex justify-between items-center">
               <h3 className="font-semibold text-slate-900">登记投诉 / LOP / DCN 记录</h3>
-              <button onClick={() => setShowQualModal(false)} className="cursor-pointer">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => { if (!submitting) setShowQualModal(false); }}
+                className="cursor-pointer disabled:opacity-40"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -788,13 +860,23 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
 
       {/* 维保工单联动记报工弹窗 */}
       {mntTsTarget && (
-        <div className="m-0! fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+        <div
+          className="m-0! fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !submitting) setMntTsTarget(null);
+          }}
+        >
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4 text-sm">
             <div className="flex justify-between items-center">
               <h3 className="font-semibold text-slate-900">
                 维保工单联动记报工 · {mntTsTarget.order_code}
               </h3>
-              <button onClick={() => setMntTsTarget(null)} className="cursor-pointer">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => { if (!submitting) setMntTsTarget(null); }}
+                className="cursor-pointer disabled:opacity-40"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -915,10 +997,10 @@ export const MaintenanceQualityPage: React.FC<MaintenanceQualityPageProps> = ({
               </div>
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || mntTsLoading}
                 className="w-full py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-lg font-medium cursor-pointer"
               >
-                {submitting ? '提交中...' : '提交维保报工单'}
+                {submitting ? '提交中...' : mntTsLoading ? '加载派工单...' : '提交维保报工单'}
               </button>
             </form>
           </div>

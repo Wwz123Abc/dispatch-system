@@ -57,7 +57,12 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
     if (idx <= 0) continue;
     const k = part.slice(0, idx).trim();
     const v = part.slice(idx + 1).trim();
-    if (k) out[k] = decodeURIComponent(v);
+    if (!k) continue;
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      out[k] = v;
+    }
   }
   return out;
 }
@@ -132,7 +137,9 @@ wecomRouter.get('/wecom/auth/url', (req, res) => {
     expiresAt: Date.now() + 5 * 60 * 1000,
   });
 
-  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const isHttps =
+    req.secure ||
+    String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'https';
   res.setHeader(
     'Set-Cookie',
     `${WECOM_STATE_COOKIE}=${nonce}; Path=/; HttpOnly; SameSite=Lax; Max-Age=300${isHttps ? '; Secure' : ''}`
@@ -181,7 +188,9 @@ wecomRouter.post('/wecom/auth/callback', async (req, res) => {
     return;
   }
   pendingStates.delete(String(state));
-  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const isHttps =
+    req.secure ||
+    String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'https';
   res.setHeader(
     'Set-Cookie',
     `${WECOM_STATE_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${isHttps ? '; Secure' : ''}`
@@ -447,7 +456,9 @@ wecomRouter.post('/wecom/test-connection', requireAuth, requireRoles('admin'), a
 
 // 6. 消息投递日志查询
 wecomRouter.get('/wecom/notify-logs', requireAuth, requireRoles('admin'), (req, res) => {
-  const limit = Math.min(200, Math.max(10, Number(req.query.limit || 50)));
+  const rawLimit =
+    req.query.limit !== undefined && String(req.query.limit).trim() !== '' ? Number(req.query.limit) : 50;
+  const limit = Math.min(200, Math.max(10, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 50));
   const logs = db
     .prepare(`SELECT * FROM wecom_notify_logs ORDER BY id DESC LIMIT ?`)
     .all(limit);
@@ -557,12 +568,6 @@ wecomRouter.post(
         const deptPath = buildDeptPath(wx.department || [], deptMap);
         if (boundByWecom.has(lowId)) {
           alreadyBoundCount += 1;
-          db.prepare(
-            `UPDATE users
-             SET wecom_dept_ids = ?,
-                 department = CASE WHEN TRIM(?) != '' THEN ? ELSE department END
-             WHERE LOWER(wecom_userid) = LOWER(?)`
-          ).run(JSON.stringify(wx.department || []), deptPath, deptPath, wx.userid);
           continue;
         }
         const byEmpNo = lowEmp
@@ -817,6 +822,9 @@ wecomRouter.post(
               skipped.push({ userid: uid, name, reason: `工程师工号 ${cleanEmpNo} 已存在` });
               continue;
             }
+          }
+          if (resourceType === 'CORE' && homeBusiness) {
+            db.prepare(`INSERT OR IGNORE INTO business_lines (name, is_active) VALUES (?, 1)`).run(homeBusiness);
           }
           const engCode = cleanEmpNo || nextCode('ENG', 'engineers', 'engineer_code');
           const er = db

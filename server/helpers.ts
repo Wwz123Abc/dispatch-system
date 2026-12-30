@@ -219,25 +219,81 @@ export function ensureWeeklyQuotaRow(engineerId: number, weekCode: string): numb
 
 export function getEngineerWeeklyQuotaSummary(
   engineerId: number,
-  weekCode: string
+  weekCode: string,
+  opts?: { readonly?: boolean }
 ): QuotaSummary {
   const cleanWeek = normalizeWeekCode(weekCode);
-  const quotaId = ensureWeeklyQuotaRow(engineerId, cleanWeek);
-
-  const row = db
-    .prepare(
-      `SELECT q.*, e.name as engineer_name, e.exp_level,
-              sp.name as sat_project_name, sp.pm_user_id as sat_project_pm_user_id, sp_pm.engineer_id as sat_pm_eng_id,
-              sup.name as sun_project_name, sup.pm_user_id as sun_project_pm_user_id, sup_pm.engineer_id as sun_pm_eng_id
-       FROM weekly_quotas q
-       JOIN engineers e ON e.id = q.engineer_id
-       LEFT JOIN projects sp ON sp.id = q.sat_project_id
-       LEFT JOIN users sp_pm ON sp_pm.id = sp.pm_user_id
-       LEFT JOIN projects sup ON sup.id = q.sun_project_id
-       LEFT JOIN users sup_pm ON sup_pm.id = sup.pm_user_id
-       WHERE q.id = ?`
-    )
-    .get(quotaId) as Record<string, any>;
+  let row: Record<string, any> | undefined;
+  if (opts?.readonly) {
+    const existingRow = db
+      .prepare(
+        `SELECT q.*, e.name as engineer_name, e.exp_level,
+                sp.name as sat_project_name, sp.pm_user_id as sat_project_pm_user_id, sp_pm.engineer_id as sat_pm_eng_id,
+                sup.name as sun_project_name, sup.pm_user_id as sun_project_pm_user_id, sup_pm.engineer_id as sun_pm_eng_id
+         FROM weekly_quotas q
+         JOIN engineers e ON e.id = q.engineer_id
+         LEFT JOIN projects sp ON sp.id = q.sat_project_id
+         LEFT JOIN users sp_pm ON sp_pm.id = sp.pm_user_id
+         LEFT JOIN projects sup ON sup.id = q.sun_project_id
+         LEFT JOIN users sup_pm ON sup_pm.id = sup.pm_user_id
+         WHERE q.engineer_id = ? AND UPPER(TRIM(q.week_code)) = ?
+         ORDER BY CASE WHEN q.week_code = ? THEN 0 ELSE 1 END, q.id DESC
+         LIMIT 1`
+      )
+      .get(engineerId, cleanWeek, cleanWeek) as Record<string, any> | undefined;
+    if (existingRow) {
+      row = existingRow;
+    } else {
+      const eng = db.prepare(`SELECT name, exp_level FROM engineers WHERE id = ?`).get(engineerId) as
+        | { name: string; exp_level: string }
+        | undefined;
+      const range = weekCodeToDateRange(cleanWeek);
+      row = {
+        id: 0,
+        engineer_id: engineerId,
+        week_code: cleanWeek,
+        duty_start_date: range.start,
+        duty_end_date: range.end,
+        weekday_hours: 40,
+        leave_hours: 0,
+        non_project_reserved_hours: null,
+        sat_overtime_hours: 0,
+        sat_overtime_reason: '',
+        sat_overtime_approver: '',
+        sat_overtime_status: '未申请',
+        sat_project_id: null,
+        sun_overtime_hours: 0,
+        sun_overtime_reason: '',
+        sun_overtime_approver: '',
+        sun_overtime_status: '未申请',
+        sun_project_id: null,
+        engineer_name: eng?.name || '',
+        exp_level: eng?.exp_level || '工程师',
+        sat_project_name: null,
+        sat_project_pm_user_id: null,
+        sat_pm_eng_id: null,
+        sun_project_name: null,
+        sun_project_pm_user_id: null,
+        sun_pm_eng_id: null,
+      };
+    }
+  } else {
+    const quotaId = ensureWeeklyQuotaRow(engineerId, cleanWeek);
+    row = db
+      .prepare(
+        `SELECT q.*, e.name as engineer_name, e.exp_level,
+                sp.name as sat_project_name, sp.pm_user_id as sat_project_pm_user_id, sp_pm.engineer_id as sat_pm_eng_id,
+                sup.name as sun_project_name, sup.pm_user_id as sun_project_pm_user_id, sup_pm.engineer_id as sun_pm_eng_id
+         FROM weekly_quotas q
+         JOIN engineers e ON e.id = q.engineer_id
+         LEFT JOIN projects sp ON sp.id = q.sat_project_id
+         LEFT JOIN users sp_pm ON sp_pm.id = sp.pm_user_id
+         LEFT JOIN projects sup ON sup.id = q.sun_project_id
+         LEFT JOIN users sup_pm ON sup_pm.id = sup.pm_user_id
+         WHERE q.id = ?`
+      )
+      .get(quotaId) as Record<string, any>;
+  }
 
   const { targetUtilization } = getLevelBenchmark(row.exp_level);
 
@@ -395,29 +451,52 @@ export function getEngineerWeeklyQuotaSummary(
  */
 export function syncEngineerWeekOverDispatchStatus(
   engineerId: number,
-  weekCode: string
+  weekCode: string,
+  operatorRole = 'pm'
 ): QuotaSummary {
   const cleanWeek = normalizeWeekCode(weekCode);
   const summary = getEngineerWeeklyQuotaSummary(engineerId, cleanWeek);
+  const weekDisps = db
+    .prepare(
+      `SELECT d.id, d.dispatch_status, d.coord_status, d.dispatch_dates, d.plan_start_date, d.due_date, d.week_code
+       FROM dispatches d
+       JOIN projects p ON p.id = d.project_id
+       WHERE d.engineer_id = ? AND UPPER(TRIM(d.week_code)) = ?
+         AND p.status NOT IN ('已终止', '归档')`
+    )
+    .all(engineerId, cleanWeek) as {
+      id: number;
+      dispatch_status: string;
+      coord_status: string;
+      dispatch_dates: string;
+      plan_start_date: string;
+      due_date: string;
+      week_code: string;
+    }[];
   if (summary.isOverDispatched) {
-    db.prepare(
+    const updOver = db.prepare(
       `UPDATE dispatches
        SET dispatch_status = '超派工待协调',
            coord_status = CASE WHEN coord_status != '待PM确认' THEN '待PM确认' ELSE coord_status END
-       WHERE engineer_id = ? AND UPPER(TRIM(week_code)) = ?
-         AND dispatch_status IN ('待确认', '已派工')
-         AND coord_status != '已确认放行'
-         AND project_id IN (SELECT id FROM projects WHERE status NOT IN ('已终止', '归档'))`
-    ).run(engineerId, cleanWeek);
+       WHERE id = ?`
+    );
+    for (const d of weekDisps) {
+      if (!['待确认', '已派工'].includes(d.dispatch_status) || d.coord_status === '已确认放行') continue;
+      if (getLockedMonthForEngineerMonths(engineerId, extractDispatchMonths(d), operatorRole)) continue;
+      updOver.run(d.id);
+    }
   } else {
-    db.prepare(
+    const updOk = db.prepare(
       `UPDATE dispatches
        SET dispatch_status = '已派工',
            coord_status = CASE WHEN coord_status = '待PM确认' THEN '无需协调' ELSE coord_status END
-       WHERE engineer_id = ? AND UPPER(TRIM(week_code)) = ?
-         AND dispatch_status = '超派工待协调'
-         AND project_id IN (SELECT id FROM projects WHERE status NOT IN ('已终止', '归档'))`
-    ).run(engineerId, cleanWeek);
+       WHERE id = ?`
+    );
+    for (const d of weekDisps) {
+      if (d.dispatch_status !== '超派工待协调') continue;
+      if (getLockedMonthForEngineerMonths(engineerId, extractDispatchMonths(d), operatorRole)) continue;
+      updOk.run(d.id);
+    }
   }
   return getEngineerWeeklyQuotaSummary(engineerId, cleanWeek);
 }
@@ -479,6 +558,7 @@ export function computeEngineerStageNodeMetrics(
   const fallbackMembersStmt = db.prepare(
     `SELECT DISTINCT engineer_id FROM project_members
      WHERE project_id = ?
+       AND (TRIM(COALESCE(join_date, '')) = '' OR substr(TRIM(join_date), 1, 7) <= ?)
        AND (member_status = '在组' OR (TRIM(COALESCE(exit_date, '')) != '' AND substr(TRIM(exit_date), 1, 7) >= ?))`
   );
 
@@ -504,7 +584,7 @@ export function computeEngineerStageNodeMetrics(
       engIds.add(Number(r.engineer_id));
     }
     if (engIds.size === 0) {
-      for (const r of fallbackMembersStmt.all(st.project_id, compMonth) as { engineer_id: number }[]) {
+      for (const r of fallbackMembersStmt.all(st.project_id, compMonth, compMonth) as { engineer_id: number }[]) {
         engIds.add(Number(r.engineer_id));
       }
     }
