@@ -472,7 +472,7 @@ wecomRouter.get(
     try {
       const forceRefresh = String(req.query.refresh || '') === '1';
       const result = await syncWecomOrgTreeCache(forceRefresh, { allowAutoBind: false });
-      res.json(result);
+      res.json({ ...result, updatedAt: result.syncedAt || '' });
     } catch (err: any) {
       res.status(400).json({ error: err?.message || '加载企业微信组织架构树失败' });
     }

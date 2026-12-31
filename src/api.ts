@@ -54,12 +54,17 @@ export async function apiFetch<T = any>(
       ? 90000
       : 30000;
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  let didTimeout = false;
+  const timer = window.setTimeout(() => {
+    didTimeout = true;
+    controller.abort();
+  }, timeoutMs);
+  const onAbort = () => controller.abort();
   if (options.signal) {
     if (options.signal.aborted) {
       controller.abort();
     } else {
-      options.signal.addEventListener('abort', () => controller.abort(), { once: true });
+      options.signal.addEventListener('abort', onAbort, { once: true });
     }
   }
 
@@ -67,13 +72,17 @@ export async function apiFetch<T = any>(
   try {
     res = await fetch(url, { ...options, headers, signal: controller.signal });
   } catch (err: any) {
-    window.clearTimeout(timer);
     if (err?.name === 'AbortError') {
-      throw new ApiError('请求超时，请检查网络或稍后重试', 408);
+      if (didTimeout) {
+        throw new ApiError('请求超时，请检查网络或稍后重试', 408);
+      }
+      throw err;
     }
     throw new ApiError('网络连接失败，请确认网络畅通后重试', 0);
+  } finally {
+    window.clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onAbort);
   }
-  window.clearTimeout(timer);
 
   if (res.status === 401) {
     setToken(null);

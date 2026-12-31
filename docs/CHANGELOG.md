@@ -1,6 +1,15 @@
 # 工程师资源调度与工时绩效结算系统 — 系统更新日志
 
-> **维护约定**：按日期（`YYYY-MM-DD`）**每天汇总更新**；当日有功能新增、业务规则调整、缺陷修复或运维变更时，统一追加并归并到当日日期标题（`## YYYY-MM-DD`）下，突出核心变更点，不再按版本号拆段。面向管理层每日汇报的精炼版见 [更新日志-2026-12-30](./更新日志-2026-12-30.md)。
+> **维护约定**：按日期（`YYYY-MM-DD`）**每天汇总更新**；当日有功能新增、业务规则调整、缺陷修复或运维变更时，统一追加并归并到当日日期标题（`## YYYY-MM-DD`）下，突出核心变更点，不再按版本号拆段。面向管理层每日汇报的精炼版见 [更新日志-2026-12-31](./更新日志-2026-12-31.md)。
+
+---
+
+## 2026-12-31
+
+- **第 3 轮全仓深度审查 20 项问题（5 High + 8 Medium + 7 Low）系统性闭环修复（Suite 70）与全 5 角色无头浏览器冒烟升级**：
+  - **PM 视角隔离、工时报工容错与只读链路零写库（`server/routes/authAndMaster.ts` / `server/routes/projectsAndDispatch.ts` / `server/routes/timesheetsAndSettlement.ts` / `server/aiTools.ts` / `src/pages/TimesheetsPage.tsx` / `src/pages/DispatchPage.tsx`）**：新增 `GET /api/engineers?scope=manageable` 为 PM 精准过滤本人负责项目在组成员及本人，`TimesheetsPage` 切换至 `manageable` 并对 `reportable-dispatches` 增设容错兜底，彻底消除 PM 打开工时页触发 403；AI `inspect_engineer` 对 PM 隐藏非负责/非开放池私有项目名与外项目借用单（以 `otherActiveProjectCount` 汇总）；`GET /api/weekly-quotas` 对跨 PM 周末加班事由/审批人/项目名脱敏并附带 `satForeignLocked`/`sunForeignLocked` 标记，`DispatchPage` 联动锁定他人已申报日并支持 PM 独立申报另一天加班不覆写；全仓 5 处只读额度查询传入 `{ readonly: true }`，`PUT /weekly-quotas` 与 `resolveDispatchDatesAndOvertime` 延后 `ensureWeeklyQuotaRow` 至校验通过后事务内写入；`PUT /weekly-quotas` 显式拦截 `dispatcher` 自改基础周额度返回 403 并同步禁用前端本人基础额度输入。
+  - **阶段成本锁定、事务原子化与口径一致性（`server/routes/projectsAndDispatch.ts` / `server/routes/timesheetsAndSettlement.ts` / `server/routes/authAndMaster.ts` / `server/aiTools.ts` / `server/wecom.ts` / `server/backup.ts` / `server/routes/wecom.ts` / `src/api.ts` / `src/pages/EngineersPage.tsx` / `src/components/EngineerDeptTreeSidebar.tsx` / `src/pages/DispatchPage.tsx`）**：`syncStagePlannedCostsFromHours` 新增 `excludeStageIds` 参数，在新增阶段（保留自定义阶段默认 0% 工时占比以兼容解锁清零，同步重算成本占比）、编辑阶段及售前转正时既重算目标阶段成本又严格保护其余已完成/手工锁定阶段；`d3Stat` 按 `project_id` 去重并排除已终止项目；`PATCH /future-supply/:id` 支持 `0.5` FTE；`POST /timesheets` 纳入 `runInTx` 原子事务且校验前置只读；`POST/PATCH /engineer-tags` 校验全部通过后事务内创建标签组防孤儿组；`PATCH /projects/:id/stages/allocations` 比例模式禁止遗漏阶段；PM `dashboard/overview` 与 `reports/anomalies` 纳入绑定本人月结/异常；开放池对工程师严格限 `status = '进行中'`；同步对齐企微 `org-tree` 字段（`syncedAt`/`updatedAt`）与来源枚举、SQL `LIKE` 转义与 `UPPER(TRIM(week_code))`、零报工改派加班字段同步、`backup.ts` 毫秒后缀正则、`DELETE /business-lines/:id` 校验 `borrow_requests`、停用历史账号非绑定编辑、`src/api.ts` 区分外部 `AbortSignal` 与超时 408 及 `coordHours` 默认减派值。
+  - **全 5 角色无头浏览器冒烟与 E2E 回归（`server/verify.ts` / `server/smokeBrowser.ts`）**：修复 `Test 50d-2` 汇报版更新日志跨天日期断言；新增 `Suite 70`（`70a`–`70h`）覆盖全部 20 项修复；将 `npm run test:smoke` 升级覆盖 `admin` / `pm_chen` / `dispatcher` / `hr` / `eng_lin` 全 5 个 RBAC 角色核心页面实机校验（0 JS 异常 / 0 `console.error` / 0 API 错误）。
 
 ---
 

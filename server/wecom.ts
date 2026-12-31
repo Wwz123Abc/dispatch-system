@@ -1252,7 +1252,7 @@ async function runWecomRemindersTick(): Promise<void> {
           `SELECT u.id as user_id, u.display_name, u.wecom_userid, u.engineer_id,
                   COALESCE((
                     SELECT SUM(t.hours) FROM timesheets t
-                    WHERE t.engineer_id = u.engineer_id AND t.week_code = ? AND t.status != '驳回'
+                    WHERE t.engineer_id = u.engineer_id AND UPPER(TRIM(t.week_code)) = ? AND t.status != '驳回'
                   ), 0) as week_hours
            FROM users u
            JOIN engineers e ON e.id = u.engineer_id
@@ -1294,7 +1294,7 @@ async function runWecomRemindersTick(): Promise<void> {
       const overlapWks = getMonthOverlappingWeeks(monthCode).map((w: { weekCode: string }) => w.weekCode);
       const monthCond =
         overlapWks.length > 0
-          ? `(substr(TRIM(t.work_date), 1, 7) = ? OR (t.report_cycle_type = '每周报工' AND t.week_code IN (${overlapWks.map(() => '?').join(',')})))`
+          ? `(substr(TRIM(t.work_date), 1, 7) = ? OR (t.report_cycle_type = '每周报工' AND UPPER(TRIM(t.week_code)) IN (${overlapWks.map(() => '?').join(',')})))`
           : `substr(TRIM(t.work_date), 1, 7) = ?`;
       const pmPending = db
         .prepare(

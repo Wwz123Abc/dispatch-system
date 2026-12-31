@@ -464,7 +464,7 @@ export function executeAiTool(
       };
     }
 
-    const quota = getEngineerWeeklyQuotaSummary(eng.id, weekCode);
+    const quota = getEngineerWeeklyQuotaSummary(eng.id, weekCode, { readonly: true });
     const dispatches = db
       .prepare(
         `SELECT d.dispatch_code, p.project_code, p.name as project_name, p.status as project_status,
@@ -584,7 +584,7 @@ export function executeAiTool(
     if (role === 'engineer') {
       const engId = user.engineerId || -1;
       conds.push(
-        `(EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.engineer_id = ? AND pm.member_status = '在组') OR COALESCE(p.is_open_pool, 0) = 1)`
+        `(EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = p.id AND pm.engineer_id = ? AND pm.member_status = '在组') OR (COALESCE(p.is_open_pool, 0) = 1 AND p.status = '进行中'))`
       );
       sqlParams.push(engId);
     } else if (role === 'pm') {
@@ -799,7 +799,8 @@ export function executeAiTool(
       SELECT id FROM users WHERE engineer_id = e.id ORDER BY is_active DESC, id DESC LIMIT 1
     )`;
     if (kw) {
-      const like = `%${kw}%`;
+      const escapedKw = kw.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+      const like = `%${escapedKw}%`;
       rows = db
         .prepare(
           `SELECT e.id, e.engineer_code, e.name, e.job_role, e.exp_level, e.resource_type, e.home_business,
@@ -807,7 +808,7 @@ export function executeAiTool(
                   u.wecom_userid
            FROM engineers e
            ${singleUserJoin}
-           WHERE e.name LIKE ? OR e.engineer_code LIKE ?
+           WHERE e.name LIKE ? ESCAPE '\\' OR e.engineer_code LIKE ? ESCAPE '\\'
            ORDER BY e.is_active DESC, e.id DESC LIMIT 5`
         )
         .all(like, like) as Record<string, any>[];
@@ -846,25 +847,63 @@ export function executeAiTool(
     }
 
     const currWeek = getCurrentWeekCode();
+    const pmMemberProjectIds =
+      role === 'pm' && user.engineerId
+        ? new Set(
+            (
+              db
+                .prepare(
+                  `SELECT project_id FROM project_members WHERE engineer_id = ? AND member_status = '在组'`
+                )
+                .all(user.engineerId) as { project_id: number }[]
+            ).map((r) => Number(r.project_id))
+          )
+        : new Set<number>();
+
     const mapped = rows.map((e) => {
       const quota = getEngineerWeeklyQuotaSummary(e.id, currWeek, { readonly: true });
-      const activeProjects = db
+      const allActiveProjects = db
         .prepare(
-          `SELECT p.project_code, p.name, p.status, pm.member_role
+          `SELECT p.id, p.project_code, p.name, p.status, p.pm_user_id, p.is_open_pool, pm.member_role
            FROM project_members pm
            JOIN projects p ON p.id = pm.project_id
            WHERE pm.engineer_id = ? AND pm.member_status = '在组' AND p.status NOT IN ('暂停', '已验收', '已完成', '已终止', '归档')`
         )
         .all(e.id) as Record<string, any>[];
-      const borrows = db
-        .prepare(
-          `SELECT br.approval_code as borrow_code, p.name as target_project, br.status, br.start_date, br.expected_return_date
-           FROM borrow_requests br
-           JOIN projects p ON p.id = br.to_project_id
-           WHERE br.engineer_id = ? AND br.status IN ('待批', '通过')
-           ORDER BY br.id DESC LIMIT 5`
-        )
-        .all(e.id) as Record<string, any>[];
+      const visibleProjects =
+        role === 'pm'
+          ? allActiveProjects.filter(
+              (p) =>
+                Number(p.pm_user_id) === Number(user.userId) ||
+                (Number(p.is_open_pool || 0) === 1 && p.status === '进行中') ||
+                pmMemberProjectIds.has(Number(p.id))
+            )
+          : allActiveProjects;
+      const otherActiveProjectCount =
+        role === 'pm' ? Math.max(0, allActiveProjects.length - visibleProjects.length) : 0;
+      const activeProjects = visibleProjects.map(({ id: _pid, pm_user_id: _pmu, is_open_pool: _iop, ...rest }) => rest);
+
+      const borrows = (
+        role === 'pm'
+          ? db
+              .prepare(
+                `SELECT br.approval_code as borrow_code, p.name as target_project, br.status, br.start_date, br.expected_return_date
+                 FROM borrow_requests br
+                 JOIN projects p ON p.id = br.to_project_id
+                 WHERE br.engineer_id = ? AND br.status IN ('待批', '通过') AND p.pm_user_id = ?
+                 ORDER BY br.id DESC LIMIT 5`
+              )
+              .all(e.id, user.userId)
+          : db
+              .prepare(
+                `SELECT br.approval_code as borrow_code, p.name as target_project, br.status, br.start_date, br.expected_return_date
+                 FROM borrow_requests br
+                 JOIN projects p ON p.id = br.to_project_id
+                 WHERE br.engineer_id = ? AND br.status IN ('待批', '通过')
+                 ORDER BY br.id DESC LIMIT 5`
+              )
+              .all(e.id)
+      ) as Record<string, any>[];
 
       const hasInProgressDispatch = Boolean(
         db
@@ -887,7 +926,7 @@ export function executeAiTool(
           ? '已停用'
           : e.status === '休假'
             ? '休假'
-            : activeProjects.length > 0 || hasInProgressDispatch
+            : allActiveProjects.length > 0 || hasInProgressDispatch
               ? '项目占用中'
               : '待派中';
 
@@ -917,6 +956,7 @@ export function executeAiTool(
           remainingDispatchCapacity: quota.dispatchRemainingCapacity,
         },
         activeProjects,
+        ...(role === 'pm' ? { otherActiveProjectCount } : {}),
         activeOrPendingCoreBorrows: borrows,
       };
     });
@@ -1049,7 +1089,7 @@ export function executeAiTool(
       const overlapWks = getMonthOverlappingWeeks(monthCode).map((w: { weekCode: string }) => w.weekCode);
       const wkCond =
         overlapWks.length > 0
-          ? `(substr(TRIM(t.work_date), 1, 7) = ? OR (t.report_cycle_type = '每周报工' AND t.week_code IN (${overlapWks.map(() => '?').join(',')})))`
+          ? `(substr(TRIM(t.work_date), 1, 7) = ? OR (t.report_cycle_type = '每周报工' AND UPPER(TRIM(t.week_code)) IN (${overlapWks.map(() => '?').join(',')})))`
           : `substr(TRIM(t.work_date), 1, 7) = ?`;
       const blockingPending = db
         .prepare(

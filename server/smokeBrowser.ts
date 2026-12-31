@@ -258,6 +258,28 @@ async function assertNoPageCrash(cdp: SimpleCdpClient, label: string) {
   assert.ok(!text.includes('Something went wrong'), `[${label}] 触发了页面异常兜底`);
 }
 
+async function loginAs(
+  cdp: SimpleCdpClient,
+  username: string,
+  password: string,
+  expectedSidebarText: string
+) {
+  await cdp.waitFor(`Boolean(document.querySelector('#login-username'))`, `登录表单加载 (${username})`);
+  await cdp.setReactInputValue('#login-username', username);
+  await cdp.setReactInputValue('#login-password', password);
+  const clicked = await cdp.eval<boolean>(`(() => {
+    const btn = document.querySelector('.login-holo-submit-btn');
+    if (!btn) return false;
+    btn.click();
+    return true;
+  })()`);
+  assert.ok(clicked, `未能点击登录按钮 (${username})`);
+  await cdp.waitFor(
+    `(document.querySelector('aside')?.innerText || '').includes('工作台总览') && (document.body?.innerText || '').includes(${JSON.stringify(expectedSidebarText)})`,
+    `${username} 登录成功`
+  );
+}
+
 async function main() {
   const distIndex = path.join(REPO_ROOT, 'dist', 'index.html');
   if (!fs.existsSync(distIndex)) {
@@ -517,8 +539,8 @@ async function main() {
       await assertNoPageCrash(cdp, `Admin/${subTab}`);
     }
 
-    // 7. 帮助与手册 + 退出并切换工程师角色验证前端 RBAC 隔离 + 真实 UI 报工提交
-    console.log('7. [Smoke] 验证帮助与手册及工程师角色前端 RBAC 隔离与真实 UI 报工提交...');
+    // 7. 帮助与手册 + 退出并依次验证 PM / Dispatcher / HR / Engineer 全 5 角色前端 RBAC 隔离与核心页面
+    console.log('7. [Smoke] 验证帮助与手册及 PM / Dispatcher / HR / Engineer 全 5 角色前端 RBAC 与页面实机...');
     await cdp.clickButtonByText('帮助与手册');
     await cdp.waitFor(
       `(() => { const t = document.querySelector('main')?.innerText || ''; return t.includes('操作手册') || t.includes('快速开始') || t.includes('下载'); })()`,
@@ -526,22 +548,97 @@ async function main() {
     );
     await assertNoPageCrash(cdp, 'Manuals');
 
+    // 7a. PM 角色（重点回归 H1：打开工时报工与审核零 403/500）
     await cdp.clickButtonByText('退出');
-    await cdp.waitFor(`Boolean(document.querySelector('#login-username'))`, '退出回到登录页');
-
-    await cdp.setReactInputValue('#login-username', 'eng_lin');
-    await cdp.setReactInputValue('#login-password', 'Erp@2026');
-    const clickedEngLogin = await cdp.eval<boolean>(`(() => {
-      const btn = document.querySelector('.login-holo-submit-btn');
-      if (!btn) return false;
-      btn.click();
-      return true;
-    })()`);
-    assert.ok(clickedEngLogin, '未能点击工程师登录按钮');
-    await cdp.waitFor(
-      `(document.querySelector('aside')?.innerText || '').includes('工作台总览') && (document.body?.innerText || '').includes('林致远')`,
-      '工程师登录成功'
+    await loginAs(cdp, 'pm_chen', 'Erp@2026', '项目经理·陈峰');
+    const pmNavLabels = await cdp.eval<string[]>(
+      `Array.from(document.querySelectorAll('aside nav button')).map((b) => (b.innerText || '').trim())`
     );
+    assert.ok(!pmNavLabels.some((t) => t.includes('RBAC 与系统配置')), 'PM 不得看到系统配置菜单');
+    await assertNoPageCrash(cdp, 'PM Dashboard');
+
+    await cdp.clickButtonByText('项目与项目组');
+    await cdp.waitForMainText('项目全生命周期与项目组管理', 'PM 项目页渲染');
+    await assertNoPageCrash(cdp, 'PM Projects');
+
+    await cdp.clickButtonByText('周派工与借用审批');
+    await cdp.waitForMainText('周派工调度、跨项目冲突与借用审批', 'PM 周派工页渲染');
+    await assertNoPageCrash(cdp, 'PM Dispatch');
+
+    await cdp.clickButtonByText('工时报工与审核');
+    await cdp.waitForMainText('可报工时视图', 'PM 工时报工与审核页渲染（零 403）');
+    await cdp.waitForMainText('代报：', 'PM 可报工时异步加载完成且零 403');
+    await assertNoPageCrash(cdp, 'PM Timesheets');
+
+    await cdp.clickButtonByText('考勤与月度结算');
+    await cdp.waitForMainText('月度考勤快照与个人盈亏绩效结算', 'PM 考勤与月结页渲染');
+    await assertNoPageCrash(cdp, 'PM Settlement');
+
+    // 7b. Dispatcher 角色
+    await cdp.clickButtonByText('退出');
+    await loginAs(cdp, 'dispatcher', 'Erp@2026', '资源调度·王敏');
+    const dispNavLabels = await cdp.eval<string[]>(
+      `Array.from(document.querySelectorAll('aside nav button')).map((b) => (b.innerText || '').trim())`
+    );
+    assert.ok(!dispNavLabels.some((t) => t.includes('RBAC 与系统配置')), '调度岗不得看到系统配置菜单');
+    assert.ok(!dispNavLabels.some((t) => t.includes('考勤与月度结算')), '调度岗不得看到考勤与月结菜单');
+    await assertNoPageCrash(cdp, 'Dispatcher Dashboard');
+
+    await cdp.clickButtonByText('人力资源主计划');
+    await cdp.waitFor(
+      `(() => { const t = document.querySelector('main')?.innerText || ''; return t.includes('需求') && (t.includes('供给') || t.includes('缺口') || t.includes('甘特')); })()`,
+      '调度岗主计划页渲染'
+    );
+    await assertNoPageCrash(cdp, 'Dispatcher MasterPlan');
+
+    await cdp.clickButtonByText('周派工与借用审批');
+    await cdp.waitForMainText('周派工调度、跨项目冲突与借用审批', '调度岗周派工页渲染');
+    await assertNoPageCrash(cdp, 'Dispatcher Dispatch');
+
+    await cdp.clickButtonByText('工时报工与审核');
+    await cdp.waitForMainText('可报工时视图', '调度岗工时页渲染');
+    await cdp.waitForMainText('代报：', '调度岗可报工时异步加载完成');
+    await assertNoPageCrash(cdp, 'Dispatcher Timesheets');
+
+    await cdp.clickButtonByText('资源档案与画像');
+    await cdp.waitForMainText('林致远', '调度岗资源档案页渲染');
+    await assertNoPageCrash(cdp, 'Dispatcher Engineers');
+
+    // 7c. HR 角色
+    await cdp.clickButtonByText('退出');
+    await loginAs(cdp, 'hr', 'Erp@2026', 'HR·人事绩效');
+    const hrNavLabels = await cdp.eval<string[]>(
+      `Array.from(document.querySelectorAll('aside nav button')).map((b) => (b.innerText || '').trim())`
+    );
+    assert.ok(!hrNavLabels.some((t) => t.includes('RBAC 与系统配置')), 'HR 不得看到系统配置菜单');
+    assert.ok(!hrNavLabels.some((t) => t.includes('周派工与借用审批')), 'HR 不得看到周派工菜单');
+    await assertNoPageCrash(cdp, 'HR Dashboard');
+
+    await cdp.clickButtonByText('资源档案与画像');
+    await cdp.waitForMainText('林致远', 'HR 资源档案页渲染');
+    await assertNoPageCrash(cdp, 'HR Engineers');
+
+    await cdp.clickButtonByText('考勤与月度结算');
+    await cdp.waitForMainText('月度考勤快照与个人盈亏绩效结算', 'HR 结算页渲染');
+    await assertNoPageCrash(cdp, 'HR Settlement');
+
+    await cdp.clickButtonByText('四段差异与异常');
+    await cdp.waitFor(
+      `(() => { const t = document.querySelector('main')?.innerText || ''; return t.includes('四段') || t.includes('异常预警'); })()`,
+      'HR 四段差异页渲染'
+    );
+    await assertNoPageCrash(cdp, 'HR Reports');
+
+    await cdp.clickButtonByText('人力资源主计划');
+    await cdp.waitFor(
+      `(() => { const t = document.querySelector('main')?.innerText || ''; return t.includes('需求') && (t.includes('供给') || t.includes('缺口') || t.includes('甘特')); })()`,
+      'HR 主计划页渲染'
+    );
+    await assertNoPageCrash(cdp, 'HR MasterPlan');
+
+    // 7d. Engineer 角色（含真实 UI 提交工时）
+    await cdp.clickButtonByText('退出');
+    await loginAs(cdp, 'eng_lin', 'Erp@2026', '林致远');
     const engNavLabels = await cdp.eval<string[]>(
       `Array.from(document.querySelectorAll('aside nav button')).map((b) => (b.innerText || '').trim())`
     );

@@ -495,7 +495,18 @@ export const EngineerDeptTreeSidebar: React.FC<EngineerDeptTreeSidebarProps> = (
 
       {(orgSource || orgUpdatedAt) && (
         <div className="pt-2 border-t border-slate-100 text-[10px] text-slate-400 flex items-center justify-between gap-1">
-          <span>来源：{orgSource === 'live' ? '企微实时' : orgSource === 'cache' ? '企微缓存' : orgSource || '-'}</span>
+          <span>
+            来源：
+            {orgSource === 'wecom' || orgSource === 'live'
+              ? '企微实时'
+              : orgSource === 'cache'
+              ? '企微缓存'
+              : orgSource === 'demo'
+              ? '演示组织'
+              : orgSource === 'empty'
+              ? '未同步'
+              : orgSource || '-'}
+          </span>
           {orgUpdatedAt && <span className="truncate">{String(orgUpdatedAt).slice(0, 16)}</span>}
         </div>
       )}

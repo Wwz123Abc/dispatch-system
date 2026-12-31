@@ -1,6 +1,6 @@
 {
   "version": "v2.6.3",
-  "generatedAt": "2026-12-30 08:21:13",
+  "generatedAt": "2026-12-31 05:59:21",
   "menus": [
     {
       "key": "dashboard",
@@ -2935,7 +2935,7 @@
     {
       "module": "authAndMaster",
       "status": 400,
-      "message": "业务线「<...>」已被 <...> 个项目 / <...> 名工程师引用，禁止删除，请改用「停用」"
+      "message": "业务线「<...>」已被 <...> 个项目 / <...> 名工程师 / <...> 条借用单引用，禁止删除，请改用「停用」"
     },
     {
       "module": "authAndMaster",
@@ -3585,6 +3585,11 @@
     {
       "module": "projectsAndDispatch",
       "status": 400,
+      "message": "比例分配须提交项目全部 <...> 个阶段（缺少：<...>），不可遗漏"
+    },
+    {
+      "module": "projectsAndDispatch",
+      "status": 400,
       "message": "<...>项目不可修改阶段排期"
     },
     {
@@ -4204,6 +4209,11 @@
     },
     {
       "module": "projectsAndDispatch",
+      "status": 403,
+      "message": "权限不足：资源调度岗不可自行修改本人的在岗日期、基准工时、请假或非项目预留额度，请由管理员或其他调度岗维护"
+    },
+    {
+      "module": "projectsAndDispatch",
       "status": 400,
       "message": "每周非项目预留免审额度必须在 0 ~ 40h 之间"
     },
@@ -4615,7 +4625,7 @@
     {
       "module": "projectsAndDispatch",
       "status": 400,
-      "message": "<...>人数必须至少为 1"
+      "message": "<...>人数必须大于 0"
     },
     {
       "module": "projectsAndDispatch",

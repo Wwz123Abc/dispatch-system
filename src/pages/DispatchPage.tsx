@@ -341,7 +341,7 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
         ? '已顺延'
         : '已减派'
     );
-    setCoordHours(d.dispatch_hours);
+    setCoordHours(Math.max(1, Number(d.dispatch_hours || 1) - 1));
     setCoordNote('');
     setCoordNewEngId('');
     setCoordMembers([]);
@@ -433,7 +433,14 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
     if (!quotaTarget || submitting) return;
     setSubmitting(true);
     try {
-      const canEditBaseQuota = user.role === 'admin' || user.role === 'dispatcher';
+      const isSelfDispatcherQuota =
+        user.role === 'dispatcher' &&
+        Boolean(user.engineerId) &&
+        Number(quotaTarget.engineerId) === Number(user.engineerId);
+      const canEditBaseQuota =
+        user.role === 'admin' || (user.role === 'dispatcher' && !isSelfDispatcherQuota);
+      const isSatForeignLocked = user.role === 'pm' && Boolean(quotaTarget.satForeignLocked);
+      const isSunForeignLocked = user.role === 'pm' && Boolean(quotaTarget.sunForeignLocked);
       const payload: Record<string, any> = {
         engineerId: quotaTarget.engineerId,
         weekCode,
@@ -449,6 +456,18 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
         delete payload.dutyStartDate;
         delete payload.dutyEndDate;
         delete payload.leaveHours;
+      }
+      if (isSatForeignLocked) {
+        delete payload.satOvertimeHours;
+        delete payload.satProjectId;
+        delete payload.satOvertimeReason;
+        delete payload.satOvertimeApprover;
+      }
+      if (isSunForeignLocked) {
+        delete payload.sunOvertimeHours;
+        delete payload.sunProjectId;
+        delete payload.sunOvertimeReason;
+        delete payload.sunOvertimeApprover;
       }
       await apiFetch('/api/weekly-quotas', {
         method: 'PUT',
@@ -1069,6 +1088,8 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                                 )
                               : q.activeProjects || [];
                           const defProj = selectableProjs[0];
+                          const isSatLockedForPm = user.role === 'pm' && Boolean(q.satForeignLocked);
+                          const isSunLockedForPm = user.role === 'pm' && Boolean(q.sunForeignLocked);
                           setQuotaForm({
                             dutyStartDate: q.dutyStartDate,
                             dutyEndDate: q.dutyEndDate,
@@ -1077,17 +1098,25 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                               ? q.nonProjectReservedHours
                               : '',
                             satOvertimeHours: q.satOvertimeHours,
-                            satOvertimeReason: q.satOvertimeReason || '',
-                            satOvertimeApprover: q.satOvertimeApprover || defProj?.pm_name || user.displayName,
-                            satProjectId: q.satProjectId
+                            satOvertimeReason: isSatLockedForPm ? '' : q.satOvertimeReason || '',
+                            satOvertimeApprover: isSatLockedForPm
+                              ? ''
+                              : q.satOvertimeApprover || defProj?.pm_name || user.displayName,
+                            satProjectId: isSatLockedForPm
+                              ? ''
+                              : q.satProjectId
                               ? String(q.satProjectId)
                               : defProj?.id
                               ? String(defProj.id)
                               : '',
                             sunOvertimeHours: q.sunOvertimeHours,
-                            sunOvertimeReason: q.sunOvertimeReason || '',
-                            sunOvertimeApprover: q.sunOvertimeApprover || defProj?.pm_name || user.displayName,
-                            sunProjectId: q.sunProjectId
+                            sunOvertimeReason: isSunLockedForPm ? '' : q.sunOvertimeReason || '',
+                            sunOvertimeApprover: isSunLockedForPm
+                              ? ''
+                              : q.sunOvertimeApprover || defProj?.pm_name || user.displayName,
+                            sunProjectId: isSunLockedForPm
+                              ? ''
+                              : q.sunProjectId
                               ? String(q.sunProjectId)
                               : defProj?.id
                               ? String(defProj.id)
@@ -2078,7 +2107,16 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
               维护周在岗请假与加班申请 · {quotaTarget.engineerName} ({weekCode})
             </h3>
             <form onSubmit={handleSaveQuota} className="space-y-3 text-xs">
-              {(user.role === 'admin' || user.role === 'dispatcher') && (
+              {user.role === 'dispatcher' &&
+                Boolean(user.engineerId) &&
+                Number(quotaTarget.engineerId) === Number(user.engineerId) && (
+                  <div className="p-2.5 bg-amber-50 text-amber-800 border border-amber-200 rounded-lg">
+                    本人基础周额度（在岗日/请假/非项目预留）不可自改，如需调整请联系系统管理员；下方可正常维护周末加班申请。
+                  </div>
+                )}
+              {(user.role === 'admin' ||
+                (user.role === 'dispatcher' &&
+                  Number(quotaTarget.engineerId) !== Number(user.engineerId || -1))) && (
                 <>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div>
@@ -2142,6 +2180,11 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                 </>
               )}
               <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {user.role === 'pm' && Boolean(quotaTarget.satForeignLocked) && (
+                  <div className="sm:col-span-2 p-2 bg-amber-50 text-amber-800 border border-amber-200 rounded text-[11px]">
+                    周六加班已由其他项目经理申请/批准，不可查看详情或覆盖修改；您可正常维护下方周日加班。
+                  </div>
+                )}
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">周六加班工时 (h)</label>
                   <input
@@ -2149,23 +2192,27 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                     min="0"
                     max="16"
                     step="0.5"
+                    disabled={user.role === 'pm' && Boolean(quotaTarget.satForeignLocked)}
                     value={quotaForm.satOvertimeHours}
                     onChange={(e) =>
                       setQuotaForm({ ...quotaForm, satOvertimeHours: Number(e.target.value) })
                     }
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-400"
                   />
                 </div>
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">周六加班所属项目（路由 PM 审批）</label>
                   <select
+                    disabled={user.role === 'pm' && Boolean(quotaTarget.satForeignLocked)}
                     value={quotaForm.satProjectId}
                     onChange={(e) =>
                       setQuotaForm({ ...quotaForm, satProjectId: e.target.value })
                     }
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-400"
                   >
-                    <option value="">请选择在组项目...</option>
+                    <option value="">
+                      {user.role === 'pm' && Boolean(quotaTarget.satForeignLocked) ? '已由其他项目申请' : '请选择在组项目...'}
+                    </option>
                     {(quotaTarget.activeProjects || [])
                       .filter(
                         (p: any) =>
@@ -2184,13 +2231,20 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                 <div className="sm:col-span-2">
                   <label className="block font-medium text-slate-700 mb-1">周六加班事由</label>
                   <input
+                    disabled={user.role === 'pm' && Boolean(quotaTarget.satForeignLocked)}
+                    placeholder={user.role === 'pm' && Boolean(quotaTarget.satForeignLocked) ? '已由其他项目申请' : ''}
                     value={quotaForm.satOvertimeReason}
                     onChange={(e) =>
                       setQuotaForm({ ...quotaForm, satOvertimeReason: e.target.value })
                     }
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-400"
                   />
                 </div>
+                {user.role === 'pm' && Boolean(quotaTarget.sunForeignLocked) && (
+                  <div className="sm:col-span-2 p-2 bg-amber-50 text-amber-800 border border-amber-200 rounded text-[11px]">
+                    周日加班已由其他项目经理申请/批准，不可查看详情或覆盖修改；您可正常维护上方周六加班。
+                  </div>
+                )}
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">周日例外加班工时 (h)</label>
                   <input
@@ -2198,23 +2252,27 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                     min="0"
                     max="16"
                     step="0.5"
+                    disabled={user.role === 'pm' && Boolean(quotaTarget.sunForeignLocked)}
                     value={quotaForm.sunOvertimeHours}
                     onChange={(e) =>
                       setQuotaForm({ ...quotaForm, sunOvertimeHours: Number(e.target.value) })
                     }
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-400"
                   />
                 </div>
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">周日加班所属项目（路由 PM 审批）</label>
                   <select
+                    disabled={user.role === 'pm' && Boolean(quotaTarget.sunForeignLocked)}
                     value={quotaForm.sunProjectId}
                     onChange={(e) =>
                       setQuotaForm({ ...quotaForm, sunProjectId: e.target.value })
                     }
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-400"
                   >
-                    <option value="">请选择在组项目...</option>
+                    <option value="">
+                      {user.role === 'pm' && Boolean(quotaTarget.sunForeignLocked) ? '已由其他项目申请' : '请选择在组项目...'}
+                    </option>
                     {(quotaTarget.activeProjects || [])
                       .filter(
                         (p: any) =>
@@ -2233,11 +2291,13 @@ export const DispatchPage: React.FC<DispatchPageProps> = ({ user }) => {
                 <div className="sm:col-span-2">
                   <label className="block font-medium text-slate-700 mb-1">周日加班事由</label>
                   <input
+                    disabled={user.role === 'pm' && Boolean(quotaTarget.sunForeignLocked)}
+                    placeholder={user.role === 'pm' && Boolean(quotaTarget.sunForeignLocked) ? '已由其他项目申请' : ''}
                     value={quotaForm.sunOvertimeReason}
                     onChange={(e) =>
                       setQuotaForm({ ...quotaForm, sunOvertimeReason: e.target.value })
                     }
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-400"
                   />
                 </div>
               </div>

@@ -1,6 +1,6 @@
 {
   "version": "v2.6.3",
-  "syncedAt": "2026-12-30 16:21:17",
+  "syncedAt": "2026-12-31 13:59:26",
   "count": 14,
   "items": [
     {
@@ -106,28 +106,28 @@
       "id": "tech",
       "mdFile": "11-项目技术说明手册.md",
       "docxFile": "11-项目技术说明手册.docx",
-      "mdSha256": "34ce75cf49e9a5125b75a9013dd70b49c215fb3d95a7255fb3de0a03c6c3bbb9",
-      "mdBytes": 33771,
-      "docxBytes": 60949,
-      "updatedAt": "2026-12-30 15:22"
+      "mdSha256": "16f06be268ce51933b17e6451069e363fb95cfa3410ecc676b6d8ab8c38a4939",
+      "mdBytes": 33801,
+      "docxBytes": 60965,
+      "updatedAt": "2026-12-31 13:10"
     },
     {
       "id": "changelog",
       "mdFile": "CHANGELOG.md",
       "docxFile": "CHANGELOG.docx",
-      "mdSha256": "6c0644b51342bca4a785baa5d0f488345ad6ab155435b4554f5bfc1a27d59d06",
-      "mdBytes": 43774,
-      "docxBytes": 63813,
-      "updatedAt": "2026-12-30 16:04"
+      "mdSha256": "c3e69895b6927fa4a80ee0e0a2b07f06be71dee245735b4ca0de60bad54bfdbd",
+      "mdBytes": 47141,
+      "docxBytes": 65711,
+      "updatedAt": "2026-12-31 13:22"
     },
     {
       "id": "changelog-report",
-      "mdFile": "更新日志-2026-12-30.md",
-      "docxFile": "更新日志-2026-12-30.docx",
-      "mdSha256": "c2b1e95711ae772aa28cf607ee914a5f9b9f8b97f7e8b1265fd25f8b0119bad7",
-      "mdBytes": 18338,
-      "docxBytes": 46950,
-      "updatedAt": "2026-12-30 16:04"
+      "mdFile": "更新日志-2026-12-31.md",
+      "docxFile": "更新日志-2026-12-31.docx",
+      "mdSha256": "e7e0382fc66abc79b258b155a2c15620512f48dbfcdadabcdccc304639a426be",
+      "mdBytes": 19924,
+      "docxBytes": 47836,
+      "updatedAt": "2026-12-31 13:10"
     }
   ]
 }

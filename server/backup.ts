@@ -34,7 +34,7 @@ const BACKUP_APP_RE =
 const BACKUP_CRON_RE = /^ers_backup_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})\.sqlite$/;
 const BACKUP_PRE_DEPLOY_RE = /^pre_deploy_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})\.sqlite$/;
 const BACKUP_PRE_OP_ISO_RE =
-  /^ers_(pre_restore|pre_initprod)_(\d{4}-\d{2}-\d{2})[_T](\d{2}-\d{2}-\d{2})\.sqlite$/;
+  /^ers_(pre_restore|pre_initprod)_(\d{4}-\d{2}-\d{2})[_T](\d{2}-\d{2}-\d{2})(?:_\d{1,3})?\.sqlite$/;
 const BACKUP_PRE_RESTORE_COMPACT_RE =
   /^ers_pre_restore_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})\.sqlite$/;
 

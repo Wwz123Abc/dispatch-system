@@ -151,7 +151,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
         setOrgDepts(orgRes.departments || []);
         setOrgEngineerDeptMap(orgRes.engineerDeptMap || {});
         setOrgSource(orgRes.source || '');
-        setOrgUpdatedAt(orgRes.updatedAt || '');
+        setOrgUpdatedAt(orgRes.syncedAt || orgRes.updatedAt || '');
       }
       const bms = bmRes.benchmarks || [];
       if (bms.length > 0) {
@@ -541,7 +541,7 @@ export const EngineersPage: React.FC<EngineersPageProps> = ({ user }) => {
       setOrgDepts(orgRes.departments || []);
       setOrgEngineerDeptMap(orgRes.engineerDeptMap || {});
       setOrgSource(orgRes.source || '');
-      setOrgUpdatedAt(orgRes.updatedAt || '');
+      setOrgUpdatedAt(orgRes.syncedAt || orgRes.updatedAt || '');
       setEngineers(engRes.engineers || []);
     } catch (err: any) {
       setPageErr(err?.message || '同步企微组织架构失败');

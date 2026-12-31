@@ -477,7 +477,7 @@ function parseStrictNonNegNumber(val: unknown): number | null {
 
 function syncStagePlannedCostsFromHours(
   projectId: number,
-  opts?: { preserveLocked?: boolean }
+  opts?: { preserveLocked?: boolean; excludeStageIds?: number[] }
 ): void {
   const stages = db
     .prepare(
@@ -512,11 +512,13 @@ function syncStagePlannedCostsFromHours(
   }
   const avgRate = totalDemH > 0 ? totalDemC / totalDemH : getDefaultStandardRate('工程师');
 
+  const excluded = new Set((opts?.excludeStageIds || []).map((id) => Number(id)));
   const stageCostMap = new Map<number, number>();
   let totalCost = 0;
   for (const st of stages) {
     const isLockedStage =
       Boolean(opts?.preserveLocked) &&
+      !excluded.has(Number(st.id)) &&
       (st.stage_status === '已完成' || Number(st.manual_hours_locked || 0) === 1);
     const cost = isLockedStage
       ? Math.round(Math.max(0, Number(st.planned_cost || 0)))
@@ -732,7 +734,7 @@ function resolveProjectViewerAccess(
 } {
   if (user.role === 'engineer') {
     const inTeam = isActiveProjectMember(Number(proj.id), user.engineerId);
-    const allowed = inTeam || Number(proj.is_open_pool || 0) === 1;
+    const allowed = inTeam || (Number(proj.is_open_pool || 0) === 1 && proj.status === '进行中');
     return {
       allowed,
       isOwner: false,
@@ -843,7 +845,7 @@ projectsAndDispatchRouter.get('/projects', requireAuth, (req, res) => {
                  ORDER BY pc.id DESC LIMIT 1) AS my_claim_status
          FROM projects p
          LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.engineer_id = ? AND pm.member_status = '在组'
-         WHERE pm.id IS NOT NULL OR p.is_open_pool = 1
+         WHERE pm.id IS NOT NULL OR (p.is_open_pool = 1 AND p.status = '进行中')
          ORDER BY p.id DESC`
       )
       .all(user.engineerId, user.engineerId) as Record<string, any>[];
@@ -2870,7 +2872,7 @@ projectsAndDispatchRouter.post(
             const ratio = def ? def.hoursRatio : idx === 0 ? 100 : 0;
             updSt.run(Math.round((finalBudgetHours * ratio / 100) * 10) / 10, st.id);
           });
-          syncStagePlannedCostsFromHours(id);
+          syncStagePlannedCostsFromHours(id, { preserveLocked: true });
           syncProjectTotalBudgetFromStages(id);
         }
       }
@@ -3082,7 +3084,7 @@ projectsAndDispatchRouter.post(
         .run(projectId, maxOrd + 1, stageName, plannedHours, plannedHours > 0 ? 1 : 0, req.user!.displayName);
       insertedStageId = Number(r.lastInsertRowid);
       if (plannedHours > 0) {
-        syncStagePlannedCostsFromHours(projectId);
+        syncStagePlannedCostsFromHours(projectId, { preserveLocked: true, excludeStageIds: [insertedStageId] });
       }
       syncProjectTotalBudgetFromStages(projectId);
       db.exec('COMMIT');
@@ -3380,6 +3382,15 @@ projectsAndDispatchRouter.patch(
     if (Math.abs(sumH - 100) > 0.5 || Math.abs(sumC - 100) > 0.5) {
       res.status(400).json({
         error: `工时占比合计（${sumH.toFixed(1)}%）与成本占比合计（${sumC.toFixed(1)}%）均须等于 100%`,
+      });
+      return;
+    }
+    if (seenAllocStageIds.size < projStagesList.length) {
+      const missingNames = projStagesList
+        .filter((s) => !seenAllocStageIds.has(Number(s.id)))
+        .map((s) => s.stage_name);
+      res.status(400).json({
+        error: `比例分配须提交项目全部 ${projStagesList.length} 个阶段（缺少：${missingNames.join('、')}），不可遗漏`,
       });
       return;
     }
@@ -3849,7 +3860,7 @@ projectsAndDispatchRouter.patch(
           const hr = totalH > 0 ? Math.round((Math.max(0, Number(sr.planned_hours || 0)) / totalH) * 1000) / 10 : 0;
           updRatio.run(hr, sr.id);
         }
-        syncStagePlannedCostsFromHours(projectId);
+        syncStagePlannedCostsFromHours(projectId, { preserveLocked: true, excludeStageIds: [stageId] });
         syncProjectTotalBudgetFromStages(projectId);
       }
       if (nextName !== st.stage_name) {
@@ -6091,17 +6102,77 @@ projectsAndDispatchRouter.get('/weekly-quotas', requireAuth, (req, res) => {
   ) as { id: number }[];
 
   const memberProjectsStmt = db.prepare(
-    `SELECT p.id, p.name, p.project_code, p.pm_name, p.pm_user_id, p.is_presales
+    `SELECT p.id, p.name, p.project_code, p.pm_name, p.pm_user_id, p.is_presales, p.is_open_pool, p.status
      FROM project_members pm
      JOIN projects p ON p.id = pm.project_id
      WHERE pm.engineer_id = ? AND pm.member_status = '在组' AND p.status NOT IN ('暂停', '已终止', '归档')
      ORDER BY p.id ASC`
   );
 
-  const quotas = engList.map((e) => ({
-    ...getEngineerWeeklyQuotaSummary(e.id, weekCode),
-    activeProjects: memberProjectsStmt.all(e.id),
-  }));
+  const pmMemberProjIds =
+    user.role === 'pm' && user.engineerId
+      ? new Set(
+          (
+            db
+              .prepare(`SELECT project_id FROM project_members WHERE engineer_id = ? AND member_status = '在组'`)
+              .all(user.engineerId) as { project_id: number }[]
+          ).map((r) => Number(r.project_id))
+        )
+      : new Set<number>();
+
+  const quotas = engList.map((e) => {
+    const rawQ = getEngineerWeeklyQuotaSummary(e.id, weekCode, { readonly: true });
+    const rawProjects = memberProjectsStmt.all(e.id) as Record<string, any>[];
+    if (user.role !== 'pm') {
+      return {
+        ...rawQ,
+        activeProjects: rawProjects,
+      };
+    }
+    const isSelf = Boolean(user.engineerId && Number(e.id) === Number(user.engineerId));
+    const filteredProjects = rawProjects.filter(
+      (p) =>
+        Number(p.pm_user_id) === Number(user.userId) ||
+        (Number(p.is_open_pool || 0) === 1 && p.status === '进行中') ||
+        pmMemberProjIds.has(Number(p.id))
+    );
+    if (isSelf) {
+      return {
+        ...rawQ,
+        satForeignLocked: false,
+        sunForeignLocked: false,
+        activeProjects: filteredProjects,
+      };
+    }
+    const satOwned = !rawQ.satProjectId || Number(rawQ.satProjectPmUserId) === Number(user.userId);
+    const sunOwned = !rawQ.sunProjectId || Number(rawQ.sunProjectPmUserId) === Number(user.userId);
+    const satForeignLocked =
+      !satOwned &&
+      Number(rawQ.satOvertimeHours || 0) > 0 &&
+      ['待批', '已批准'].includes(String(rawQ.satOvertimeStatus || ''));
+    const sunForeignLocked =
+      !sunOwned &&
+      Number(rawQ.sunOvertimeHours || 0) > 0 &&
+      ['待批', '已批准'].includes(String(rawQ.sunOvertimeStatus || ''));
+    return {
+      ...rawQ,
+      satOvertimeHours: satOwned || satForeignLocked ? rawQ.satOvertimeHours : 0,
+      satProjectId: satOwned ? rawQ.satProjectId : null,
+      satProjectPmUserId: satOwned ? rawQ.satProjectPmUserId : null,
+      satProjectName: satOwned ? rawQ.satProjectName : rawQ.satProjectName ? '其他项目' : '',
+      satOvertimeReason: satOwned ? rawQ.satOvertimeReason : '',
+      satOvertimeApprover: satOwned ? rawQ.satOvertimeApprover : '',
+      sunOvertimeHours: sunOwned || sunForeignLocked ? rawQ.sunOvertimeHours : 0,
+      sunProjectId: sunOwned ? rawQ.sunProjectId : null,
+      sunProjectPmUserId: sunOwned ? rawQ.sunProjectPmUserId : null,
+      sunProjectName: sunOwned ? rawQ.sunProjectName : rawQ.sunProjectName ? '其他项目' : '',
+      sunOvertimeReason: sunOwned ? rawQ.sunOvertimeReason : '',
+      sunOvertimeApprover: sunOwned ? rawQ.sunOvertimeApprover : '',
+      satForeignLocked,
+      sunForeignLocked,
+      activeProjects: filteredProjects,
+    };
+  });
   res.json({ weekCode, quotas });
 });
 
@@ -6175,10 +6246,33 @@ projectsAndDispatchRouter.put(
     }
   }
 
-  const quotaId = ensureWeeklyQuotaRow(targetEngId, cleanWeekCode);
-  const cur = db
-    .prepare(`SELECT * FROM weekly_quotas WHERE id = ?`)
-    .get(quotaId) as Record<string, any>;
+  const existingCur = db
+    .prepare(
+      `SELECT * FROM weekly_quotas WHERE engineer_id = ? AND UPPER(TRIM(week_code)) = ?
+       ORDER BY CASE WHEN week_code = ? THEN 0 ELSE 1 END, id DESC LIMIT 1`
+    )
+    .get(targetEngId, cleanWeekCode, cleanWeekCode) as Record<string, any> | undefined;
+  const defaultRange = weekCodeToDateRange(cleanWeekCode);
+  const cur: Record<string, any> = existingCur || {
+    id: 0,
+    engineer_id: targetEngId,
+    week_code: cleanWeekCode,
+    duty_start_date: defaultRange.start,
+    duty_end_date: defaultRange.end,
+    weekday_hours: 40,
+    leave_hours: 0,
+    non_project_reserved_hours: null,
+    sat_overtime_hours: 0,
+    sat_overtime_reason: '',
+    sat_overtime_approver: '',
+    sat_overtime_status: '未申请',
+    sat_project_id: null,
+    sun_overtime_hours: 0,
+    sun_overtime_reason: '',
+    sun_overtime_approver: '',
+    sun_overtime_status: '未申请',
+    sun_project_id: null,
+  };
 
   const nextSatH =
     satOvertimeHours !== undefined ? Number(satOvertimeHours) : cur.sat_overtime_hours;
@@ -6207,6 +6301,30 @@ projectsAndDispatchRouter.put(
     Number(req.user!.engineerId) === Number(targetEngId);
   const canEditBaseQuota =
     req.user!.role === 'admin' || (req.user!.role === 'dispatcher' && !isSelfBaseQuota);
+  if (req.user!.role === 'dispatcher' && isSelfBaseQuota) {
+    const curReserved =
+      cur.non_project_reserved_hours !== null && cur.non_project_reserved_hours !== undefined
+        ? Number(cur.non_project_reserved_hours)
+        : null;
+    const reqReserved =
+      nonProjectReservedHours === undefined
+        ? curReserved
+        : nonProjectReservedHours === null || String(nonProjectReservedHours).trim() === ''
+        ? null
+        : Number(Number(nonProjectReservedHours).toFixed(2));
+    const touchedSelfBase =
+      (cleanDutyStart !== undefined && cleanDutyStart !== cur.duty_start_date) ||
+      (cleanDutyEnd !== undefined && cleanDutyEnd !== cur.duty_end_date) ||
+      (weekdayHours !== undefined && Number(weekdayHours) !== Number(cur.weekday_hours)) ||
+      (leaveHours !== undefined && Number(leaveHours) !== Number(cur.leave_hours)) ||
+      (nonProjectReservedHours !== undefined && reqReserved !== curReserved);
+    if (touchedSelfBase) {
+      res.status(403).json({
+        error: '权限不足：资源调度岗不可自行修改本人的在岗日期、基准工时、请假或非项目预留额度，请由管理员或其他调度岗维护',
+      });
+      return;
+    }
+  }
   let nextNonProjReserved: number | null =
     cur.non_project_reserved_hours !== null && cur.non_project_reserved_hours !== undefined
       ? Number(cur.non_project_reserved_hours)
@@ -6245,8 +6363,8 @@ projectsAndDispatchRouter.put(
         : null
       : null;
 
-  let resolvedSatApprover = nextSatH > 0 ? (satOvertimeApprover ?? cur.sat_overtime_approver) : '';
-  let resolvedSunApprover = nextSunH > 0 ? (sunOvertimeApprover ?? cur.sun_overtime_approver) : '';
+  let resolvedSatApprover = nextSatH > 0 ? cur.sat_overtime_approver : '';
+  let resolvedSunApprover = nextSunH > 0 ? cur.sun_overtime_approver : '';
 
   if (req.user!.role === 'pm' && Number(targetEngId) !== Number(req.user!.engineerId || -1)) {
     if (
@@ -6476,7 +6594,8 @@ projectsAndDispatchRouter.put(
     nextSunStatus !== cur.sun_overtime_status ||
     Number(nextSatProjectId || 0) !== Number(cur.sat_project_id || 0) ||
     Number(nextSunProjectId || 0) !== Number(cur.sun_project_id || 0);
-  const summary = runInTx(() => {
+  const { summary, quotaId } = runInTx(() => {
+    const qId = ensureWeeklyQuotaRow(targetEngId, cleanWeekCode);
     db.prepare(
       `UPDATE weekly_quotas
        SET week_code = ?, duty_start_date = ?, duty_end_date = ?, weekday_hours = ?, leave_hours = ?,
@@ -6502,13 +6621,16 @@ projectsAndDispatchRouter.put(
       resolvedSunApprover,
       nextSunStatus,
       nextSunProjectId,
-      quotaId
+      qId
     );
 
     if (overtimeChanged) {
       recomputeEngineerWeekDispatchOvertime(targetEngId, cleanWeekCode, req.user!.role);
     }
-    return syncEngineerWeekOverDispatchStatus(targetEngId, cleanWeekCode, req.user!.role);
+    return {
+      quotaId: qId,
+      summary: syncEngineerWeekOverDispatchStatus(targetEngId, cleanWeekCode, req.user!.role),
+    };
   });
   if (nextSatStatus === '待批' && (satChanged || cur.sat_overtime_status !== '待批') && nextSatProjectId) {
     notifyOvertimePendingReview({
@@ -6729,7 +6851,7 @@ projectsAndDispatchRouter.get('/dispatches', requireAuth, (req, res) => {
     const key = `${r.engineer_id}::${normWeek}`;
     let q = quotaCache.get(key);
     if (!q) {
-      q = getEngineerWeeklyQuotaSummary(r.engineer_id, normWeek);
+      q = getEngineerWeeklyQuotaSummary(r.engineer_id, normWeek, { readonly: true });
       quotaCache.set(key, q);
     }
 
@@ -6952,7 +7074,6 @@ function resolveDispatchDatesAndOvertime(
   let otApproved = 0;
   let otMultiplier = 1.0;
   if (hasSat || hasSun) {
-    ensureWeeklyQuotaRow(engineerId, cleanWeek);
     const qRow = db
       .prepare(
         `SELECT sat_overtime_hours, sat_overtime_status, sat_project_id, sun_overtime_hours, sun_overtime_status, sun_project_id
@@ -7808,9 +7929,43 @@ projectsAndDispatchRouter.post(
             coordNote || `承接 ${existing.dispatch_code} 改派`
           );
         } else {
+          let nextOtReason = '';
+          let nextOtApprover = '';
+          if (newResolved.effDateType !== '工作日') {
+            const normWkReassign = normalizeWeekCode(existing.week_code);
+            const targetQuotaReassign = db
+              .prepare(
+                `SELECT sat_project_id, sat_overtime_reason, sat_overtime_approver,
+                        sun_project_id, sun_overtime_reason, sun_overtime_approver
+                 FROM weekly_quotas WHERE engineer_id = ? AND UPPER(TRIM(week_code)) = ?
+                 ORDER BY CASE WHEN week_code = ? THEN 0 ELSE 1 END, id DESC LIMIT 1`
+              )
+              .get(newEng.id, normWkReassign, normWkReassign) as Record<string, any> | undefined;
+            const satMatch = Number(targetQuotaReassign?.sat_project_id || 0) === Number(existing.project_id);
+            const sunMatch = Number(targetQuotaReassign?.sun_project_id || 0) === Number(existing.project_id);
+            if (newResolved.effDateType === '周六加班') {
+              nextOtReason = satMatch ? String(targetQuotaReassign?.sat_overtime_reason || '') : '';
+              nextOtApprover = satMatch ? String(targetQuotaReassign?.sat_overtime_approver || '') : '';
+            } else if (newResolved.effDateType === '周日加班') {
+              nextOtReason = sunMatch ? String(targetQuotaReassign?.sun_overtime_reason || '') : '';
+              nextOtApprover = sunMatch ? String(targetQuotaReassign?.sun_overtime_approver || '') : '';
+            } else {
+              nextOtReason = satMatch
+                ? String(targetQuotaReassign?.sat_overtime_reason || '')
+                : sunMatch
+                ? String(targetQuotaReassign?.sun_overtime_reason || '')
+                : '';
+              nextOtApprover = satMatch
+                ? String(targetQuotaReassign?.sat_overtime_approver || '')
+                : sunMatch
+                ? String(targetQuotaReassign?.sun_overtime_approver || '')
+                : '';
+            }
+          }
           db.prepare(
             `UPDATE dispatches
              SET engineer_id = ?, job_role = ?, exp_level = ?, unit_rate = ?, target_utilization = ?, overtime_approved = ?, overtime_multiplier = ?,
+                 overtime_reason = ?, overtime_approver = ?,
                  coord_status = '已改派', dispatch_status = '已派工', revision_flag = '异常修订', coord_note = ?
              WHERE id = ?`
           ).run(
@@ -7821,6 +7976,8 @@ projectsAndDispatchRouter.post(
             newEngTargetUtil,
             newResolved.otApproved,
             newResolved.otMultiplier,
+            nextOtReason,
+            nextOtApprover,
             coordNote || `改派给 ${newEng.name}`,
             id
           );
@@ -8245,8 +8402,8 @@ projectsAndDispatchRouter.patch(
       res.status(400).json({ error: '人数与工时必须为非负数字' });
       return;
     }
-    if (['新入职', '增员', '减员'].includes(String(existing.change_type)) && nextHc < 1) {
-      res.status(400).json({ error: `${existing.change_type}人数必须至少为 1` });
+    if (['新入职', '增员', '减员'].includes(String(existing.change_type)) && nextHc <= 0) {
+      res.status(400).json({ error: `${existing.change_type}人数必须大于 0` });
       return;
     }
     if (existing.change_type === '新入职' && deltaHeadcount !== undefined && deltaBaseHours === undefined) {

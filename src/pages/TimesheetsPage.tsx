@@ -141,7 +141,10 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
         `/api/timesheets/reportable-dispatches?weekCode=${weekCode}${
           selectedEngId ? `&engineerId=${selectedEngId}` : ''
         }`
-      ),
+      ).catch((err: any) => {
+        setToast({ type: 'err', text: err?.message || '加载可报派工单失败' });
+        return { dispatches: [], activeProjects: [], quota: null };
+      }),
     ]);
     if (seq !== loadSeqRef.current) return;
     const monthList: any[] = tsRes.timesheets || [];
@@ -194,11 +197,19 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
 
   useEffect(() => {
     if (canReview) {
-      apiFetch('/api/engineers?scope=basic')
+      apiFetch(user.role === 'pm' ? '/api/engineers?scope=manageable' : '/api/engineers?scope=basic')
         .then((r) => {
           const list = (r.engineers || []).filter((e: any) => Number(e.is_active ?? 1) !== 0);
           setEngineers(list);
-          if (!selectedEngId && list.length > 0) {
+          if (user.role === 'pm') {
+            const currentValid = selectedEngId && list.some((e: any) => String(e.id) === String(selectedEngId));
+            if (!currentValid) {
+              const ownMatch = user.engineerId
+                ? list.find((e: any) => Number(e.id) === Number(user.engineerId))
+                : undefined;
+              setSelectedEngId(ownMatch ? String(ownMatch.id) : list.length > 0 ? String(list[0].id) : '');
+            }
+          } else if (!selectedEngId && list.length > 0) {
             setSelectedEngId(String(list[0].id));
           }
         })
@@ -409,18 +420,25 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
     if (!targetEngId) return;
     setOtSubmitting(true);
     try {
+      const isSatForeignLocked = user.role === 'pm' && Boolean(quota?.satForeignLocked);
+      const isSunForeignLocked = user.role === 'pm' && Boolean(quota?.sunForeignLocked);
+      const payload: Record<string, any> = {
+        engineerId: targetEngId,
+        weekCode,
+      };
+      if (!isSatForeignLocked) {
+        payload.satOvertimeHours = Number(overtimeForm.satOvertimeHours);
+        payload.satProjectId = overtimeForm.satProjectId ? Number(overtimeForm.satProjectId) : null;
+        payload.satOvertimeReason = overtimeForm.satOvertimeReason;
+      }
+      if (!isSunForeignLocked) {
+        payload.sunOvertimeHours = Number(overtimeForm.sunOvertimeHours);
+        payload.sunProjectId = overtimeForm.sunProjectId ? Number(overtimeForm.sunProjectId) : null;
+        payload.sunOvertimeReason = overtimeForm.sunOvertimeReason;
+      }
       await apiFetch('/api/weekly-quotas', {
         method: 'PUT',
-        body: JSON.stringify({
-          engineerId: targetEngId,
-          weekCode,
-          satOvertimeHours: Number(overtimeForm.satOvertimeHours),
-          satProjectId: overtimeForm.satProjectId ? Number(overtimeForm.satProjectId) : null,
-          satOvertimeReason: overtimeForm.satOvertimeReason,
-          sunOvertimeHours: Number(overtimeForm.sunOvertimeHours),
-          sunProjectId: overtimeForm.sunProjectId ? Number(overtimeForm.sunProjectId) : null,
-          sunOvertimeReason: overtimeForm.sunOvertimeReason,
-        }),
+        body: JSON.stringify(payload),
       });
       setShowOvertimeModal(false);
       await load();
@@ -634,21 +652,27 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                   activeProjects.length > 0))) && (
             <button
               onClick={() => {
+                const isSatLockedForPm = user.role === 'pm' && Boolean(quota?.satForeignLocked);
+                const isSunLockedForPm = user.role === 'pm' && Boolean(quota?.sunForeignLocked);
                 setOvertimeForm({
                   satOvertimeHours: quota?.satOvertimeHours || 0,
-                  satProjectId: quota?.satProjectId
+                  satProjectId: isSatLockedForPm
+                    ? ''
+                    : quota?.satProjectId
                     ? String(quota.satProjectId)
                     : activeProjects[0]?.id
                     ? String(activeProjects[0].id)
                     : '',
-                  satOvertimeReason: quota?.satOvertimeReason || '',
+                  satOvertimeReason: isSatLockedForPm ? '' : quota?.satOvertimeReason || '',
                   sunOvertimeHours: quota?.sunOvertimeHours || 0,
-                  sunProjectId: quota?.sunProjectId
+                  sunProjectId: isSunLockedForPm
+                    ? ''
+                    : quota?.sunProjectId
                     ? String(quota.sunProjectId)
                     : activeProjects[0]?.id
                     ? String(activeProjects[0].id)
                     : '',
-                  sunOvertimeReason: quota?.sunOvertimeReason || '',
+                  sunOvertimeReason: isSunLockedForPm ? '' : quota?.sunOvertimeReason || '',
                 });
                 setShowOvertimeModal(true);
               }}
@@ -1831,6 +1855,11 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
             </div>
             <form onSubmit={handleSubmitOvertime} className="space-y-3 text-xs">
               <div className="p-3 bg-slate-50 rounded-lg border border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {user.role === 'pm' && Boolean(quota?.satForeignLocked) && (
+                  <div className="sm:col-span-2 p-2 bg-amber-50 text-amber-800 border border-amber-200 rounded text-[11px]">
+                    周六加班已由其他项目经理申请/批准，不可查看详情或覆盖修改；您可正常维护下方周日加班。
+                  </div>
+                )}
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">周六加班工时 (h)</label>
                   <input
@@ -1838,23 +1867,27 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                     min="0"
                     max="16"
                     step="0.5"
+                    disabled={user.role === 'pm' && Boolean(quota?.satForeignLocked)}
                     value={overtimeForm.satOvertimeHours}
                     onChange={(e) =>
                       setOvertimeForm({ ...overtimeForm, satOvertimeHours: Number(e.target.value) })
                     }
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-400"
                   />
                 </div>
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">所属项目（路由 PM）</label>
                   <select
+                    disabled={user.role === 'pm' && Boolean(quota?.satForeignLocked)}
                     value={overtimeForm.satProjectId}
                     onChange={(e) =>
                       setOvertimeForm({ ...overtimeForm, satProjectId: e.target.value })
                     }
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-400"
                   >
-                    <option value="">请选择在组项目...</option>
+                    <option value="">
+                      {user.role === 'pm' && Boolean(quota?.satForeignLocked) ? '已由其他项目申请' : '请选择在组项目...'}
+                    </option>
                     {activeProjects.map((p) => (
                       <option key={p.id} value={p.id}>
                         {Number(p.is_presales || 0) === 1 ? '[售前] ' : ''}
@@ -1866,14 +1899,20 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                 <div className="sm:col-span-2">
                   <label className="block font-medium text-slate-700 mb-1">周六加班事由</label>
                   <input
+                    disabled={user.role === 'pm' && Boolean(quota?.satForeignLocked)}
                     value={overtimeForm.satOvertimeReason}
                     onChange={(e) =>
                       setOvertimeForm({ ...overtimeForm, satOvertimeReason: e.target.value })
                     }
-                    placeholder="填写加班任务说明"
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                    placeholder={user.role === 'pm' && Boolean(quota?.satForeignLocked) ? '已由其他项目申请' : '填写加班任务说明'}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-400"
                   />
                 </div>
+                {user.role === 'pm' && Boolean(quota?.sunForeignLocked) && (
+                  <div className="sm:col-span-2 p-2 bg-amber-50 text-amber-800 border border-amber-200 rounded text-[11px]">
+                    周日加班已由其他项目经理申请/批准，不可查看详情或覆盖修改；您可正常维护上方周六加班。
+                  </div>
+                )}
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">周日例外加班工时 (h)</label>
                   <input
@@ -1881,23 +1920,27 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                     min="0"
                     max="16"
                     step="0.5"
+                    disabled={user.role === 'pm' && Boolean(quota?.sunForeignLocked)}
                     value={overtimeForm.sunOvertimeHours}
                     onChange={(e) =>
                       setOvertimeForm({ ...overtimeForm, sunOvertimeHours: Number(e.target.value) })
                     }
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-400"
                   />
                 </div>
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">所属项目（路由 PM）</label>
                   <select
+                    disabled={user.role === 'pm' && Boolean(quota?.sunForeignLocked)}
                     value={overtimeForm.sunProjectId}
                     onChange={(e) =>
                       setOvertimeForm({ ...overtimeForm, sunProjectId: e.target.value })
                     }
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-400"
                   >
-                    <option value="">请选择在组项目...</option>
+                    <option value="">
+                      {user.role === 'pm' && Boolean(quota?.sunForeignLocked) ? '已由其他项目申请' : '请选择在组项目...'}
+                    </option>
                     {activeProjects.map((p) => (
                       <option key={p.id} value={p.id}>
                         {Number(p.is_presales || 0) === 1 ? '[售前] ' : ''}
@@ -1909,12 +1952,13 @@ export const TimesheetsPage: React.FC<TimesheetsPageProps> = ({ user }) => {
                 <div className="sm:col-span-2">
                   <label className="block font-medium text-slate-700 mb-1">周日加班事由</label>
                   <input
+                    disabled={user.role === 'pm' && Boolean(quota?.sunForeignLocked)}
                     value={overtimeForm.sunOvertimeReason}
                     onChange={(e) =>
                       setOvertimeForm({ ...overtimeForm, sunOvertimeReason: e.target.value })
                     }
-                    placeholder="填写例外加班任务说明"
-                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white"
+                    placeholder={user.role === 'pm' && Boolean(quota?.sunForeignLocked) ? '已由其他项目申请' : '填写例外加班任务说明'}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-400"
                   />
                 </div>
               </div>

@@ -150,21 +150,35 @@ timesheetsAndSettlementRouter.get('/timesheets/reportable-dispatches', requireAu
     }
   }
   const rawQuota = getEngineerWeeklyQuotaSummary(targetEngId, weekCode, { readonly: true });
-  const satOwned = Boolean(rawQuota.satProjectId && Number(rawQuota.satProjectPmUserId) === user.userId);
-  const sunOwned = Boolean(rawQuota.sunProjectId && Number(rawQuota.sunProjectPmUserId) === user.userId);
+  const satOwned = !rawQuota.satProjectId || Number(rawQuota.satProjectPmUserId) === user.userId;
+  const sunOwned = !rawQuota.sunProjectId || Number(rawQuota.sunProjectPmUserId) === user.userId;
+  const satForeignLocked =
+    pmOnly &&
+    !satOwned &&
+    Number(rawQuota.satOvertimeHours || 0) > 0 &&
+    ['待批', '已批准'].includes(String(rawQuota.satOvertimeStatus || ''));
+  const sunForeignLocked =
+    pmOnly &&
+    !sunOwned &&
+    Number(rawQuota.sunOvertimeHours || 0) > 0 &&
+    ['待批', '已批准'].includes(String(rawQuota.sunOvertimeStatus || ''));
   const quota = pmOnly
     ? {
         ...rawQuota,
+        satOvertimeHours: satOwned || satForeignLocked ? rawQuota.satOvertimeHours : 0,
         satProjectId: satOwned ? rawQuota.satProjectId : null,
         satProjectPmUserId: satOwned ? rawQuota.satProjectPmUserId : null,
         satProjectName: satOwned ? rawQuota.satProjectName : rawQuota.satProjectName ? '其他项目' : '',
         satOvertimeReason: satOwned ? rawQuota.satOvertimeReason : '',
         satOvertimeApprover: satOwned ? rawQuota.satOvertimeApprover : '',
+        sunOvertimeHours: sunOwned || sunForeignLocked ? rawQuota.sunOvertimeHours : 0,
         sunProjectId: sunOwned ? rawQuota.sunProjectId : null,
         sunProjectPmUserId: sunOwned ? rawQuota.sunProjectPmUserId : null,
         sunProjectName: sunOwned ? rawQuota.sunProjectName : rawQuota.sunProjectName ? '其他项目' : '',
         sunOvertimeReason: sunOwned ? rawQuota.sunOvertimeReason : '',
         sunOvertimeApprover: sunOwned ? rawQuota.sunOvertimeApprover : '',
+        satForeignLocked,
+        sunForeignLocked,
       }
     : rawQuota;
   const activeProjects = (
@@ -341,7 +355,7 @@ timesheetsAndSettlementRouter.get('/timesheets', requireAuth, (req, res) => {
     const key = `${r.engineer_id}::${normWeek}`;
     let q = nonProjQuotaCache.get(key);
     if (!q) {
-      q = getEngineerWeeklyQuotaSummary(Number(r.engineer_id), normWeek);
+      q = getEngineerWeeklyQuotaSummary(Number(r.engineer_id), normWeek, { readonly: true });
       nonProjQuotaCache.set(key, q);
     }
     return {
@@ -602,7 +616,7 @@ function validateAndInsertTimesheet(params: {
     }
 
     // 周推荐报工额度检测：超出不再硬拦截，改为转 PM 待审
-    const quota = getEngineerWeeklyQuotaSummary(params.engineerId, effectiveWeekCode);
+    const quota = getEngineerWeeklyQuotaSummary(params.engineerId, effectiveWeekCode, { readonly: true });
     if (quota.reportedHours + hours > quota.recommendedQuota + 1e-6) {
       const overQuota = Number(
         (quota.reportedHours + hours - quota.recommendedQuota).toFixed(2)
@@ -611,7 +625,7 @@ function validateAndInsertTimesheet(params: {
     }
   } else {
     // 非项目工时（培训 / 内部支持 / 待派闲置）共用每周预留免审额度：刚好用完仍可免审，超过整笔送审调度/管理员
-    const quota = getEngineerWeeklyQuotaSummary(params.engineerId, effectiveWeekCode);
+    const quota = getEngineerWeeklyQuotaSummary(params.engineerId, effectiveWeekCode, { readonly: true });
     const afterNonProj = Number((quota.nonProjectReportedHours + hours).toFixed(2));
     if (afterNonProj > quota.nonProjectReservedHours + 1e-6) {
       const exceed = Number((afterNonProj - quota.nonProjectReservedHours).toFixed(2));
@@ -756,21 +770,23 @@ timesheetsAndSettlementRouter.post(
     }
 
     try {
-      const created = validateAndInsertTimesheet({
-        engineerId: targetEngId,
-        reportCycleType: reportCycleType || '每日报工',
-        workDate: effectiveWorkDate,
-        weekCode,
-        dispatchId: effectiveDispatchId,
-        workCategory: effectiveCategory,
-        hours: Number(hours),
-        workContent,
-        isOvertime: Boolean(isOvertime),
-        maintenanceOrderId: maintenanceOrderId ? Number(maintenanceOrderId) : null,
-        notes: notes || '',
-        submittedByName: user.displayName,
-        isProxySubmit: user.role !== 'engineer' && targetEngId !== user.engineerId,
-      });
+      const created = runInTx(() =>
+        validateAndInsertTimesheet({
+          engineerId: targetEngId,
+          reportCycleType: reportCycleType || '每日报工',
+          workDate: effectiveWorkDate,
+          weekCode,
+          dispatchId: effectiveDispatchId,
+          workCategory: effectiveCategory,
+          hours: Number(hours),
+          workContent,
+          isOvertime: Boolean(isOvertime),
+          maintenanceOrderId: maintenanceOrderId ? Number(maintenanceOrderId) : null,
+          notes: notes || '',
+          submittedByName: user.displayName,
+          isProxySubmit: user.role !== 'engineer' && targetEngId !== user.engineerId,
+        })
+      );
 
       writeAuditLog({
         module: '工时报工',
@@ -3121,7 +3137,7 @@ timesheetsAndSettlementRouter.get('/dashboard/overview', requireAuth, (req, res)
 
   if (user.role === 'engineer') {
     const myQuota = user.engineerId
-      ? getEngineerWeeklyQuotaSummary(user.engineerId, weekCode)
+      ? getEngineerWeeklyQuotaSummary(user.engineerId, weekCode, { readonly: true })
       : null;
     const myPendingTimesheets = db
       .prepare(
@@ -3305,9 +3321,9 @@ timesheetsAndSettlementRouter.get('/dashboard/overview', requireAuth, (req, res)
                          THEN SUM(s.effective_project_hours) / SUM(s.attendance_available_hours)
                          ELSE 0 END as avg_util
              FROM monthly_settlements s
-             WHERE s.month_code = ? AND ${buildPmMemberMonthScopeSql('s.engineer_id', 's.month_code')}`
+             WHERE s.month_code = ? AND (${buildPmMemberMonthScopeSql('s.engineer_id', 's.month_code')} OR s.engineer_id = ?)`
           )
-          .get(monthCode, user.userId) as Record<string, number>)
+          .get(monthCode, user.userId, user.engineerId || -1) as Record<string, number>)
       : (db
           .prepare(
             `SELECT COALESCE(SUM(output_value), 0) as total_output,
@@ -3653,10 +3669,10 @@ function buildAnomaliesData(weekCode: string, monthCode: string, user: AuthPaylo
              FROM monthly_settlements s
              JOIN engineers e ON e.id = s.engineer_id
              WHERE s.month_code = ? AND s.idle_hours >= 40 AND COALESCE(e.is_active, 1) = 1
-               AND ${buildPmMemberMonthScopeSql('s.engineer_id', 's.month_code')}
+               AND (${buildPmMemberMonthScopeSql('s.engineer_id', 's.month_code')} OR s.engineer_id = ?)
              ORDER BY s.idle_hours DESC`
           )
-          .all(monthCode, user.userId)
+          .all(monthCode, user.userId, user.engineerId || -1)
       : db
           .prepare(
             `SELECT s.month_code, s.idle_hours, s.utilization_rate, s.attendance_available_hours,
@@ -3690,9 +3706,9 @@ function buildAnomaliesData(weekCode: string, monthCode: string, user: AuthPaylo
              FROM attendance_snapshots a
              JOIN engineers e ON e.id = a.engineer_id
              WHERE a.month_code = ? AND a.is_latest = 1 AND COALESCE(e.is_active, 1) = 1
-               AND ${buildPmMemberMonthScopeSql('a.engineer_id', 'a.month_code')}`
+               AND (${buildPmMemberMonthScopeSql('a.engineer_id', 'a.month_code')} OR a.engineer_id = ?)`
           )
-          .all(monthCode, user.userId)
+          .all(monthCode, user.userId, user.engineerId || -1)
       : db
           .prepare(
             `SELECT a.engineer_id, a.month_code, a.available_cost_hours, e.name as engineer_name, e.engineer_code

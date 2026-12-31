@@ -19,6 +19,7 @@ import {
   nextCode,
   parseCsvRow,
   parseSafeInt,
+  runInTx,
   safeParseStringArray as safeParseJsonArray,
   splitCsvRecords,
 } from '../helpers.js';
@@ -517,7 +518,7 @@ authAndMasterRouter.patch(
       res.status(400).json({ error: '显示姓名不能为空' });
       return;
     }
-    if (nextEngId) {
+    if (nextEngId && (nextActive === 1 || Number(nextEngId) !== Number(existing.engineer_id || 0))) {
       const dupEngUser = db
         .prepare(
           `SELECT id, username FROM users WHERE engineer_id = ? AND is_active = 1 AND id != ?`
@@ -1380,6 +1381,42 @@ authAndMasterRouter.get('/engineers', requireAuth, (req, res) => {
     return;
   }
 
+  if (scope === 'manageable') {
+    if (user.role === 'pm') {
+      const manageableRows = db
+        .prepare(
+          `SELECT DISTINCT e.id, e.engineer_code, e.name, e.job_role, e.exp_level, e.resource_type, e.home_business, e.status, e.is_active
+           FROM engineers e
+           WHERE COALESCE(e.is_active, 1) = 1
+             AND (
+               e.id = ?
+               OR e.id IN (
+                 SELECT pm.engineer_id
+                 FROM project_members pm
+                 JOIN projects p ON p.id = pm.project_id
+                 WHERE p.pm_user_id = ? AND pm.member_status = '在组'
+               )
+             )
+           ORDER BY e.id ASC`
+        )
+        .all(user.engineerId || -1, user.userId);
+      res.json({ engineers: manageableRows });
+      return;
+    }
+    if (user.role === 'admin' || user.role === 'dispatcher') {
+      const manageableRows = db
+        .prepare(
+          `SELECT e.id, e.engineer_code, e.name, e.job_role, e.exp_level, e.resource_type, e.home_business, e.status, e.is_active
+           FROM engineers e
+           WHERE COALESCE(e.is_active, 1) = 1
+           ORDER BY e.id ASC`
+        )
+        .all();
+      res.json({ engineers: manageableRows });
+      return;
+    }
+  }
+
   if (user.role === 'engineer' && scope === 'basic') {
     if (!user.engineerId) {
       res.json({ engineers: [] });
@@ -1622,14 +1659,20 @@ function buildEnrichedEngineers(onlyId?: number) {
     const d3Stat = db
       .prepare(
         `SELECT
-            COUNT(DISTINCT p.id) as finished_cnt,
-            COUNT(DISTINCT CASE WHEN p.actual_accept_date != '' AND p.actual_accept_date <= p.plan_d3_date THEN p.id END) as on_time_cnt,
-            AVG(p.accept_score) as avg_accept_score,
-            AVG(CASE WHEN p.actual_accept_date != '' AND p.plan_d3_date != ''
-                THEN julianday(p.actual_accept_date) - julianday(p.plan_d3_date) ELSE NULL END) as avg_dev_days
-         FROM project_members pm
-         JOIN projects p ON p.id = pm.project_id
-         WHERE pm.engineer_id = ? AND COALESCE(p.is_presales, 0) = 0 AND p.actual_accept_date != ''`
+            COUNT(*) as finished_cnt,
+            SUM(CASE WHEN actual_accept_date != '' AND actual_accept_date <= plan_d3_date THEN 1 ELSE 0 END) as on_time_cnt,
+            AVG(accept_score) as avg_accept_score,
+            AVG(CASE WHEN actual_accept_date != '' AND plan_d3_date != ''
+                THEN julianday(actual_accept_date) - julianday(plan_d3_date) ELSE NULL END) as avg_dev_days
+         FROM (
+           SELECT DISTINCT p.id, p.actual_accept_date, p.plan_d3_date, p.accept_score
+           FROM project_members pm
+           JOIN projects p ON p.id = pm.project_id
+           WHERE pm.engineer_id = ?
+             AND COALESCE(p.is_presales, 0) = 0
+             AND p.status != '已终止'
+             AND p.actual_accept_date != ''
+         )`
       )
       .get(e.id) as {
       finished_cnt: number;
@@ -3447,9 +3490,12 @@ authAndMasterRouter.delete(
     const usedEng = (
       db.prepare(`SELECT COUNT(*) as cnt FROM engineers WHERE home_business = ?`).get(existing.name) as { cnt: number }
     ).cnt;
-    if (usedProj > 0 || usedEng > 0) {
+    const usedBorrow = (
+      db.prepare(`SELECT COUNT(*) as cnt FROM borrow_requests WHERE from_business = ?`).get(existing.name) as { cnt: number }
+    ).cnt;
+    if (usedProj > 0 || usedEng > 0 || usedBorrow > 0) {
       res.status(400).json({
-        error: `业务线「${existing.name}」已被 ${usedProj} 个项目 / ${usedEng} 名工程师引用，禁止删除，请改用「停用」`,
+        error: `业务线「${existing.name}」已被 ${usedProj} 个项目 / ${usedEng} 名工程师 / ${usedBorrow} 条借用单引用，禁止删除，请改用「停用」`,
       });
       return;
     }
@@ -3693,12 +3739,12 @@ authAndMasterRouter.post(
       return;
     }
 
-    let targetGroup: { id: number; name: string } | undefined;
+    let specifiedGroup: { id: number; name: string } | undefined;
     if (rawGroupId && Number.isFinite(rawGroupId)) {
-      targetGroup = db
+      specifiedGroup = db
         .prepare(`SELECT id, name FROM engineer_tag_groups WHERE id = ?`)
         .get(rawGroupId) as { id: number; name: string } | undefined;
-      if (!targetGroup) {
+      if (!specifiedGroup) {
         res.status(404).json({ error: '指定的标签组不存在' });
         return;
       }
@@ -3707,7 +3753,6 @@ authAndMasterRouter.post(
         res.status(400).json({ error: '请选择或填写标签组名称（不超过 30 个字符）' });
         return;
       }
-      targetGroup = resolveOrCreateTagGroup(rawCategory);
     }
 
     const dup = db
@@ -3717,14 +3762,19 @@ authAndMasterRouter.post(
       res.status(400).json({ error: `标签「${dup.name}」已存在于标签组「${dup.category}」中` });
       return;
     }
-    const maxOrder = (
-      db.prepare(`SELECT COALESCE(MAX(sort_order), 0) as m FROM engineer_tags`).get() as { m: number }
-    ).m;
-    const r = db
-      .prepare(
-        `INSERT INTO engineer_tags (group_id, category, name, sort_order, is_active) VALUES (?, ?, ?, ?, 1)`
-      )
-      .run(targetGroup.id, targetGroup.name, name, maxOrder + 1);
+
+    const { createdId, targetGroup } = runInTx(() => {
+      const grp = specifiedGroup || resolveOrCreateTagGroup(rawCategory);
+      const maxOrder = (
+        db.prepare(`SELECT COALESCE(MAX(sort_order), 0) as m FROM engineer_tags`).get() as { m: number }
+      ).m;
+      const r = db
+        .prepare(
+          `INSERT INTO engineer_tags (group_id, category, name, sort_order, is_active) VALUES (?, ?, ?, ?, 1)`
+        )
+        .run(grp.id, grp.name, name, maxOrder + 1);
+      return { createdId: Number(r.lastInsertRowid), targetGroup: grp };
+    });
     writeAuditLog({
       module: '标签库',
       action: '新增标签',
@@ -3734,7 +3784,7 @@ authAndMasterRouter.post(
       operatorRole: req.user!.role,
     });
     res.status(201).json({
-      id: Number(r.lastInsertRowid),
+      id: createdId,
       groupId: targetGroup.id,
       category: targetGroup.name,
       name,
@@ -3760,6 +3810,7 @@ authAndMasterRouter.patch(
 
     let nextGroupId = existing.group_id;
     let nextCategory = existing.category;
+    let pendingCategoryCreate = '';
     if (req.body?.groupId !== undefined && Number(req.body.groupId) > 0) {
       const targetGrp = db
         .prepare(`SELECT id, name FROM engineer_tag_groups WHERE id = ?`)
@@ -3776,9 +3827,7 @@ authAndMasterRouter.patch(
         res.status(400).json({ error: '标签组名称不能为空且不超过 30 个字符' });
         return;
       }
-      const grp = resolveOrCreateTagGroup(cleanCat);
-      nextGroupId = grp.id;
-      nextCategory = grp.name;
+      pendingCategoryCreate = cleanCat;
     }
 
     const nextName =
@@ -3803,6 +3852,11 @@ authAndMasterRouter.patch(
 
     db.exec('BEGIN');
     try {
+      if (pendingCategoryCreate) {
+        const grp = resolveOrCreateTagGroup(pendingCategoryCreate);
+        nextGroupId = grp.id;
+        nextCategory = grp.name;
+      }
       db.prepare(
         `UPDATE engineer_tags SET group_id = ?, category = ?, name = ?, is_active = ?, sort_order = ? WHERE id = ?`
       ).run(nextGroupId, nextCategory, nextName, nextActive, nextOrder, id);
